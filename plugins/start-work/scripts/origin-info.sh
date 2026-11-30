@@ -5,22 +5,27 @@
 # Usage:
 #   origin-info.sh [<remote-url>]
 #
-# With no argument it reads `git remote get-url origin` in the current directory.
+# With no argument it reads `git remote get-url origin` in the current directory. An
+# empty argument, or no origin, gives SOURCE=none.
 #
 # Prints exactly these lines on stdout (exit 0):
 #   SOURCE=github|ado|other|none
-#   ORG=<organization>      (ado only; empty when not found)
-#   PROJECT=<project>       (ado only; empty when not found)
+#   ORG=<organization>      (ado only; empty when not found or not a valid name)
+#   PROJECT=<project>       (ado only; empty when not found or not a valid name)
 #
-# The URL itself is never printed: a remote can carry a user name and a password or
-# token in its userinfo, and nothing here may echo it.
+# The URL itself is never printed, not even in an error: a remote can carry a user
+# name and a password or token.
 #
 # Exit codes: 0 on success (including SOURCE=other and SOURCE=none), 2 for a usage error.
 
 set -euo pipefail
+# Compare case-insensitively ([[ == ]], [[ =~ ]] and case): host names, _git and
+# DefaultCollection are not case-sensitive. Everything after reading the remote runs
+# in this shell with no subprocesses - on Windows each fork is slow.
+shopt -s nocasematch
 
 if [ "$#" -gt 1 ]; then
-    echo "usage: $0 [<remote-url>]" >&2
+    echo "usage: origin-info.sh [<remote-url>]" >&2
     exit 2
 fi
 
@@ -43,83 +48,105 @@ if [ -z "$URL" ]; then
     emit none
 fi
 
-# A URL with a newline or other control character is not something to parse.
+# A URL with a newline, CR, tab or other control character is not parsed.
 if [[ $URL =~ [[:cntrl:]] ]]; then
     emit other
 fi
 
-# Split into authority and path.
-#   scheme://[userinfo@]host[:port]/path
+# Split into host and path.
+#   scheme://[userinfo@]host[:port][/path][?query][#fragment]
 #   [userinfo@]host:path            (scp-like, no scheme)
 SCHEME_PATTERN='^[A-Za-z][A-Za-z0-9+.-]*://'
 if [[ $URL =~ $SCHEME_PATTERN ]]; then
     rest="${URL#*://}"
-    authority="${rest%%/*}"
-    if [ "$authority" = "$rest" ]; then
-        path=""
-    else
-        path="${rest#*/}"
-    fi
-    # The host follows the LAST "@" in the authority, after any user name and
-    # password or token.
+    # The authority ends at the first "/", "?" or "#" (RFC 3986), so an "@" in a
+    # query or fragment cannot move the host.
+    authority="${rest%%[/?#]*}"
+    path="${rest#"$authority"}"
+    path="${path%%[?#]*}"
+    # The host follows the last "@" of the authority: everything before it is
+    # userinfo (a user name, and possibly a password or token), which may itself
+    # contain "@" only percent-encoded.
     host="${authority##*@}"
-    # Drop a port (or a bracketed IPv6 literal's port).
-    host="${host%%:*}"
+    case "$host" in
+        \[*) emit other ;; # an IPv6 literal is never GitHub or Azure DevOps
+    esac
+    host="${host%%:*}" # drop a port
 else
     case "$URL" in
         *:*) ;;
-        *) emit other ;; # a local path
+        *) emit other ;; # no ":" - a local path
     esac
     before="${URL%%:*}"
-    path="${URL#*:}"
+    case "$before" in
+        */*) emit other ;; # git treats a "/" before the first ":" as a local path
+    esac
     host="${before##*@}"
+    path="${URL#*:}"
 fi
 
-host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"  # hosts compare case-insensitively
-# Drop a query or fragment, and trailing slashes.
-path="${path%%[?#]*}"
+path="${path#/}"
 while [ "${path%/}" != "$path" ]; do path="${path%/}"; done
 
-# Percent-decode one value; refuse a result with control characters.
+# Characters Azure DevOps organization and project names cannot contain, and a "%"
+# that is not followed by two hex digits.
+BAD_NAME_CHARS='[]['"'"'"$;\/:*?<>|#{}+=,]'
+BAD_ESCAPE='%([0-9A-Fa-f][^0-9A-Fa-f]|[^0-9A-Fa-f]|[0-9A-Fa-f]?$)'
+
+# Percent-decode one name into DECODED. DECODED is empty (an unusable name) for a
+# malformed or NUL escape, a control character, or a character Azure DevOps names
+# cannot contain.
 decode() {
-    # Double any backslash first, so printf %b decodes only the %XX escapes.
-    local v="${1//\\/\\\\}"
-    v="$(printf '%b' "${v//%/\\x}")"
-    if [[ $v =~ [[:cntrl:]] ]]; then
-        printf ''
-    else
-        printf '%s' "$v"
+    DECODED=""
+    local v="$1"
+    if [[ $v =~ $BAD_ESCAPE ]] || [[ $v == *%00* ]]; then
+        return 0
     fi
+    # Double any backslash first, so printf %b decodes only the %XX escapes.
+    v="${v//\\/\\\\}"
+    printf -v v '%b' "${v//%/\\x}"
+    if [ -z "$v" ] || [[ $v =~ [[:cntrl:]] ]] || [[ $v =~ $BAD_NAME_CHARS ]]; then
+        return 0
+    fi
+    DECODED="$v"
 }
 
-# The first four path segments (no arrays: an empty array under `set -u` fails on
-# bash 3.2, which macOS ships).
-IFS='/' read -r p0 p1 p2 p3 _ <<<"$path" || true
+# The first five path segments, read once (plain variables, not an array: an empty
+# array under `set -u` fails on bash 3.2, which macOS ships).
+IFS='/' read -r p0 p1 p2 p3 p4 _ <<<"$path" || true
 
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-
-# "v3/<org>/<project>/<repo>" (the Azure DevOps SSH form).
+# "v3/<org>/<project>/<repo>" (the Azure DevOps SSH form). The organization is kept
+# even when the project or repository is missing.
 ado_ssh() {
-    if [ "$p0" = "v3" ] && [ -n "$p1" ] && [ -n "$p2" ] && [ -n "$p3" ]; then
-        emit ado "$(decode "$p1")" "$(decode "$p2")"
+    local org
+    if [ "$p0" != "v3" ] || [ -z "$p1" ]; then
+        emit ado "" ""
     fi
-    emit ado "" ""
+    decode "$p1"; org="$DECODED"
+    if [ -n "$p2" ] && [ -n "$p3" ]; then
+        decode "$p2"
+        emit ado "$org" "$DECODED"
+    fi
+    emit ado "$org" ""
 }
 
 # "[DefaultCollection/][<project>/]_git/<repo>" after the organization; with no
 # project segment the project has the repository's name.
 ado_git_path() { # $1 org, $2-$5 the next path segments
-    local org="$1" a="${2:-}" b="${3:-}" c="${4:-}" d="${5:-}"
-    if [ "$(lower "$a")" = "defaultcollection" ]; then
+    local org a="${2:-}" b="${3:-}" c="${4:-}" d="${5:-}"
+    decode "$1"; org="$DECODED"
+    if [[ $a == defaultcollection ]]; then
         a="$b"; b="$c"; c="$d"
     fi
-    if [ -n "$a" ] && [ "$a" != "_git" ] && [ "$b" = "_git" ] && [ -n "$c" ]; then
-        emit ado "$(decode "$org")" "$(decode "$a")"
+    if [ -n "$a" ] && [[ $a != _git ]] && [[ $b == _git ]] && [ -n "$c" ]; then
+        decode "$a"
+        emit ado "$org" "$DECODED"
     fi
-    if [ "$a" = "_git" ] && [ -n "$b" ]; then
-        emit ado "$(decode "$org")" "$(decode "${b%.git}")"
+    if [[ $a == _git ]] && [ -n "$b" ]; then
+        decode "${b%.git}"
+        emit ado "$org" "$DECODED"
     fi
-    emit ado "$(decode "$org")" ""
+    emit ado "$org" ""
 }
 
 case "$host" in
@@ -130,14 +157,14 @@ case "$host" in
         ado_ssh
         ;;
     dev.azure.com)
-        if [ -n "$p0" ]; then
-            IFS='/' read -r _ q1 q2 q3 q4 _ <<<"$path" || true
-            ado_git_path "$p0" "$q1" "$q2" "$q3" "$q4"
+        if [ -z "$p0" ]; then
+            emit ado "" ""
         fi
-        emit ado "" ""
+        ado_git_path "$p0" "$p1" "$p2" "$p3" "$p4"
         ;;
     *.visualstudio.com)
-        ado_git_path "${host%.visualstudio.com}" "$p0" "$p1" "$p2" "$p3"
+        # The organization is the first label of <org>.visualstudio.com.
+        ado_git_path "${host%%.*}" "$p0" "$p1" "$p2" "$p3"
         ;;
     *)
         emit other

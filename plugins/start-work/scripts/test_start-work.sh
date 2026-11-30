@@ -67,7 +67,12 @@ slug="valid-slug"
 exit_usage=2
 newline_id="12
 ../x"
-for bad_id in "bad/id" "abc" "12-34" "7a" "#29" "+5" " 5" "5 " "0" "007" "12345678901" "$newline_id"; do
+trailing_newline_id="12
+"
+tab_id="$(printf '12\t')"
+cr_id="$(printf '12\r')"
+for bad_id in "bad/id" "abc" "12-34" "7a" "#29" "+5" " 5" "5 " "0" "007" "12345678901" \
+              "$newline_id" "$trailing_newline_id" "$tab_id" "$cr_id"; do
     # Act
     rc=0
     err="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$bad_id" 2>&1 >/dev/null )" || rc=$?
@@ -76,38 +81,50 @@ for bad_id in "bad/id" "abc" "12-34" "7a" "#29" "+5" " 5" "5 " "0" "007" "123456
     grep -qF -- "must be a number" <<<"$err" || fail "expected a --id message for $(printf '%q' "$bad_id"), got: $err"
 done
 [ ! -e "$repo/.claude" ] || fail "expected no .claude directory after rejected ids"
-[ ! -e "$repo/x" ] || fail "a multi-line --id created a path outside .claude/worktrees"
 [ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch after rejected ids"
 pass "invalid --id values are refused with a message, no directory and no branch"
 
-# 3b. StartWork_MultiLineSlug_RefusedWithMessage
+# 3b. StartWork_SlugWithControlCharacter_RefusedWithMessage
 # Arrange
 repo="$(fresh_repo)"
 id="31"
 exit_usage=2
 newline_slug="ok
 ../../escape"
-# Act
-rc=0
-err="$( cd "$repo" && bash "$SUT" --slug "$newline_slug" --id "$id" 2>&1 >/dev/null )" || rc=$?
-# Assert
-[ "$rc" -eq "$exit_usage" ] || fail "expected exit $exit_usage for a multi-line --slug, got $rc"
-grep -qF -- "is not kebab-case" <<<"$err" || fail "expected a --slug message for a multi-line slug, got: $err"
+trailing_newline_slug="ok
+"
+tab_slug="$(printf 'ok\t')"
+cr_slug="$(printf 'ok\r')"
+for bad_slug in "$newline_slug" "$trailing_newline_slug" "$tab_slug" "$cr_slug"; do
+    # Act
+    rc=0
+    err="$( cd "$repo" && bash "$SUT" --slug "$bad_slug" --id "$id" 2>&1 >/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_usage" ] || fail "expected exit $exit_usage for --slug $(printf '%q' "$bad_slug"), got $rc"
+    grep -qF -- "is not kebab-case" <<<"$err" || fail "expected a --slug message for $(printf '%q' "$bad_slug"), got: $err"
+done
 [ ! -e "$repo/.claude" ] || fail "expected no .claude directory after a rejected slug"
 [ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch after a rejected slug"
-pass "a multi-line --slug is refused with a message, no directory and no branch"
+pass "a --slug with a newline, tab or CR is refused with a message, no directory and no branch"
 
-# 3c. StartWork_LargestAllowedId_CreatesBranch
+# 3c. StartWork_BoundaryIds_CreateBranchAndWorktree
+#     The shortest (one digit) and longest (ten digits) ids are accepted.
 # Arrange
-repo="$(fresh_repo)"
-slug="max-id"
-max_id="9999999999"
-# Act
-out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$max_id" 2>/dev/null )"
-# Assert
-[ "$(printf '%s
-' "$out" | tail -2 | head -1)" = "BRANCH=branches/$max_id-$slug" ]     || fail "expected a branch for a 10-digit --id, got: $out"
-pass "a 10-digit --id is accepted"
+slug="edge-id"
+exit_ok=0
+for good_id in "5" "9999999999"; do
+    repo="$(fresh_repo)"
+    # Act
+    rc=0
+    out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$good_id" 2>/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_ok" ] || fail "expected exit $exit_ok for --id $good_id, got $rc"
+    grep -qx -- "BRANCH=branches/$good_id-$slug" <<<"$out" || fail "expected a BRANCH line for --id $good_id, got: $out"
+    ( cd "$repo" && git show-ref --verify --quiet "refs/heads/branches/$good_id-$slug" ) \
+        || fail "expected branch branches/$good_id-$slug to exist"
+    [ -d "$repo/.claude/worktrees/$good_id-$slug" ] || fail "expected a worktree for --id $good_id"
+done
+pass "a one-digit and a ten-digit --id are accepted"
 
 # 4. Dirty working tree is refused.
 repo="$(fresh_repo)"

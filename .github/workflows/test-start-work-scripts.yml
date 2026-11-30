@@ -28,9 +28,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax check
         run: for f in plugins/start-work/scripts/*.sh; do bash -n "$f"; done
-      - name: Smoke test
+      - name: Bash version
+        # On macOS, `bash` must be the system bash 3.2 for the 3.2 claim above to hold.
+        run: bash -c 'echo "bash ${BASH_VERSION}"'
+      - name: start-work.sh smoke test
         run: |
           git config --global user.email ci@example.com
           git config --global user.name CI
           bash plugins/start-work/scripts/test_start-work.sh
-          bash plugins/start-work/scripts/test_origin-info.sh
+      - name: origin-info.sh smoke test
+        run: bash plugins/start-work/scripts/test_origin-info.sh

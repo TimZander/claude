@@ -69,7 +69,10 @@ fi
 # Validate slug: kebab-case only — lowercase letters, digits, internal hyphens.
 # Matched with [[ =~ ]] on the whole value: grep would test each line separately,
 # so a value with a newline in it could pass.
-SLUG_PATTERN='^[a-z0-9]+(-[a-z0-9]+)*$'
+# The characters are spelled out rather than written as ranges: in some locales a
+# range like [a-z] also matches uppercase or accented letters.
+SLUG_CHARS='[abcdefghijklmnopqrstuvwxyz0123456789]'
+SLUG_PATTERN="^$SLUG_CHARS+(-$SLUG_CHARS+)*\$"
 if ! [[ $SLUG =~ $SLUG_PATTERN ]]; then
     echo "error: --slug $(quoted "$SLUG") is not kebab-case (expected lowercase letters/digits, hyphens between words, no leading or trailing hyphens)" >&2
     exit 2
@@ -92,11 +95,10 @@ fi
 
 # Construct branch name and worktree dir name per the team's Branch Naming standard.
 if [ -n "$ID" ]; then
-    # Issue and work-item numbers are positive integers with no leading zero, at most
-    # 10 digits (both GitHub and Azure DevOps IDs fit). Matched on the whole value, as
-    # for the slug, so path components, options and newlines never reach a branch or
-    # worktree name.
-    ID_PATTERN='^[1-9][0-9]{0,9}$'
+    # Issue and work-item numbers: 1-10 digits with no leading zero. Matched on the
+    # whole value, as for the slug, so path components, options and newlines never
+    # reach a branch or worktree name.
+    ID_PATTERN='^[123456789][0123456789]{0,9}$'
     if ! [[ $ID =~ $ID_PATTERN ]]; then
         echo "error: --id $(quoted "$ID") must be a number (digits only, no leading zero, at most 10 digits)" >&2
         exit 2

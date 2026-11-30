@@ -557,12 +557,15 @@ class McpTests(unittest.TestCase):
                       "mcp__azure-devops__repo_pull_request_thread_write",
                       "mcp__azure-devops__repo_file_write",
                       "mcp__azure-devops__pipelines_write",
-                      "mcp__azure-devops__wit_backlog"):
+                      "mcp__azure-devops__wit_backlog",
+                      "mcp__azure-devops__wit_work_item_attachment_link",
+                      "mcp__azure-devops__wit_work_item_attachment_upload"):
             with self.subTest(entry=entry):
                 with mock.patch.object(vs, "KNOWN_SAFE_MCP", vs.KNOWN_SAFE_MCP | {entry}):
                     # Act
                     reason = vs.check_mcp(entry)
                 # Assert
+                self.assertIsNotNone(reason)
                 self.assertIn("looks mutating", reason)
 
     def test_checkMcp_legacyBacklogReadTools_areNotFlaggedByWitBacklogPattern(self):
@@ -570,21 +573,29 @@ class McpTests(unittest.TestCase):
         for entry in ("mcp__azure-devops__wit_list_backlogs",
                       "mcp__azure-devops__wit_list_backlog_work_items"):
             with self.subTest(entry=entry):
-                # Act
-                flagged = any(x in entry for x in vs.MUTATING_MCP)
+                with mock.patch.object(vs, "KNOWN_SAFE_MCP", vs.KNOWN_SAFE_MCP | {entry}):
+                    # Act
+                    reason = vs.check_mcp(entry)
                 # Assert
-                self.assertFalse(flagged)
+                self.assertIsNone(reason)
+
+    def test_checkMcp_witWorkItem_passes(self):
+        # Arrange
+        entry = "mcp__azure-devops__wit_work_item"
+        # Act
+        reason = vs.check_mcp(entry)
+        # Assert
+        self.assertIsNone(reason)
 
     def test_checkMcp_everyReviewedTool_passes(self):
         # Arrange
         reviewed = sorted(vs.KNOWN_SAFE_MCP)
-        self.assertTrue(reviewed)
-        self.assertIsNone(vs.check_mcp("mcp__azure-devops__wit_work_item"))
-        for entry in reviewed:
+        # Act
+        reasons = {entry: vs.check_mcp(entry) for entry in reviewed}
+        # Assert
+        self.assertTrue(reasons)
+        for entry, reason in reasons.items():
             with self.subTest(entry=entry):
-                # Act
-                reason = vs.check_mcp(entry)
-                # Assert
                 self.assertIsNone(reason)
 
 
