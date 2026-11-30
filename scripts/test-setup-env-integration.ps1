@@ -10,11 +10,12 @@ $RepoRoot = Split-Path $PSScriptRoot -Parent
 $SettingsSource = Join-Path (Join-Path $RepoRoot 'standards') 'settings.json'
 
 $script:fail = 0
-# Expected counts come from the team file itself, so trimming the allowlist
-# never breaks this test.
+# Expected counts come from the team file itself. Its allow list is empty by
+# policy, so the checks below rest on the ask rules and on allow staying an array.
 $TeamFile = Get-Content -Path $SettingsSource -Raw | ConvertFrom-Json
 $TeamAllowCount = @($TeamFile.permissions.allow).Count
 $TeamAskCount = @($TeamFile.permissions.ask).Count
+$EmptyAllow = '"allow":\s*\[\s*\]'
 
 function Chk($cond, $d) { if ($cond) { Write-Host "  ok: $d" } else { Write-Host "  FAIL: $d"; $script:fail++ } }
 
@@ -45,7 +46,7 @@ $raw = Invoke-Sync @'
 $back = $raw | ConvertFrom-Json
 Chk ($null -ne $back) "written file is valid JSON"
 Chk (@($back.PSObject.Properties.Name | Where-Object { $_ -match '\s' }).Count -eq 0) "no whitespace/garbage key in output"
-Chk ($back.permissions.allow.Count -ge $TeamAllowCount) "team allow entries present (count=$($back.permissions.allow.Count))"
+Chk ($back.permissions.allow.Count -eq ($TeamAllowCount + 1)) "allow holds the team entries plus the personal one (count=$($back.permissions.allow.Count))"
 Chk (@($back.permissions.ask).Count -eq $TeamAskCount) "team ask rules present (count=$(@($back.permissions.ask).Count))"
 Chk ($back.attribution.commit -eq '' -and $back.attribution.pr -eq '') "team attribution (empty commit/pr) carried over"
 Chk (@($back.permissions.allow) -contains 'Bash(dotnet test *)') "personal allow entry preserved (union)"
@@ -57,10 +58,25 @@ Chk ($back.enabledPlugins.'deep-review@tzander-skills' -eq $true) "enabledPlugin
 $raw2 = Invoke-Sync $raw
 Chk ($raw2.Trim() -eq $raw.Trim()) "second sync is idempotent (no churn/reorder loop)"
 
-# 3. A null permissions value heals to the team allowlist instead of crashing.
+# 3. A null permissions value heals to the team permissions instead of crashing.
 $raw3 = Invoke-Sync '{ "permissions": null, "tui": "x" }'
 $b3 = $raw3 | ConvertFrom-Json
-Chk ($b3.permissions.allow.Count -ge $TeamAllowCount) "null permissions heals to the team allowlist (no crash)"
+Chk (@($b3.permissions.ask).Count -eq $TeamAskCount) "null permissions heals to the team ask rules (no crash)"
+Chk ($raw3 -match $EmptyAllow) "null permissions heals to an empty allow ARRAY"
+
+# 4. A user file with no permissions key gets every team ask rule and allow [].
+$raw4 = Invoke-Sync '{ "tui": "x" }'
+$b4 = $raw4 | ConvertFrom-Json
+Chk (@($b4.permissions.ask).Count -eq $TeamAskCount) "missing permissions gets every team ask rule"
+Chk ($raw4 -match $EmptyAllow) "missing permissions gets allow as an empty ARRAY (not null or dropped)"
+
+# 5. A file synced before the allow list was withdrawn keeps those grants (the
+#    merge only adds), gains the ask rules, and re-syncs without churn.
+$raw5 = Invoke-Sync '{ "permissions": { "allow": ["Bash(git log:*)", "Bash(gh pr view:*)", "mcp__azure-devops__wit_work_item"] } }'
+$b5 = $raw5 | ConvertFrom-Json
+Chk (@($b5.permissions.allow).Count -eq 3) "old team grants are kept (count=$(@($b5.permissions.allow).Count))"
+Chk (@($b5.permissions.ask).Count -eq $TeamAskCount) "old-grant file gains every team ask rule"
+Chk ((Invoke-Sync $raw5).Trim() -eq $raw5.Trim()) "old-grant file re-syncs idempotently"
 
 Write-Host "---"
 if ($script:fail -gt 0) { Write-Host "INTEGRATION FAILED: $script:fail check(s)"; exit 1 }
