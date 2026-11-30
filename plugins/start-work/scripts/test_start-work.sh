@@ -58,11 +58,73 @@ if ( cd "$repo" && bash "$SUT" --slug "trailing-" >/dev/null 2>&1 ); then
 fi
 pass "non-kebab-case slug rejected"
 
-# 3. Non-alphanumeric --id is rejected.
-if ( cd "$repo" && bash "$SUT" --slug "valid-slug" --id "bad/id" >/dev/null 2>&1 ); then
-    fail "expected rejection of --id with path separator"
-fi
-pass "id with path separator rejected"
+# 3. StartWork_InvalidId_RefusedWithMessage
+#    Anything but 1-10 digits with no leading zero is refused before any git work,
+#    including a value with a newline in it (grep matched such values line by line).
+# Arrange
+repo="$(fresh_repo)"
+slug="valid-slug"
+exit_usage=2
+newline_id="12
+../x"
+trailing_newline_id="12
+"
+tab_id="$(printf '12\t')"
+cr_id="$(printf '12\r')"
+for bad_id in "bad/id" "abc" "12-34" "7a" "#29" "+5" " 5" "5 " "0" "007" "12345678901" \
+              "$newline_id" "$trailing_newline_id" "$tab_id" "$cr_id"; do
+    # Act
+    rc=0
+    err="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$bad_id" 2>&1 >/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_usage" ] || fail "expected exit $exit_usage for --id $(printf '%q' "$bad_id"), got $rc"
+    grep -qF -- "must be a number" <<<"$err" || fail "expected a --id message for $(printf '%q' "$bad_id"), got: $err"
+done
+[ ! -e "$repo/.claude" ] || fail "expected no .claude directory after rejected ids"
+[ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch after rejected ids"
+pass "invalid --id values are refused with a message, no directory and no branch"
+
+# 3b. StartWork_SlugWithControlCharacter_RefusedWithMessage
+# Arrange
+repo="$(fresh_repo)"
+id="31"
+exit_usage=2
+newline_slug="ok
+../../escape"
+trailing_newline_slug="ok
+"
+tab_slug="$(printf 'ok\t')"
+cr_slug="$(printf 'ok\r')"
+for bad_slug in "$newline_slug" "$trailing_newline_slug" "$tab_slug" "$cr_slug"; do
+    # Act
+    rc=0
+    err="$( cd "$repo" && bash "$SUT" --slug "$bad_slug" --id "$id" 2>&1 >/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_usage" ] || fail "expected exit $exit_usage for --slug $(printf '%q' "$bad_slug"), got $rc"
+    grep -qF -- "is not kebab-case" <<<"$err" || fail "expected a --slug message for $(printf '%q' "$bad_slug"), got: $err"
+done
+[ ! -e "$repo/.claude" ] || fail "expected no .claude directory after a rejected slug"
+[ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch after a rejected slug"
+pass "a --slug with a newline, tab or CR is refused with a message, no directory and no branch"
+
+# 3c. StartWork_BoundaryIds_CreateBranchAndWorktree
+#     The shortest (one digit) and longest (ten digits) ids are accepted.
+# Arrange
+slug="edge-id"
+exit_ok=0
+for good_id in "5" "9999999999"; do
+    repo="$(fresh_repo)"
+    # Act
+    rc=0
+    out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$good_id" 2>/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_ok" ] || fail "expected exit $exit_ok for --id $good_id, got $rc"
+    grep -qx -- "BRANCH=branches/$good_id-$slug" <<<"$out" || fail "expected a BRANCH line for --id $good_id, got: $out"
+    ( cd "$repo" && git show-ref --verify --quiet "refs/heads/branches/$good_id-$slug" ) \
+        || fail "expected branch branches/$good_id-$slug to exist"
+    [ -d "$repo/.claude/worktrees/$good_id-$slug" ] || fail "expected a worktree for --id $good_id"
+done
+pass "a one-digit and a ten-digit --id are accepted"
 
 # 4. Dirty working tree is refused.
 repo="$(fresh_repo)"
