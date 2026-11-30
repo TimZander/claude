@@ -10,6 +10,9 @@
       "Bash(git config * -f*)",
       "Bash(git config *--blob*)",
       "Bash(git config *url*)",
+      "Bash(git *--no-index*)",
+      "Bash(git *--ext-diff*)",
+      "Bash(git *--textconv*)",
 
       "Bash(git config *--list*)",
       "Bash(git config -l*)",

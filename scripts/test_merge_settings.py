@@ -55,6 +55,22 @@ base = {"permissions": {"allow": ["a", "b"], "deny": []}}
 once = merge(base, {"permissions": {"allow": ["b", "c"]}, "tui": "dark"})
 chk(once == merge(base, once), "merge is idempotent")
 
+# the committed team file (allow empty by policy), as setup-env.sh merges it
+import json  # noqa: E402
+
+team_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "standards", "settings.json")
+with open(team_path, encoding="utf-8") as team_file:
+    team = json.load(team_file)
+team_ask = team["permissions"]["ask"]
+fresh = merge(team, {"tui": "x"})
+chk(fresh["permissions"]["allow"] == [], "team file into a file with no permissions: allow stays []")
+chk(fresh["permissions"]["ask"] == team_ask, "team file into a file with no permissions: every ask rule arrives")
+old_grants = ["Bash(git log:*)", "Bash(gh pr view:*)", "mcp__azure-devops__wit_work_item"]
+synced = merge(team, {"permissions": {"allow": old_grants}})
+chk(synced["permissions"]["allow"] == old_grants, "old team grants are kept (the merge only adds)")
+chk(all(rule in synced["permissions"]["ask"] for rule in team_ask), "old-grant file gains every ask rule")
+chk(merge(team, synced) == synced, "old-grant file re-merges idempotently")
+
 print("---")
 if fails:
     print(f"FAILED: {len(fails)} case(s)")

@@ -239,6 +239,30 @@ class StructureTests(ValidatorTestCase):
                 # Assert
                 self.assertIn(f"'permissions.{key}' is not a list", violations)
 
+    def test_main_emptyOrMissingAllow_passes(self):
+        exit_ok = 0
+        policy_count = len(vs.POLICY_ASK)
+        # Arrange: the committed state is an empty allow list; a missing key means the same
+        cases = {"empty": {"allow": [], "ask": list(vs.POLICY_ASK)},
+                 "missing": {"ask": list(vs.POLICY_ASK)}}
+        for name, permissions in cases.items():
+            with self.subTest(case=name):
+                # Act
+                rc, out = self.validate({"permissions": permissions})
+                # Assert
+                self.assertEqual(exit_ok, rc, out)
+                self.assertIn(f"0 allow entries checked (0 Bash, 0 MCP, 0 path), {policy_count} ask", out)
+
+    def test_main_nullAllow_fails(self):
+        exit_fail = 1
+        # Arrange
+        settings = {"permissions": {"allow": None, "ask": list(vs.POLICY_ASK)}}
+        # Act
+        rc, out = self.validate(settings)
+        # Assert
+        self.assertEqual(exit_fail, rc)
+        self.assertIn("'permissions.allow' is not a list", out)
+
 
 class AllowEntryTests(ValidatorTestCase):
     def test_checkAllowEntry_notANonEmptyString_isInvalid(self):
@@ -415,6 +439,16 @@ class BashTests(unittest.TestCase):
 
 
 class RequiredAskTests(ValidatorTestCase):
+    def setUp(self):
+        # The REQUIRED_ASK rules are also in POLICY_ASK (they cover the withdrawn
+        # allow list), so take them out of POLICY_ASK here to test REQUIRED_ASK alone.
+        super().setUp()
+        required = {rule for rules in vs.REQUIRED_ASK.values() for rule in rules}
+        policy_only = {rule: reason for rule, reason in vs.POLICY_ASK.items() if rule not in required}
+        patcher = mock.patch.object(vs, "POLICY_ASK", policy_only)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_main_familyWithoutItsAskRules_fails(self):
         exit_fail = 1
         for family, rules in vs.REQUIRED_ASK.items():
@@ -477,6 +511,33 @@ class RequiredAskTests(ValidatorTestCase):
         rc, out = self.validate_allow(allow, deny=["Bash(git * --output*)"])
         # Assert
         self.assertEqual(exit_ok, rc, out)
+
+
+class CommittedSettingsTests(unittest.TestCase):
+    def test_committedSettings_allowList_isEmpty(self):
+        # Arrange: team policy - an allow rule would skip the auto-mode classifier
+        permissions = committed_settings()["permissions"]
+        # Act
+        allow = permissions.get("allow", [])
+        # Assert
+        self.assertEqual([], allow)
+
+    def test_committedSettings_everyAskRule_isInPolicyAsk(self):
+        # Arrange: a committed ask rule outside POLICY_ASK could be deleted with a green build
+        ask = committed_settings()["permissions"]["ask"]
+        # Act
+        unguarded = [rule for rule in ask if rule not in vs.POLICY_ASK]
+        # Assert
+        self.assertEqual([], unguarded)
+
+    def test_policyAsk_coversEveryRequiredAskRule(self):
+        # Arrange: REQUIRED_ASK fires only while a family is allowed, and the
+        # committed allow list is empty, so POLICY_ASK must carry these rules
+        required = {rule for rules in vs.REQUIRED_ASK.values() for rule in rules}
+        # Act
+        missing = sorted(required - set(vs.POLICY_ASK))
+        # Assert
+        self.assertEqual([], missing)
 
 
 class PolicyAskTests(ValidatorTestCase):
@@ -666,6 +727,8 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -d origin x", "git push --no-verify origin main",
             "git -C . push --force", "git commit --amend", "git commit --am -m x",
             "git commit -a --amend --no-edit", "git -C . commit --amend",
+            "git diff --no-index /etc/hosts a.txt", "git grep --no-index secret /",
+            "git log -p --ext-diff", "git diff --ext-diff", "git show --textconv HEAD:a.bin",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -682,6 +745,7 @@ class CommittedAskRuleTests(unittest.TestCase):
             "gh auth status", "git push origin feature-foo",
             "git push -u origin branches/206-settings-lockdown", "git push origin HEAD:refs/heads/x",
             "git commit -m x", 'git -C /repo commit -m "Opt out" -- CLAUDE.md',
+            "git diff --no-ext-diff", "git log -p --no-textconv",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -761,7 +825,6 @@ class CommittedAskRuleTests(unittest.TestCase):
                 prompted = self.prompts(prefix + " --id 1")
                 # Assert
                 self.assertTrue(prompted)
-                self.assertNotIn(f"Bash({prefix}:*)", committed_settings()["permissions"]["allow"])
 
     def test_askRules_routineAzAndGhReads_doNotPrompt(self):
         # Arrange

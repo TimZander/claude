@@ -3,7 +3,11 @@
 
 `standards/settings.json` is synced into every developer's user-scope
 `~/.claude/settings.json`, so whatever it contains applies to everyone in every
-repo and worktree. This validator fails (exit 1) unless:
+repo and worktree. Its `allow` list is empty by team policy: the team
+recommends auto mode, and an allow rule would skip the auto-mode classifier
+(test-validate-settings.py fails if the committed list is not empty). The allow
+checks below still vet any entry someone proposes to add back. This validator
+fails (exit 1) unless:
 
   - the file holds only the keys a team file may set: `permissions` (with only
     `allow`, `ask` and `deny`), `attribution` (an object with only string
@@ -25,10 +29,11 @@ repo and worktree. This validator fails (exit 1) unless:
   - every allowed command family with a known file-writing, outside-repo-read
     or disclosure flag is paired with the `ask` rules in `REQUIRED_ASK`;
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
-    team policy (no force push, no amend) and revoke grants removed from the
-    allow list: setup-env merges by union, so a removed allow entry stays on
-    machines that already synced it, and only an `ask` rule - which Claude Code
-    evaluates before any allow rule - takes it back;
+    team policy (no force push, no amend), revoke specific grants removed from
+    the allow list, and cover the dangerous flags of the read-only allow list
+    withdrawn in 2026-11: setup-env merges by union, so a removed allow entry
+    stays on machines that already synced it, and only an `ask` rule - which
+    Claude Code evaluates before any allow rule - overrides it;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -221,6 +226,23 @@ REQUIRED_ASK = {
 # Ask rules the team file must always carry, each with the reason. Deleting one
 # reopens what it closes, so CI fails without it.
 POLICY_ASK = {
+    # The read-only allow list withdrawn in 2026-11 (git log/diff/show/blame/
+    # config --get, ...) stays on machines that synced it, because setup-env
+    # merges by union and those grants were not revoked (an ask rule would make
+    # the reads prompt even in auto mode). These rules keep their known
+    # file-writing and outside-repo flags prompting. REQUIRED_ASK enforces the
+    # same rules only while a family is allowed, which the empty list never is.
+    "Bash(git * --output*)": "--output writes a file (log, diff, show, blame, ...)",
+    "Bash(git blame *--con*)": "--contents (abbreviated to --con) reads any file",
+    "Bash(git * blame *--con*)": "--contents after global options",
+    "Bash(git config *--file*)": "git config --get --file reads any file",
+    "Bash(git config -f*)": "short form of --file",
+    "Bash(git config * -f*)": "short form of --file after other options",
+    "Bash(git config *--blob*)": "--blob reads any blob",
+    "Bash(git config *url*)": "remote URLs can embed credentials",
+    "Bash(git *--no-index*)": "git diff/grep --no-index read files outside the repo",
+    "Bash(git *--ext-diff*)": "--ext-diff runs a configured external diff program",
+    "Bash(git *--textconv*)": "--textconv runs a configured conversion program",
     # Revocations of grants removed from `allow`: setup-env merges by union, so
     # the old grant stays on machines that synced it until an ask rule wins.
     "Bash(git config *--list*)": "revokes the removed `git config --list:*` grant (prints credentials)",
@@ -297,15 +319,17 @@ MUTATING_MCP = (
 # any parameter names a local path or file (savePath, outputPath, fileName, ...)
 # or otherwise lets it write, run, or send anything. CI fails if settings.json
 # allows an mcp__ tool absent from this set.
-# To revoke an entry, add a matching `ask` rule and list it in POLICY_ASK;
-# deleting the line does not remove it from developers who already synced it
-# (the settings merge only ever adds).
+# The committed allow list is empty by policy, so this set only vets an entry
+# someone proposes to add back. Entries allowed before 2026-11 still sit on
+# synced machines; to revoke one there, add a matching `ask` rule and list it
+# in POLICY_ASK (the settings merge only ever adds).
 KNOWN_SAFE_MCP = {
     # Consolidated azure-devops MCP server (reviewed 2026-11-24 against its live
     # schema): wit_work_item's actions are get, get_batch, list_comments, my,
     # list_revisions, list_for_iteration and get_type - all reads - and no
     # parameter names a path. Re-review the action list whenever the server is
-    # upgraded: a new write action here would be pre-approved for everyone.
+    # upgraded: a new write action here would be pre-approved for everyone who
+    # still carries this grant from the pre-2026-11 team file.
     # wit_backlog is NOT here (its reorder action writes), nor is any *_write tool.
     "mcp__azure-devops__wit_work_item",
     # --- Legacy per-operation azure-devops names (pre-consolidation server),
