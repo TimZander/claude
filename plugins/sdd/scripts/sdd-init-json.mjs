@@ -76,9 +76,20 @@ if (mode === 'package') {
     console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
   }
   const scripts = section(data, 'scripts')
-  ensure(scripts, 'openspec', 'bash scripts/sdd/openspec.sh', 'scripts.openspec')
-  ensure(scripts, 'spec:validate', 'bash scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]')
-  ensure(scripts, 'spec:check', 'bash scripts/sdd/check-specs.sh', 'scripts["spec:check"]')
+  // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
+  // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
+  // any other value is the repository's own, and kept.
+  for (const [key, label, value] of [
+    ['openspec', 'scripts.openspec', 'scripts/sdd/openspec.sh'],
+    ['spec:validate', 'scripts["spec:validate"]', 'scripts/sdd/openspec.sh validate --all --strict'],
+    ['spec:check', 'scripts["spec:check"]', 'scripts/sdd/check-specs.sh'],
+  ]) {
+    if (scripts[key] === `bash ${value}`) {
+      scripts[key] = `node scripts/sdd/bash.mjs ${value}`
+      console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+    }
+    ensure(scripts, key, `node scripts/sdd/bash.mjs ${value}`, label)
+  }
   ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
   ensure(scripts, 'prepare', 'node scripts/sdd/setup-agent-skills.mjs', 'scripts.prepare')
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a

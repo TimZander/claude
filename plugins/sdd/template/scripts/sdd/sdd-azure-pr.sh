@@ -31,14 +31,17 @@
 #       3. Checks the head is based on the tip: an archive branch behind the default branch
 #          can't be verified against it.
 #       4. Runs sdd-archive.sh verify --base <tip> --result <head> from this checkout, and
-#          goes on only when its last non-empty line is `archive-mechanical: success` and the
-#          one before it `- compared base <tip> with result <head>`. This re-run is the gate:
+#          goes on only when it exits 0, its last non-empty line is `archive-mechanical:
+#          success` and the one before it `- compared base <tip> with result <head>`. This
+#          re-run is the gate:
 #          CI on Azure DevOps runs the PR's own scripts. verify unable to run (exit 2 or more:
 #          OpenSpec not installed, say) ends `failed`, not a verdict on the PR.
 #       5. Stops here with --no-merge or `"autoMerge": false`.
 #       6. Reads the policies, waiting while a build is queued or running.
 #       7. Right before completing, reads the PR, its policies, the branch's policy
-#          configurations and the default branch's tip again, and builds the body with
+#          configurations, the default branch's tip and the PR's branch on origin again (a
+#          push since the verify, which Azure DevOps may not name as the PR's head yet, ends
+#          `refused`), and builds the body with
 #          sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
 #          strategy the branch's policies allow, deleting the source branch
 #          (`deleteSourceBranch`), and a bypass only as complete-body allows one. A build queued
@@ -492,9 +495,10 @@ if [ $verify_status -ge 2 ]; then
     say "verify could not run (sdd-archive.sh exited $verify_status): fix what the lines above say, usually in this checkout, and run again"
     finish failed
 fi
-# The verdict is the last non-empty line, right after the comparison of exactly these commits.
+# The verdict is the last non-empty line, right after the comparison of exactly these commits,
+# and verify's exit status says the same: a success line from a run that exited 1 isn't one.
 verdict="$(printf '%s\n' "$verify_out" | awk 'NF { before = last; last = $0 } END { print before; print last }')"
-if [ "$verdict" != "$(printf -- '- compared base %s with result %s\narchive-mechanical: success' "$TIP" "$VERIFIED")" ]; then
+if [ $verify_status -ne 0 ] || [ "$verdict" != "$(printf -- '- compared base %s with result %s\narchive-mechanical: success' "$TIP" "$VERIFIED")" ]; then
     say "verify did not pass: this is not a mechanical archive of $DEFAULT. Report the lines above and leave the PR to its owner"
     finish refused
 fi
@@ -557,6 +561,14 @@ now="$(tip)" || { say "cannot read origin's $DEFAULT"; finish failed; }
 if [ "$now" != "$TIP" ]; then
     say "$DEFAULT moved since the verify ($TIP, now ${now:-gone}): run again"
     finish behind
+fi
+# The PR's branch, read from git too: Azure DevOps names a push as the PR's head a little after
+# it lands, so a push since the verify can still read as the verified head above.
+source_now="$(git -C "$ROOT" ls-remote origin "$SOURCE_REF")" || { say "cannot read origin's $SOURCE_REF"; finish failed; }
+source_now="$(printf '%s\n' "$source_now" | awk -v ref="$SOURCE_REF" '$2 == ref { print $1 }')"
+if [ "$source_now" != "$VERIFIED" ]; then
+    say "the PR's branch $SOURCE_REF is ${source_now:-gone} on origin, not the verified $VERIFIED: someone pushed after it was verified. Leave the PR to its owner"
+    finish refused
 fi
 # Azure DevOps' own view of the target: the commit it computed the PR's merge against, which
 # the completion merges onto. The tip check above reads origin, which can be a mirror (an

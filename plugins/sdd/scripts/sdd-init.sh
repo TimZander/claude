@@ -191,7 +191,7 @@ echo "Plugin files:"
 for f in openspec.sh sdd-archive.sh check-specs.sh session-start.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
 done
-for f in setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
+for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
 owned .claude/sdd-workflow.md
