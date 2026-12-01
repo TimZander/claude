@@ -401,6 +401,12 @@ for t in '**A UAT costs the owner as little time and attention as possible.**' '
 done
 pass "sdd-workflow.md keeps the UAT rule"
 
+# Open tasks without CI (0.4.6): the rule doesn't promise a tasks-open list nothing produces.
+grep -qF -- "where nothing runs it (an Azure DevOps repository whose \`sdd-checks\` pipeline isn't wired up)," "$WF" \
+    || fail "sdd-workflow.md lost the open-tasks-without-CI case"
+grep -qF -- "CI lists a change PR's open tasks" "$WF" && fail "sdd-workflow.md says CI always lists open tasks"
+pass "sdd-workflow.md covers open tasks where no CI runs sdd-checks"
+
 # Every plugin.json version has its README upgrade note.
 V=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../.claude-plugin/plugin.json")
 grep -qF -- "## Upgrading to $V" "$SCRIPT_DIR/../README.md" || fail "README has no '## Upgrading to $V' section"
