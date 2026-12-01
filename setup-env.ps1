@@ -133,6 +133,9 @@ Write-Host '=== Team Settings ==='
 
 $SettingsSource = Join-Path (Join-Path $RepoRoot 'standards') 'settings.json'
 $SettingsTarget = Join-Path $ClaudeDir 'settings.json'
+# Allow entries the team file used to grant. The merge only adds, so these are
+# removed explicitly, and each removal is reported.
+$WithdrawnSource = Join-Path (Join-Path $RepoRoot 'standards') 'withdrawn-allow.json'
 
 if (-not (Test-Path $SettingsSource)) {
     Write-Host "No standards/settings.json found - skipping settings sync."
@@ -144,21 +147,45 @@ else {
         Copy-Item -Path $SettingsSource -Destination $SettingsTarget
         Write-Host "Created $SettingsTarget with team settings."
     }
+    elseif (-not (Test-Path $WithdrawnSource)) {
+        Write-Warning "$WithdrawnSource is missing - leaving $SettingsTarget unchanged."
+    }
     else {
         # Merge-JsonObjects lives in its own dot-sourceable script so it can be
         # unit-tested in isolation (scripts/test-merge-jsonobjects.ps1). See #201.
         . (Join-Path (Join-Path $RepoRoot 'scripts') 'Merge-JsonObjects.ps1')
+        . (Join-Path (Join-Path $RepoRoot 'scripts') 'Remove-WithdrawnGrants.ps1')
         $ExistingSettings = Get-Content -Path $SettingsTarget -Raw | ConvertFrom-Json
         $Merged = Merge-JsonObjects -Base $TeamSettings -Override $ExistingSettings
-        $MergedJson = $Merged | ConvertTo-Json -Depth 10
-
-        $ExistingJson = Get-Content -Path $SettingsTarget -Raw
-        if ($MergedJson.Trim() -eq $ExistingJson.Trim()) {
-            Write-Host "Settings in $SettingsTarget are already up to date."
+        $Withdrawn = $null
+        try {
+            $Withdrawn = @((Get-Content -Path $WithdrawnSource -Raw | ConvertFrom-Json -ErrorAction Stop).allow)
+        }
+        catch {
+            $Withdrawn = $null
+        }
+        if ($null -eq $Withdrawn -or $Withdrawn.Count -eq 0 -or
+            @($Withdrawn | Where-Object { $_ -isnot [string] }).Count -gt 0) {
+            Write-Warning "$WithdrawnSource is not a JSON object whose 'allow' is a list of strings - leaving $SettingsTarget unchanged."
+            $MergedJson = $null
         }
         else {
-            Set-Content -Path $SettingsTarget -Value $MergedJson -NoNewline -Encoding utf8
-            Write-Host "Merged team settings into $SettingsTarget."
+            foreach ($Rule in @(Remove-WithdrawnGrants -Settings $Merged -Withdrawn $Withdrawn)) {
+                Write-Host "Removed withdrawn team grant: $Rule"
+            }
+            $MergedJson = $Merged | ConvertTo-Json -Depth 10
+        }
+
+        # A null $MergedJson was reported above; nothing is written.
+        if ($null -ne $MergedJson) {
+            $ExistingJson = Get-Content -Path $SettingsTarget -Raw
+            if ($MergedJson.Trim() -eq $ExistingJson.Trim()) {
+                Write-Host "Settings in $SettingsTarget are already up to date."
+            }
+            else {
+                Set-Content -Path $SettingsTarget -Value $MergedJson -NoNewline -Encoding utf8
+                Write-Host "Merged team settings into $SettingsTarget."
+            }
         }
     }
 }

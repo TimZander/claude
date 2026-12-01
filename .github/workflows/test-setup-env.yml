@@ -9,6 +9,8 @@ on:
       - "scripts/Merge-JsonObjects.ps1"
       - "scripts/test-merge-jsonobjects.ps1"
       - "scripts/test-setup-env-integration.ps1"
+      - "scripts/Remove-WithdrawnGrants.ps1"
+      - "scripts/test-remove-withdrawngrants.ps1"
       - "scripts/merge_settings.py"
       - "scripts/test_merge_settings.py"
       - "scripts/sync-standards.sh"
@@ -22,6 +24,7 @@ on:
       - "scripts/test-set-azdevopsdefaultorg.ps1"
       - "standards/CLAUDE.md"
       - "standards/settings.json"
+      - "standards/withdrawn-allow.json"
       - ".github/workflows/test-setup-env.yml"
   push:
     branches: [main]
@@ -40,6 +43,9 @@ jobs:
       - name: Merge-JsonObjects unit test (pwsh)
         shell: pwsh
         run: ./scripts/test-merge-jsonobjects.ps1
+      - name: Remove-WithdrawnGrants unit test (pwsh)
+        shell: pwsh
+        run: ./scripts/test-remove-withdrawngrants.ps1
       - name: Settings-sync integration test (pwsh)
         shell: pwsh
         run: ./scripts/test-setup-env-integration.ps1
@@ -67,6 +73,12 @@ jobs:
       - name: Team-standards splice test (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/test-sync-teamstandards.ps1
+      - name: Remove-WithdrawnGrants unit test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-remove-withdrawngrants.ps1
+      - name: Settings-sync integration test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-setup-env-integration.ps1
       - name: Team-standards splice test (Git Bash)
         shell: bash
         run: bash scripts/test_sync-standards.sh

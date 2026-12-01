@@ -128,6 +128,9 @@ echo "=== Team Settings ==="
 
 SETTINGS_SOURCE="$REPO_ROOT/standards/settings.json"
 SETTINGS_TARGET="$CLAUDE_DIR/settings.json"
+# Allow entries the team file used to grant. The merge only adds, so these are
+# removed explicitly; each removal is printed by merge_settings.py.
+WITHDRAWN_SOURCE="$REPO_ROOT/standards/withdrawn-allow.json"
 
 if [ ! -f "$SETTINGS_SOURCE" ]; then
     echo "No standards/settings.json found — skipping settings sync."
@@ -149,7 +152,9 @@ else
     if [ -z "$PYTHON_BIN" ]; then
         echo "Error: neither python3 nor python found — cannot merge settings.json." >&2
         echo "       Install Python (or merge $SETTINGS_TARGET manually) and re-run." >&2
-    elif ! MERGED="$("$PYTHON_BIN" "$REPO_ROOT/scripts/merge_settings.py" "$SETTINGS_SOURCE" "$SETTINGS_TARGET")" || [ -z "$MERGED" ]; then
+    elif [ ! -f "$WITHDRAWN_SOURCE" ]; then
+        echo "Error: $WITHDRAWN_SOURCE is missing — leaving $SETTINGS_TARGET unchanged." >&2
+    elif ! MERGED="$("$PYTHON_BIN" "$REPO_ROOT/scripts/merge_settings.py" "$SETTINGS_SOURCE" "$SETTINGS_TARGET" "$WITHDRAWN_SOURCE")" || [ -z "$MERGED" ]; then
         echo "Error: settings merge failed — leaving $SETTINGS_TARGET unchanged." >&2
     else
         EXISTING_SETTINGS="$(cat "$SETTINGS_TARGET")"

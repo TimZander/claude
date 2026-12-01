@@ -14,7 +14,11 @@ Semantics match scripts/Merge-JsonObjects.ps1 (the PowerShell path):
   - object keys containing whitespace (a prior-corruption signature) are dropped
     so a corrupted file self-heals on the next sync
 
-Usage: merge_settings.py <base.json> <override.json>
+After the merge, when a withdrawn-grants file is given, every entry it lists is
+removed from permissions.allow (see drop_withdrawn), and each one removed is
+reported on stderr. That is the only way the sync takes anything away.
+
+Usage: merge_settings.py <base.json> <override.json> [<withdrawn.json>]
 """
 import json
 import sys
@@ -52,19 +56,56 @@ def merge(base, override):
     return override
 
 
+def drop_withdrawn(settings, withdrawn):
+    """Remove every entry of `withdrawn` from settings["permissions"]["allow"].
+
+    The match is exact and case-sensitive, like the merge's dedup, so a personal
+    entry that differs by even one character is kept. Returns a new settings
+    object (the input is not modified) and the removed entries, as (settings, removed),
+    with removed in the order the entries appeared. Anything other than a list
+    of strings at permissions.allow is left alone.
+    """
+    permissions = settings.get("permissions") if isinstance(settings, dict) else None
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    if not isinstance(allow, list):
+        return settings, []
+    drop = set(withdrawn)
+    kept = [x for x in allow if not (isinstance(x, str) and x in drop)]
+    removed = [x for x in allow if isinstance(x, str) and x in drop]
+    if not removed:
+        return settings, []
+    # Copy rather than mutate: the merge can hand back the caller's own objects.
+    return {**settings, "permissions": {**permissions, "allow": kept}}, removed
+
+
+def load_withdrawn(path):
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    allow = data.get("allow") if isinstance(data, dict) else None
+    if not isinstance(allow, list) or not all(isinstance(x, str) for x in allow):
+        raise ValueError(f"{path}: 'allow' must be a list of strings")
+    return allow
+
+
 def main():
-    if len(sys.argv) != 3:
-        print("usage: merge_settings.py <base.json> <override.json>", file=sys.stderr)
+    if len(sys.argv) not in (3, 4):
+        print("usage: merge_settings.py <base.json> <override.json> [<withdrawn.json>]",
+              file=sys.stderr)
         return 2
     try:
         with open(sys.argv[1], encoding="utf-8") as f:
             base = json.load(f)
         with open(sys.argv[2], encoding="utf-8") as f:
             override = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
+        withdrawn = load_withdrawn(sys.argv[3]) if len(sys.argv) == 4 else []
+    except (OSError, ValueError) as exc:
+        # json.JSONDecodeError is a ValueError
         print(f"error reading/parsing settings: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(merge(base, override), indent=2))
+    merged, removed = drop_withdrawn(merge(base, override), withdrawn)
+    for rule in removed:
+        print(f"removed withdrawn team grant: {rule}", file=sys.stderr)
+    print(json.dumps(merged, indent=2))
     return 0
 
 

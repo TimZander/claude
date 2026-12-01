@@ -1,13 +1,16 @@
 # Integration test for the settings-sync pipeline (issue #201). Mirrors
-# setup-env.ps1's read -> Merge-JsonObjects -> ConvertTo-Json -Depth 10 ->
-# Set-Content -> re-read against temp files, using the REAL team settings.json
+# setup-env.ps1's read -> Merge-JsonObjects -> Remove-WithdrawnGrants ->
+# ConvertTo-Json -Depth 10 -> Set-Content -> re-read against temp files, using
+# the REAL team settings.json and standards/withdrawn-allow.json
 # (a single-top-level-key object — the corruption trigger). Guards the file
 # round-trip that the in-memory unit test can't reach. Run:
 #   pwsh scripts/test-setup-env-integration.ps1
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Merge-JsonObjects.ps1')
+. (Join-Path $PSScriptRoot 'Remove-WithdrawnGrants.ps1')
 $RepoRoot = Split-Path $PSScriptRoot -Parent
 $SettingsSource = Join-Path (Join-Path $RepoRoot 'standards') 'settings.json'
+$WithdrawnSource = Join-Path (Join-Path $RepoRoot 'standards') 'withdrawn-allow.json'
 
 $script:fail = 0
 # Expected counts come from the team file itself. Its allow list is empty by
@@ -26,6 +29,8 @@ function Invoke-Sync($userJson) {
     $team = Get-Content -Path $SettingsSource -Raw | ConvertFrom-Json
     $existing = Get-Content -Path $t -Raw | ConvertFrom-Json
     $merged = Merge-JsonObjects -Base $team -Override $existing 3>$null
+    $withdrawn = @((Get-Content -Path $WithdrawnSource -Raw | ConvertFrom-Json).allow)
+    $script:LastRemoved = @(Remove-WithdrawnGrants -Settings $merged -Withdrawn $withdrawn)
     $json = $merged | ConvertTo-Json -Depth 10
     Set-Content -Path $t -Value $json -NoNewline -Encoding utf8
     $raw = Get-Content -Path $t -Raw
@@ -70,13 +75,16 @@ $b4 = $raw4 | ConvertFrom-Json
 Chk (@($b4.permissions.ask).Count -eq $TeamAskCount) "missing permissions gets every team ask rule"
 Chk ($raw4 -match $EmptyAllow) "missing permissions gets allow as an empty ARRAY (not null or dropped)"
 
-# 5. A file synced before the allow list was withdrawn keeps those grants (the
-#    merge only adds), gains the ask rules, and re-syncs without churn.
-$raw5 = Invoke-Sync '{ "permissions": { "allow": ["Bash(git log:*)", "Bash(gh pr view:*)", "mcp__azure-devops__wit_work_item"] } }'
+# 5. A file synced before the allow list was withdrawn loses exactly those
+#    grants, keeps the personal one, gains the ask rules, and re-syncs without churn.
+$raw5 = Invoke-Sync '{ "permissions": { "allow": ["Bash(git log:*)", "Bash(dotnet test *)", "Bash(gh pr view:*)", "mcp__azure-devops__wit_work_item"] } }'
 $b5 = $raw5 | ConvertFrom-Json
-Chk (@($b5.permissions.allow).Count -eq 3) "old team grants are kept (count=$(@($b5.permissions.allow).Count))"
+Chk ($script:LastRemoved.Count -eq 3) "the three old team grants are removed (count=$($script:LastRemoved.Count))"
+Chk (@($b5.permissions.allow).Count -eq 1 -and $b5.permissions.allow[0] -eq 'Bash(dotnet test *)') "the personal allow entry is kept"
+Chk ($raw5 -match '"allow":\s*\[') "the one remaining allow entry stays an ARRAY"
 Chk (@($b5.permissions.ask).Count -eq $TeamAskCount) "old-grant file gains every team ask rule"
-Chk ((Invoke-Sync $raw5).Trim() -eq $raw5.Trim()) "old-grant file re-syncs idempotently"
+$raw5b = Invoke-Sync $raw5
+Chk ($raw5b.Trim() -eq $raw5.Trim() -and $script:LastRemoved.Count -eq 0) "old-grant file re-syncs idempotently, removing nothing"
 
 Write-Host "---"
 if ($script:fail -gt 0) { Write-Host "INTEGRATION FAILED: $script:fail check(s)"; exit 1 }
