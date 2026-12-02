@@ -32,17 +32,29 @@ about the change in conversation.
 
 - `<change>`: the argument; if empty, the only active folder in `openspec/changes/` other than
   `archive/`.
-- `<base>`: `--base`, else the default branch: the `default=` line of
-  `bash ${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh` (what origin reports now, else the
-  clone's `origin/HEAD`, which goes stale when the default branch is renamed, else `main`). If
-  that path still reads literally `${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
-  `**/sdd/**/scripts/sdd-default-branch.sh` under `~/.claude/plugins` (resolve `~` first),
-  skipping any whose plugin folder contains a `.orphaned_at` marker; if none remains, tell the
-  user to reinstall the plugin and stop. If it prints anything but `source=origin`, say in the
-  report which base you used and why.
+- `<base>`: `--base` if given, used as given (the script below isn't run). Otherwise the
+  default branch, from the plugin's `sdd-default-branch.sh`; its header states the rule
+  (origin's answer first, never a stale `origin/HEAD` over it). Asking origin is a network
+  call; it never prompts, and gives up after about 20 seconds where `timeout` exists.
+
+  The script is the plugin's own, never the repository's: `${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh`.
+  If that path still reads literally `${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
+  `cache/tzander-skills/sdd/*/scripts/sdd-default-branch.sh` under `~/.claude/plugins` (resolve
+  `~` to an absolute path first) and skip any candidate whose plugin folder (the parent of
+  `scripts/`) contains a `.orphaned_at` marker. If more than one remains, take the one whose
+  `.claude-plugin/plugin.json` has the highest `version`; if none remains, tell the user to
+  reinstall the plugin and stop. Run it from the repository as `bash "<path>"`, quoted: the path
+  can contain spaces.
+
+  It prints `default=<branch>`, `source=origin|clone|fallback` and `reason=`; a non-zero exit
+  means you're not in a git repository: say so and stop. Any source but `origin` is a guess:
+  say in the report which branch it gave and the `reason=`. The name may exist only on origin
+  (a renamed default branch), so run `git fetch origin '<default>'` (it updates remote-tracking
+  refs only) and use `origin/<default>` as `<base>`. If the fetch fails, use `origin/<default>`
+  if it exists, else `<default>`, and say which in the report.
 - The change's `proposal.md`, `design.md`, `tasks.md` and deltas; the main spec of every
   capability a delta touches; `openspec/conventions.md`; the repo's `CLAUDE.md`.
-- The code diff: `git diff <base>...HEAD -- . ':!openspec/'`.
+- The code diff: `git diff '<base>'...HEAD -- . ':!openspec/'`, with `<base>` single-quoted.
 
 ## Step 1: Scenario map
 

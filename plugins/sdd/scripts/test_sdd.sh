@@ -2311,31 +2311,110 @@ grep -qx 'plugin update ci@tzander-skills' "$FAKE_LOG" || fail "a failed sdd upd
 pass "cloud-setup reports a failed update, still updates the rest, and exits 0"
 
 # --- sdd-default-branch.sh: origin's answer, else the clone's origin/HEAD, else main ---------
+# Each scenario gets its own origin and clone, so no assertion depends on an earlier one.
 DB="$SCRIPT_DIR/sdd-default-branch.sh"
-db() { (cd "$1" && bash "$DB"); }
-db_origin="$TMP_ROOT/db-origin.git"
-git clone -q --bare "$(fresh_repo)" "$db_origin"
-db_clone="$TMP_ROOT/db-clone"
-git clone -q "$db_origin" "$db_clone"
-[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=origin')" ] || fail "default branch not read from origin: $(db "$db_clone")"
+db_run() {
+    local dir="$1"; shift
+    db_status=0
+    db_out="$(cd "$dir" && bash "$DB" "$@" 2>"$TMP_ROOT/db.err")" || db_status=$?
+}
+# db_expect <dir> <default> <source> <reason> <what>: exit 0 and exactly those three lines.
+db_expect() {
+    db_run "$1"
+    [ "$db_status" -eq 0 ] || { cat "$TMP_ROOT/db.err" >&2; fail "$5: exit $db_status"; }
+    [ "$db_out" = "$(printf 'default=%s\nsource=%s\nreason=%s' "$2" "$3" "$4")" ] \
+        || fail "$5: got $(printf '%s' "$db_out" | tr '\n' ' ')"
+}
+# db_pair: a bare origin ($db_origin, HEAD -> main) and a clone of it ($db_clone).
+db_pair() {
+    db_origin="$TMP_ROOT/db-origin.$RANDOM$RANDOM.git"
+    git clone -q --bare "$(fresh_repo)" "$db_origin"
+    db_clone="$TMP_ROOT/db-clone.$RANDOM$RANDOM"
+    git clone -q "$db_origin" "$db_clone"
+}
+# Points origin's HEAD at a new branch with an odd name (git refuses it in `git branch`).
+db_origin_head() {
+    git -C "$db_origin" update-ref "refs/heads/$1" "$(git -C "$db_origin" rev-parse main)"
+    git -C "$db_origin" symbolic-ref HEAD "refs/heads/$1"
+}
+
+db_pair
+db_expect "$db_clone" main origin none "default branch not read from origin"
+mkdir -p "$db_clone/sub/dir"
+db_expect "$db_clone/sub/dir" main origin none "not read from a subdirectory"
 # The default branch is renamed on origin; the clone's origin/HEAD still names main.
 git -C "$db_origin" branch -q -m main trunk
-git -C "$db_origin" symbolic-ref HEAD refs/heads/trunk
+[ "$(git -C "$db_origin" symbolic-ref HEAD)" = refs/heads/trunk ] || fail "test setup: origin's HEAD did not follow the rename"
 [ "$(git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] || fail "test setup: clone's origin/HEAD moved"
-[ "$(db "$db_clone")" = "$(printf 'default=trunk\nsource=origin')" ] || fail "a stale origin/HEAD won over origin: $(db "$db_clone")"
-pass "sdd-default-branch reads origin's HEAD, not the clone's stale origin/HEAD"
+db_expect "$db_clone" trunk origin none "a stale origin/HEAD won over origin"
+pass "sdd-default-branch reads origin's HEAD, from anywhere in the clone, over a stale origin/HEAD"
 
-git -C "$db_clone" remote set-url origin "$TMP_ROOT/no-such-origin.git"
-[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=clone')" ] || fail "unreachable origin did not fall back to origin/HEAD: $(db "$db_clone")"
-git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/-x
-[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=fallback')" ] || fail "an option-like origin/HEAD was used: $(db "$db_clone")"
+# origin answers with a name that isn't a plain branch: main, as start-work does, never the
+# clone's guess (dev here, so the two can't be confused).
+for odd in '-x' '+x' '$(id)' 'a;b'; do
+    db_pair
+    git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+    db_origin_head "$odd"
+    db_expect "$db_clone" main fallback invalid-name "origin's name '$odd' was not refused"
+done
+# origin answers with no symref (a detached HEAD): the clone's origin/HEAD.
+db_pair
 git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
-[ "$(db "$db_clone")" = "$(printf 'default=dev\nsource=clone')" ] || fail "origin/HEAD not used: $(db "$db_clone")"
-git -C "$db_clone" symbolic-ref --delete refs/remotes/origin/HEAD
-[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=fallback')" ] || fail "no origin/HEAD did not fall back to main: $(db "$db_clone")"
-db_none="$(fresh_repo)"
-[ "$(db "$db_none")" = "$(printf 'default=main\nsource=fallback')" ] || fail "a repo with no origin did not fall back to main: $(db "$db_none")"
-expect_exit 2 bash "$DB" --bogus
-pass "sdd-default-branch falls back to the clone's origin/HEAD, then main, and skips names that aren't plain branches"
+git -C "$db_origin" update-ref --no-deref HEAD "$(git -C "$db_origin" rev-parse main)"
+db_expect "$db_clone" dev clone no-symref "a detached origin HEAD did not fall back to origin/HEAD"
+pass "sdd-default-branch refuses origin's names that aren't plain branches, and uses origin/HEAD when origin names none"
+
+db_pair
+git -C "$db_clone" remote set-url origin "$TMP_ROOT/no-such-origin.git"
+db_expect "$db_clone" main clone unreachable "unreachable origin did not fall back to origin/HEAD"
+git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+db_expect "$db_clone" dev clone unreachable "origin/HEAD not used"
+for odd in '-x' '+x' '$(id)'; do
+    git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$odd"
+    db_expect "$db_clone" main fallback unreachable "origin/HEAD '$odd' was used"
+done
+git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/heads/main
+db_expect "$db_clone" main fallback unreachable "an origin/HEAD outside refs/remotes/origin/ was used"
+git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+git -C "$db_clone" remote rename origin upstream
+db_expect "$db_clone" main fallback no-origin "a clone with no remote named origin"
+db_expect "$(fresh_repo)" main fallback no-origin "a repo with no origin did not fall back to main"
+pass "sdd-default-branch falls back to the clone's origin/HEAD, then main, and refuses names that aren't plain branches"
+
+db_nonrepo="$TMP_ROOT/db-not-a-repo"
+mkdir -p "$db_nonrepo"
+db_run "$db_nonrepo"
+[ "$db_status" -eq 1 ] && [ -z "$db_out" ] && grep -q 'not inside a git repository' "$TMP_ROOT/db.err" \
+    || fail "outside a repository: exit $db_status, stdout '$db_out'"
+for args in '--bogus' 'x' '"" x'; do
+    eval "db_run \"\$db_clone\" $args"
+    [ "$db_status" -eq 2 ] && [ -z "$db_out" ] && grep -q 'unexpected argument' "$TMP_ROOT/db.err" \
+        || fail "arguments $args: exit $db_status, stdout '$db_out'"
+done
+for flag in -h --help; do
+    db_run "$db_clone" "$flag"
+    [ "$db_status" -eq 0 ] || fail "$flag exited $db_status"
+    for key in 'default=<branch>' 'source=origin|clone|fallback' 'reason=' 'The rule'; do
+        printf '%s\n' "$db_out" | grep -qF -- "$key" || fail "$flag output lacks '$key'"
+    done
+done
+pass "sdd-default-branch fails outside a repository, rejects arguments, and prints its whole header for --help"
+
+# The skills run the script and read all three lines, and the old origin/HEAD rule is gone.
+ap="$SCRIPT_DIR/../skills/archive-pr/SKILL.md"
+cr="$SCRIPT_DIR/../skills/conformance-review/SKILL.md"
+for f in "$ap" "$cr"; do
+    for key in 'sdd-default-branch.sh' 'default=<branch>' 'source=origin|clone|fallback' 'reason=' "git fetch origin '<default>'"; do
+        [ "$f" = "$ap" ] && [ "$key" = "git fetch origin '<default>'" ] && continue
+        grep -qF -- "$key" "$f" || fail "$(basename "$(dirname "$f")") lacks '$key'"
+    done
+    ! grep -q 'symbolic-ref refs/remotes/origin/HEAD' "$f" || fail "$(basename "$(dirname "$f")") still reads origin/HEAD itself"
+done
+grep -q -- '--query defaultBranch' "$ap" || fail "archive-pr lost the Azure DevOps default-branch check"
+grep -q 'take the first' "$ap" "$cr" && fail "a skill takes the first Glob match instead of the highest version"
+# Both skills carry the same locator paragraph, word for word.
+locator() { sed -n '/^ *The script is the plugin.s own/,/can contain spaces\.$/p' "$1" | sed 's/^ *//'; }
+[ -n "$(locator "$ap")" ] && [ "$(locator "$ap")" = "$(locator "$cr")" ] || fail "the two skills' script locators differ"
+pass "archive-pr and conformance-review run sdd-default-branch.sh, read its lines, and locate it the same way"
 
 echo "all sdd tests passed"

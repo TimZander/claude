@@ -79,6 +79,11 @@ or ask for it on a single change.
 | `/sdd:spec-fix <change>` | On any finding, UAT remark or bug | Triage, then spec delta → check → commit, then failing test, then code |
 | `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged once it is shown to be mechanical against the current tip: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
 
+`/sdd:archive-pr` and `/sdd:conformance-review` find the default branch with the plugin's
+`scripts/sdd-default-branch.sh`: what origin reports now (`git ls-remote --symref origin HEAD`);
+only when origin names no branch, the clone's `origin/HEAD`; else `main`. A name origin reports
+that isn't a plain branch name gives `main`. The script's header has the details.
+
 `conformance-review` is the code review for every change in this flow. It checks the code
 against a spec that was already reviewed for intent, so it doesn't need a general code review
 alongside it. A change that decides what merges, handles secrets or runs untrusted code also gets
@@ -271,13 +276,21 @@ it, so sdd doesn't ship one.
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
 repository needs re-running: 0.4.6 changes only how `/sdd:archive-pr` and
-`/sdd:conformance-review` find the default branch. Both now run the plugin's
-`scripts/sdd-default-branch.sh`, the rule `/start-work` uses: what origin reports now
-(`git ls-remote --symref origin HEAD`), else the clone's `origin/HEAD`, else `main`. Before, they
-trusted the clone's `origin/HEAD`, which a fetch never updates, so after a default-branch rename
-`/start-work` and `/sdd:archive-pr` disagreed on which branch to archive from. Azure DevOps
-answers `ls-remote --symref` too, so `/sdd:archive-pr` no longer cross-checks with
-`az repos show`.
+`/sdd:conformance-review` find the default branch (see [Skills](#skills)). Before, they trusted
+the clone's `origin/HEAD`, which is set at clone time and never updated by a fetch, so after a
+default-branch rename they worked on the old branch while start-work, which asks origin, used
+the new one.
+
+What changes for you:
+- A `git remote set-head origin <branch>` you set by hand is no longer used while origin
+  answers. Pass `--base` to `/sdd:conformance-review` to review against another branch.
+- `/sdd:archive-pr` stops and asks you to confirm the branch whenever origin didn't answer.
+- On Azure DevOps, `/sdd:archive-pr` still checks the branch against `az repos show`. Azure
+  DevOps does answer `ls-remote --symref` (checked with git's protocol v2 against an Azure
+  DevOps repository), but origin can be a mirror that lags it, and git and `az` sign in
+  separately.
+- `/sdd:conformance-review` asks origin over the network (no prompt), and diffs against
+  `origin/<default>` after fetching it.
 
 ## Upgrading to 0.4.5
 
