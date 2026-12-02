@@ -990,15 +990,12 @@ err="$( cd "$repo" && bash "$SUT" --slug "outside-head" --id "$id" 2>&1 >/dev/nu
 # Assert
 [ "$rc" -eq "$exit_refused" ] || fail "expected main as the default, got $rc: $err"
 grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default, got: $err"
+! grep -qF -- "refs/heads/develop" <<<"$err" || fail "expected the rejected value kept out of the message, got: $err"
 pass "a clone origin/HEAD outside refs/remotes/origin/ is not used"
 
-# 48. SddSetup_SshOrigin_AsksOriginInBatchMode
-#     A stub ssh records how it is called and fails, as an unreachable host would. Asking
-#     origin's HEAD must run ssh in batch mode (no passphrase or host-key prompt), unless the
-#     user set their own ssh command, which is left alone.
-# Arrange
-repo="$(fresh_repo)"
-make_sdd "$repo"
+# Tests 48-52 ask an ssh origin through a stub ssh in PATH that records how it is called and
+# fails, as an unreachable host would. Git's config is limited to the repository's own, so a
+# developer's core.sshCommand or ssh.variant can't change what the tests see.
 stub_bin="$TMP_ROOT/stub-ssh-bin"
 ssh_log="$TMP_ROOT/ssh.log"
 mkdir -p "$stub_bin"
@@ -1008,19 +1005,181 @@ printf '%s\n' "$*" >> "$SSH_LOG"
 exit 255
 STUB
 chmod +x "$stub_bin/ssh"
-( cd "$repo" && git remote set-url origin 'ssh://git@example.invalid/repo.git' )
+# ssh_repo: a spec-driven repository whose origin is an unreachable ssh URL.
+ssh_repo() {
+    local d
+    d="$(fresh_repo)"
+    make_sdd "$d"
+    ( cd "$d" && git remote set-url origin 'ssh://git@example.invalid/repo.git' )
+    printf '%s' "$d"
+}
+# ssh_setup <repo> [VAR=value...]: runs --sdd-setup there with the stub ssh first in PATH,
+# GIT_SSH_COMMAND and GIT_SSH unset, and the given variables; sets rc and out, and leaves what
+# ssh saw in $ssh_log.
+ssh_setup() {
+    local d="$1"
+    shift
+    : > "$ssh_log"
+    rc=0
+    out="$( cd "$d" && env -u GIT_SSH_COMMAND -u GIT_SSH GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        SSH_LOG="$ssh_log" PATH="$stub_bin:$PATH" "$@" bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+}
+
+# 48. SddSetup_SshOrigin_AsksInBatchModeAndLeavesSetupOnAGuess
+#     No passphrase or host-key prompt: ssh runs in batch mode. Origin can't answer, so setup
+#     is left to the user with the reason, rather than run on a guessed default branch.
+# Arrange
+repo="$(ssh_repo)"
+exit_ok=0
 # Act
-: > "$ssh_log"
-( cd "$repo" && unset GIT_SSH_COMMAND GIT_SSH && SSH_LOG="$ssh_log" PATH="$stub_bin:$PATH" \
-    bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || true
-batch_calls="$(grep -c 'BatchMode=yes' "$ssh_log" || true)"
-: > "$ssh_log"
-( cd "$repo" && SSH_LOG="$ssh_log" GIT_SSH_COMMAND="$stub_bin/ssh -o Mine=yes" \
-    bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || true
+ssh_setup "$repo"
 # Assert
-[ "$batch_calls" -ge 1 ] || fail "expected origin asked over ssh in batch mode, ssh saw: $(cat "$ssh_log")"
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to finish, got $rc: $out"
+grep -q 'BatchMode=yes' "$ssh_log" || fail "expected origin asked over ssh in batch mode, ssh saw: $(cat "$ssh_log")"
+grep -qF -- "setup is left to you, because the default branch isn't known for sure: main is assumed to be the default branch, because origin couldn't be asked without a prompt." <<<"$out" \
+    || fail "expected setup left to the user with the reason, got: $out"
+[ ! -e "$repo/.sdd-ready" ] || fail "expected session-start.sh not run on a guessed default branch"
+pass "origin is asked over ssh in batch mode, and a guessed default branch leaves setup to the user"
+
+# 49. SddSetup_UsersGitSshCommand_LeftAlone
+# Arrange
+repo="$(ssh_repo)"
+# Act
+ssh_setup "$repo" GIT_SSH_COMMAND="$stub_bin/ssh -o Mine=yes"
+# Assert
 grep -q 'Mine=yes' "$ssh_log" || fail "expected the user's GIT_SSH_COMMAND used, ssh saw: $(cat "$ssh_log")"
 ! grep -q 'BatchMode=yes' "$ssh_log" || fail "expected the user's GIT_SSH_COMMAND left alone, ssh saw: $(cat "$ssh_log")"
-pass "origin is asked over ssh in batch mode, and a user's own ssh command is left alone"
+pass "a user's GIT_SSH_COMMAND is left alone"
+
+# 50. SddSetup_UsersGitSsh_LeftAlone
+#     GIT_SSH_COMMAND outranks GIT_SSH, so setting one for batch mode would drop the user's.
+# Arrange
+repo="$(ssh_repo)"
+# Act
+ssh_setup "$repo" GIT_SSH="$stub_bin/ssh"
+# Assert
+[ -s "$ssh_log" ] || fail "expected the user's GIT_SSH program used"
+! grep -q 'BatchMode=yes' "$ssh_log" || fail "expected the user's GIT_SSH left alone, ssh saw: $(cat "$ssh_log")"
+pass "a user's GIT_SSH is left alone"
+
+# 51. SddSetup_UsersCoreSshCommand_LeftAlone
+# Arrange
+repo="$(ssh_repo)"
+( cd "$repo" && git config core.sshCommand "$stub_bin/ssh -o Mine=yes" )
+# Act
+ssh_setup "$repo"
+# Assert
+grep -q 'Mine=yes' "$ssh_log" || fail "expected core.sshCommand used, ssh saw: $(cat "$ssh_log")"
+! grep -q 'BatchMode=yes' "$ssh_log" || fail "expected core.sshCommand left alone, ssh saw: $(cat "$ssh_log")"
+pass "a user's core.sshCommand is left alone"
+
+# 52. SddSetup_UsersSshVariant_LeftAlone
+#     A variant such as plink takes other options; an OpenSSH -o would break it.
+# Arrange
+repo="$(ssh_repo)"
+( cd "$repo" && git config ssh.variant ssh )
+# Act
+ssh_setup "$repo"
+# Assert
+[ -s "$ssh_log" ] || fail "expected ssh run for the user's ssh.variant"
+! grep -q 'BatchMode=yes' "$ssh_log" || fail "expected ssh.variant left alone, ssh saw: $(cat "$ssh_log")"
+pass "a user's ssh.variant is left alone"
+
+# 53. StartWork_OriginNamesPlainBranches_UsedAsTheDefault
+#     Names with '/', '.', '_' and '-' are plain branch names, and origin's answer is used.
+exit_ok=0
+for plain in 'release/1.0' 'Trunk_2-x'; do
+    # Arrange
+    repo="$(fresh_repo)"
+    make_sdd "$repo" "add-cancel-booking"
+    ( cd "$repo" && git push -q origin "main:$plain" )
+    set_origin_default "$repo" "$plain"
+    # Act
+    rc=0
+    out="$( cd "$repo" && bash "$SUT" --slug "plain-head" --id "53" 2>/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_ok" ] || fail "expected main allowed when origin's default is '$plain', got $rc"
+    grep -qF -- "not the default branch ($plain)" <<<"$out" || fail "expected '$plain' as the default, got: $out"
+    ! grep -qF -- "the default branch, because" <<<"$out" || fail "expected no guess note for '$plain', got: $out"
+done
+pass "origin's plain branch names are used as the default"
+
+# 54. StartWork_UnusualDefaultGivenAsBase_Refused
+#     '_trunk' is a name git accepts but not a plain one. Given as --base it is still the
+#     default branch, so its active change is refused, not let through as an ordinary base.
+#     Without --base, main is assumed and the refusal says why.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+exit_refused=1
+( cd "$repo" && git push -q origin main:_trunk )
+set_origin_default "$repo" _trunk
+# Act
+rc_base=0
+err_base="$( cd "$repo" && bash "$SUT" --slug "odd-base" --id "54" --base _trunk 2>&1 >/dev/null )" || rc_base=$?
+rc_main=0
+err_main="$( cd "$repo" && bash "$SUT" --slug "odd-main" --id "54" 2>&1 >/dev/null )" || rc_main=$?
+# Assert
+[ "$rc_base" -eq "$exit_refused" ] || fail "expected --base _trunk refused as the default branch, got $rc_base: $err_base"
+grep -qF -- "origin/_trunk, the default branch, has active" <<<"$err_base" || fail "expected _trunk named as the default, got: $err_base"
+[ "$rc_main" -eq "$exit_refused" ] || fail "expected main refused as the assumed default, got $rc_main: $err_main"
+grep -qF -- "main is assumed to be the default branch, because origin named a branch that isn't a plain branch name" <<<"$err_main" \
+    || fail "expected the refusal to say main is assumed and why, got: $err_main"
+pass "a default branch given as --base counts even when its name isn't plain, and a guess is explained"
+
+# 55. StartWork_CloneOriginHeadUnsafeName_MainIsTheDefault
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+exit_refused=1
+set_origin_default "$repo" no-such-branch
+( cd "$repo" && git update-ref 'refs/remotes/origin/;id' HEAD \
+    && git symbolic-ref refs/remotes/origin/HEAD 'refs/remotes/origin/;id' )
+# Act
+rc=0
+err="$( cd "$repo" && bash "$SUT" --slug "unsafe-clone-head" --id "55" 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused" ] || fail "expected main as the default, got $rc: $err"
+grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default, got: $err"
+! grep -qF -- ";id" <<<"$err" || fail "expected the clone's name kept out of the message, got: $err"
+pass "a clone origin/HEAD that isn't a plain branch name is not used"
+
+# 56. StartWork_TimeoutUnusable_StillAsksOrigin
+#     Stock macOS has no timeout; a stub that always fails stands in for one that can't run.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+exit_ok=0
+stub_timeout="$TMP_ROOT/stub-timeout-bin"
+mkdir -p "$stub_timeout"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$stub_timeout/timeout"
+chmod +x "$stub_timeout/timeout"
+( cd "$repo" && git push -q origin main:develop )
+set_origin_default "$repo" develop
+# Act
+rc=0
+out="$( cd "$repo" && PATH="$stub_timeout:$PATH" bash "$SUT" --slug "no-timeout" --id "56" 2>/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_ok" ] || fail "expected the run to work without a usable timeout, got $rc"
+grep -qF -- "not the default branch (develop)" <<<"$out" || fail "expected origin's answer used without timeout, got: $out"
+pass "origin is still asked when timeout can't run"
+
+# 57. DefaultBranchFunctions_SameAsSddPlugin
+#     The sdd plugin finds the default branch with the same two functions; a fix to one copy
+#     must reach the other. Skipped until that plugin carries them.
+# Arrange
+sdd_copy="$SCRIPT_DIR/../../sdd/scripts/sdd-default-branch.sh"
+# Act / Assert
+if [ -f "$sdd_copy" ] && grep -q '^reported_branch_name() {' "$sdd_copy"; then
+    for fn in reported_branch_name ask_origin_head; do
+        mine="$(sed -n "/^$fn() {/,/^}/p" "$SUT")"
+        theirs="$(sed -n "/^$fn() {/,/^}/p" "$sdd_copy")"
+        [ -n "$mine" ] || fail "expected $fn in start-work.sh"
+        [ "$mine" = "$theirs" ] || fail "expected $fn to match plugins/sdd/scripts/sdd-default-branch.sh"
+    done
+    pass "the default-branch functions match the sdd plugin's"
+else
+    echo "skip: plugins/sdd/scripts/sdd-default-branch.sh has no reported_branch_name yet"
+fi
 
 echo "all smoke tests passed"
