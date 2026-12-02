@@ -35,7 +35,9 @@
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
 # already set differently is kept and reported as a warning. The one removal: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
-# deleted from CLAUDE.md, since running this is the owner's decision to use sdd.
+# deleted from CLAUDE.md, since running this is the owner's decision to use sdd. The one
+# rewrite: an npm script still set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7
+# is moved to `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
 #
 # Last line: `sdd-init: done` (with `, N warnings`), or `sdd-init: failed`.
 # Exit status: 0 done, 1 failed, 2 usage error.
@@ -191,7 +193,7 @@ echo "Plugin files:"
 for f in openspec.sh sdd-archive.sh check-specs.sh session-start.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
 done
-for f in setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
+for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
 owned .claude/sdd-workflow.md

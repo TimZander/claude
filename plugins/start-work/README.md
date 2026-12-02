@@ -26,7 +26,27 @@ Optional flags:
 5. **Worktree by default** — branch lives in `.claude/worktrees/<id>-<slug>` for isolation. `--no-worktree` opts out.
 6. **Mark work item active** — `gh issue edit --add-assignee @me` for GitHub, unless you are already assigned. For ADO it applies what step 2 settled: moves the card to `Active` (or the state you chose when the type has none) and assigns it to you, in one update guarded by the card's revision.
 7. **Codebase research** — Explore subagent scoped to keywords from the card returns a short punch list of touched files.
-8. **Draft plan handoff** — present the card + research + suggested approach for your review before any implementation begins.
+8. **Draft plan handoff** — present the card + research + suggested approach for your review before any implementation begins. In a spec-driven repository, the inputs for the change's proposal instead (see below).
+
+## In a spec-driven repository
+
+When the base branch has `.claude/sdd-workflow.md` (installed by the [`sdd`](../sdd/README.md) plugin), start-work follows the sdd flow's starting line:
+
+- **Start clean.** If the repository's default branch holds an active OpenSpec change (a folder in `openspec/changes/` other than `archive/`), start-work refuses to start from it before creating anything and points to `/sdd:archive-pr`. Naming the default branch with `--base` doesn't change that. From any other base the active changes are reported instead, since a branch off a feature branch may carry its change. A folder whose name breaks sdd's change-name rule is called out: `/sdd:archive-pr` can't archive it, so it is renamed or removed by hand. The default branch is what origin reports (`git ls-remote --symref origin HEAD`), else the clone's `origin/HEAD`, else `main`.
+- **A ready checkout.** Once the branch exists, a second step runs the repository's own `scripts/sdd/session-start.sh` in the new worktree (or the current checkout with `--no-worktree`), so a slow `npm ci` can't lose the new branch. It installs the pinned OpenSpec CLI and generates the `/opsx:*` commands, which are gitignored, so a new worktree would otherwise have neither. Only that script's `sdd:` status lines reach the handoff, as data, and a failure is a warning. start-work runs it without a permission prompt, so the script itself checks first that the checkout is exactly the default branch's tip with nothing changed or added; anywhere else (a feature-branch base, local changes) it leaves setup to you and says how. The repository's own SessionStart hook, which sdd installs, still runs the checkout's copy whenever Claude Code starts there, so read a feature branch before opening Claude Code in its checkout.
+- **A proposal, not a plan.** The handoff gives the inputs for the change's proposal (scope and open questions) instead of an implementation plan, and the next step is `/opsx:propose`.
+
+Of the sdd scripts, start-work calls only the ones the repository carries, so it doesn't need the `sdd` plugin installed to do this.
+
+### Try it on a real repository
+
+To check this flow against a spec-driven repository without touching it, its work items or its origin, run:
+
+```bash
+bash plugins/start-work/scripts/try-sdd-start.sh <path-to-a-checkout> [--base <branch>] [--keep]
+```
+
+It clones the checkout into a temporary directory, points the clone at the same origin (read-only), creates a branch and worktree there with `start-work.sh`, and runs `start-work.sh --sdd-setup` in it, so the real `session-start.sh` and `npm ci` run. It ends with `RESULT=pass`, `RESULT=refused` (the default branch has an active change; the reason is shown) or `RESULT=fail`, and removes the temporary directory unless you pass `--keep`. On Windows, run it with Git Bash.
 
 ## Why a worktree by default
 
@@ -36,5 +56,6 @@ Worktrees keep new work isolated from the main checkout: uncommitted changes and
 
 - `git` 2.31+ (worktree support and `rev-parse --path-format`)
 - **GitHub:** `gh` CLI authenticated for the target repo
+- **Spec-driven repositories:** Node.js and `npm`, which the repository's `session-start.sh` uses to install the pinned OpenSpec CLI
 - **ADO:** the consolidated Azure DevOps MCP server — the generation with `wit_work_item` and `wit_work_item_write`. No `az` CLI is needed. Reading the card is pre-approved; the state and assignee update goes through your permission settings and may prompt. Shell commands (including `gh issue edit` on the GitHub path) are still pre-approved; narrowing that is [#284](https://github.com/TimZander/claude/issues/284).
   - **On an older server** (per-operation tools such as `wit_get_work_item`), the ADO path stops and says the server needs updating. The GitHub path is unaffected.

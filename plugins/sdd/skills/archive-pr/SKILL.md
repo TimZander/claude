@@ -152,11 +152,12 @@ lock file (`node_modules` is ignored, so a clean checkout can still hold what a 
 branch, into the default branch, no conflict; it waits while the merge is being computed, while
 the PR still names an older head than its branch, or while its merge was computed against
 another commit than the tip); checks the head is based on the default branch's tip; runs
-`sdd-archive.sh verify` against that tip, and goes on only on `archive-mechanical: success`
-right after its comparison of exactly that tip and head (a verify that can't run ends `failed`);
-reads the policies, waiting while a build is queued or running; reads the PR, its policies, the
-branch's policy configurations and the tip again right before completing, and goes on only if
-the tip is still the verified one and Azure DevOps computed the PR's merge against it
+`sdd-archive.sh verify` against that tip, and goes on only when verify exits 0 and ends with
+`archive-mechanical: success` right after its comparison of exactly that tip and head (a verify
+that can't run ends `failed`); reads the policies, waiting while a build is queued or running;
+reads the PR, its policies, the branch's policy configurations, the tip and the PR's branch on
+`origin` again right before completing, and goes on only if the tip and the branch are still the
+verified ones and Azure DevOps computed the PR's merge against the tip
 (`lastMergeTargetCommit`: the API pins only the source); completes with the body
 `sdd-azure.mjs complete-body` builds, through a PATCH to the repository's `pullrequests/<id>`;
 and reads the PR until it is completed, confirming both the source and the target commit it
@@ -188,14 +189,18 @@ Act on its last line, `archive-pr: <state>`:
 - `refused`: report the `- ` lines above it. A failed verify means the PR isn't a mechanical
   archive of the default branch: the owner reviews it. A failed or expired `sdd-checks` build,
   a vote against, or another unmet policy (Required reviewers, a linked work item, comments, a
-  status) is the owner's to resolve; it is refused at once, since waiting won't meet it.
+  status) is the owner's to resolve; it is refused at once, since waiting won't meet it. A push
+  to the PR's branch after it was verified is refused too: someone is still working on it, so
+  leave it to its owner, and never push to it or reset it yourself.
 - `timeout`: Azure DevOps was still computing something (a merge, a build, the completion).
   A build that never starts may need queueing by hand. Report it; run again later.
 - `unverified`: it completed with a source or target commit other than the ones verified. Say
   so first in the report, so the owner reviews what landed.
 - `failed`: report the lines above it. Don't retry a refused completion with other options.
   When verify couldn't run, or `node` or `az` is missing, say the problem is in running the
-  check, not a verdict on the PR, with the remedy the output gives.
+  check, not a verdict on the PR, with the remedy the output gives. Azure DevOps data sdd
+  doesn't recognise (a reviewer vote other than 10, 5, 0, -5 or -10, say) also ends `failed`,
+  never completing: report the line, which names the reviewer and the value.
 
 Whenever a run that sent the completion ends other than `completed`, the output names a ref that
 keeps the verified commit (completing deletes the source branch): include it in the report.
