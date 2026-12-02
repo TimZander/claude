@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Measure how many tool calls the team allowlist auto-approves.
+"""Measure how many tool calls your effective allow rules pre-approve.
 
 Scans Claude Code transcripts and, for every Bash / MCP tool call, decides
 whether the *effective* allow rules would let it run WITHOUT a permission
-prompt. Use it to size the impact of the allowlist and to watch it over time.
+prompt (or, in auto mode, without the classifier). The team settings file
+grants nothing since 2026-11, so what this counts is your personal allow
+entries plus any grants left over from the earlier team file - use it to see
+what still bypasses the classifier before you delete them.
 
 Caveat: transcripts do not record, per call, whether a prompt was actually
 shown (that depended on the settings state at the time, plus any per-project
@@ -18,7 +21,8 @@ Usage:
   python measure-allowlist-impact.py [--settings PATH] [--projects DIR] [--since YYYY-MM-DD]
 
 Defaults: --settings ~/.claude/settings.json (the synced, effective rules;
-falls back to this repo's standards/settings.json), --projects ~/.claude/projects.
+falls back to this repo's standards/settings.json, which now reports zero),
+--projects ~/.claude/projects.
 """
 from __future__ import annotations
 

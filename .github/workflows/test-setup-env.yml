@@ -9,6 +9,12 @@ on:
       - "scripts/Merge-JsonObjects.ps1"
       - "scripts/test-merge-jsonobjects.ps1"
       - "scripts/test-setup-env-integration.ps1"
+      - "scripts/Remove-WithdrawnGrants.ps1"
+      - "scripts/test-remove-withdrawngrants.ps1"
+      - "scripts/Sync-TeamSettings.ps1"
+      - "scripts/sync-settings.sh"
+      - "scripts/test_sync-settings.sh"
+      - "scripts/fixtures/**"
       - "scripts/merge_settings.py"
       - "scripts/test_merge_settings.py"
       - "scripts/sync-standards.sh"
@@ -16,8 +22,13 @@ on:
       - "scripts/Sync-TeamStandards.ps1"
       - "scripts/test-sync-teamstandards.ps1"
       - "scripts/diff-preview.awk"
+      - "scripts/set-az-default-org.sh"
+      - "scripts/test_set-az-default-org.sh"
+      - "scripts/Set-AzDevOpsDefaultOrg.ps1"
+      - "scripts/test-set-azdevopsdefaultorg.ps1"
       - "standards/CLAUDE.md"
       - "standards/settings.json"
+      - "standards/withdrawn-allow.json"
       - ".github/workflows/test-setup-env.yml"
   push:
     branches: [main]
@@ -36,11 +47,16 @@ jobs:
       - name: Merge-JsonObjects unit test (pwsh)
         shell: pwsh
         run: ./scripts/test-merge-jsonobjects.ps1
+      - name: Remove-WithdrawnGrants unit test (pwsh)
+        shell: pwsh
+        run: ./scripts/test-remove-withdrawngrants.ps1
       - name: Settings-sync integration test (pwsh)
         shell: pwsh
         run: ./scripts/test-setup-env-integration.ps1
       - name: merge_settings unit test (bash path, python)
         run: python3 scripts/test_merge_settings.py
+      - name: Settings-sync test (bash)
+        run: bash scripts/test_sync-settings.sh
       - name: setup-env.sh syntax check
         run: bash -n setup-env.sh
       - name: Team-standards splice test (bash)
@@ -48,6 +64,11 @@ jobs:
       - name: Team-standards splice test (pwsh)
         shell: pwsh
         run: ./scripts/test-sync-teamstandards.ps1
+      - name: Azure DevOps default-org test (bash)
+        run: bash scripts/test_set-az-default-org.sh
+      - name: Azure DevOps default-org test (pwsh)
+        shell: pwsh
+        run: ./scripts/test-set-azdevopsdefaultorg.ps1
 
   # Developers run setup-env.ps1 on native Windows, often under Windows
   # PowerShell 5.1, which the Linux/macOS pwsh runs above do not cover.
@@ -58,6 +79,33 @@ jobs:
       - name: Team-standards splice test (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/test-sync-teamstandards.ps1
+      - name: Merge-JsonObjects unit test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-merge-jsonobjects.ps1
+      - name: Remove-WithdrawnGrants unit test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-remove-withdrawngrants.ps1
+      - name: Settings-sync integration test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-setup-env-integration.ps1
+      - name: Settings-sync integration test (PowerShell 7 on Windows)
+        shell: pwsh
+        run: ./scripts/test-setup-env-integration.ps1
+      - name: merge_settings unit test (Windows, python)
+        shell: bash
+        run: python scripts/test_merge_settings.py
+      - name: Settings-sync test (Git Bash)
+        shell: bash
+        run: bash scripts/test_sync-settings.sh
       - name: Team-standards splice test (Git Bash)
         shell: bash
         run: bash scripts/test_sync-standards.sh
+      - name: Azure DevOps default-org test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-set-azdevopsdefaultorg.ps1
+      - name: Azure DevOps default-org test (PowerShell 7 on Windows)
+        shell: pwsh
+        run: ./scripts/test-set-azdevopsdefaultorg.ps1
+      - name: Azure DevOps default-org test (Git Bash)
+        shell: bash
+        run: bash scripts/test_set-az-default-org.sh

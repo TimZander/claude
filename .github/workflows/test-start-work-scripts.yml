@@ -1,0 +1,40 @@
+name: test-start-work-scripts
+
+# The start-work plugin's scripts: start-work.sh creates branches and worktrees from arguments an agent passes in, and origin-info.sh classifies the origin remote. The smoke tests run them against real git repos.
+# macOS covers bash 3.2; windows-latest covers Git Bash, which the team develops on.
+on:
+  pull_request:
+    paths:
+      - "plugins/start-work/**"
+      - ".github/workflows/test-start-work-scripts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "plugins/start-work/**"
+      - ".github/workflows/test-start-work-scripts.yml"
+
+jobs:
+  start-work-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: for f in plugins/start-work/scripts/*.sh; do bash -n "$f"; done
+      - name: Bash version
+        # On macOS, `bash` must be the system bash 3.2 for the 3.2 claim above to hold.
+        run: bash -c 'echo "bash ${BASH_VERSION}"'
+      - name: start-work.sh smoke test
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          bash plugins/start-work/scripts/test_start-work.sh
+      - name: origin-info.sh smoke test
+        run: bash plugins/start-work/scripts/test_origin-info.sh

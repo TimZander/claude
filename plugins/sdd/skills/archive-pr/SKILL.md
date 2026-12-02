@@ -23,7 +23,8 @@ Run `node scripts/sdd/sdd-config.mjs --json` from the default branch's checkout.
 that matter here:
 - `host`: `github` (the default) or `azure-devops`. It picks Step 3 or Step 3A, and the tools
   you use: `gh` on GitHub; on Azure DevOps, `az` with the `azure-devops` extension, signed in
-  (`az devops` with a login or a PAT), through `scripts/sdd/sdd-azure-pr.sh`. If the origin is
+  with `az login` (opening and completing a PR go through `az rest`, which a PAT alone doesn't
+  sign in), through `scripts/sdd/sdd-azure-pr.sh`. If the origin is
   on Azure DevOps (`dev.azure.com`, `*.visualstudio.com`) but `host` says `github`, or
   `scripts/sdd/sdd-azure-pr.sh` is missing, the repository's sdd files predate Azure DevOps
   support, or were set up for GitHub on purpose: ask the owner. If `package.json` records
@@ -57,12 +58,28 @@ If the command fails, the settings are invalid: report its message and don't mer
 ## Step 2: Archive and open the PR
 
 1. Create a branch `archive/<first-change>[-and-more]` from the default branch.
-2. Run `bash scripts/sdd/sdd-archive.sh run`. It archives every active change in name order and
+2. Check that the repository's `scripts/sdd/sdd-archive.sh` is from sdd 0.4.3 or later:
+   `grep -qF -- 'add -A -f -- openspec' scripts/sdd/sdd-archive.sh`. Those scripts change only
+   when `/sdd:init` runs, and an older verify compares without ignored files, so it would fail
+   the archive step 6 commits. If the grep finds nothing, tell the user to re-run `/sdd:init`
+   (and merge that) first, and stop.
+3. Check that nothing sits in `openspec/` yet: `git status --porcelain --ignored -uall --
+   openspec` must print nothing. It lists untracked, modified and ignored files alike (`-uall`
+   so a `status.showUntrackedFiles` setting can't hide one). Step 6 stages ignored files too, so
+   one already there (an editor's swap file, `.DS_Store`, local notes) would be committed and
+   fail verify. If it prints anything, report it and stop; never delete it yourself.
+4. Run `bash scripts/sdd/sdd-archive.sh run`. It archives every active change in name order and
    stops at the first failure. On failure, report its output and stop: an archive that fails is
    a spec problem for its change, not something to fix in the archive PR.
-3. Confirm only `openspec/` changed (`git status --porcelain`), and commit:
-   `Archive <change>[, <change>…]`.
-4. Verify locally before pushing:
+5. Check that the archive is all that changed, right before staging:
+   `git status --porcelain -uall` must list only paths under `openspec/`, and
+   `git status --porcelain --ignored -uall -- openspec` only what the archive wrote: the
+   changes' folders leaving `openspec/changes/`, their dated folders under
+   `openspec/changes/archive/`, and the main specs under `openspec/specs/` their deltas touch.
+   If either lists anything else, report it and stop; never delete it yourself.
+6. Stage with `git add -A -f -- openspec` (`-f`, so an ignore rule can't leave out a file the
+   archive wrote; verify compares every one), and commit: `Archive <change>[, <change>…]`.
+7. Verify locally before pushing:
    `bash scripts/sdd/sdd-archive.sh verify --base <default> --result HEAD`. It must end with
    `archive-mechanical: success`. A failure naming a stale pin means two changes edited the same
    requirement: the second one's delta was written against older text. Don't hand-merge it in
@@ -70,7 +87,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    Unfinished tasks don't fail it: each change with any gets a `- note: ` line. Never tick them
    in the archive PR, which must hold only `openspec archive` output; the change is archived as
    it merged.
-5. Push and open the PR against the default branch, titled `Archive <changes>`, its body listing
+8. Push and open the PR against the default branch, titled `Archive <changes>`, its body listing
    the changes and saying it holds only `openspec archive` output. If verify printed any
    `- note: ` lines, add them under **Unfinished tasks**, verbatim, so the record shows what was
    left undone. On Azure DevOps, write the body to a file and run `bash
@@ -135,7 +152,8 @@ lock file (`node_modules` is ignored, so a clean checkout can still hold what a 
 branch, into the default branch, no conflict; it waits while the merge is being computed, while
 the PR still names an older head than its branch, or while its merge was computed against
 another commit than the tip); checks the head is based on the default branch's tip; runs
-`sdd-archive.sh verify` against that tip, and goes on only on `archive-mechanical: success`;
+`sdd-archive.sh verify` against that tip, and goes on only on `archive-mechanical: success`
+right after its comparison of exactly that tip and head (a verify that can't run ends `failed`);
 reads the policies, waiting while a build is queued or running; reads the PR, its policies, the
 branch's policy configurations and the tip again right before completing, and goes on only if
 the tip is still the verified one and Azure DevOps computed the PR's merge against it
@@ -158,8 +176,9 @@ Act on its last line, `archive-pr: <state>`:
   keeps ending `behind` (or `timeout`, waiting for the merge to be computed against the tip)
   while the branch isn't behind, `origin` may be a mirror that lags Azure DevOps: report it
   rather than pushing anything.
-- `review`: only "Minimum number of reviewers" is unmet. Leave the PR open and report that it
-  needs one approval; after it, running `/sdd:archive-pr` again checks everything again, and
+- `review`: only "Minimum number of reviewers" is unmet, still waiting for approvals (one a
+  vote rejected is `refused`). Leave the PR open and report that it needs one approval; after
+  it, running `/sdd:archive-pr` again checks everything again, and
   completes the PR if it still may. **Never approve or vote on the PR yourself.** If
   `archiveBypassReviewers` is `true`, you may run it again with `--bypass-reviewers`: it then
   bypasses only when the reviewer count is still the only unmet blocking policy and no reviewer
@@ -175,6 +194,11 @@ Act on its last line, `archive-pr: <state>`:
 - `unverified`: it completed with a source or target commit other than the ones verified. Say
   so first in the report, so the owner reviews what landed.
 - `failed`: report the lines above it. Don't retry a refused completion with other options.
+  When verify couldn't run, or `node` or `az` is missing, say the problem is in running the
+  check, not a verdict on the PR, with the remedy the output gives.
+
+Whenever a run that sent the completion ends other than `completed`, the output names a ref that
+keeps the verified commit (completing deletes the source branch): include it in the report.
 
 The pin rests on Azure DevOps refusing a completion whose `lastMergeSourceCommit` isn't the
 PR's current head; no test here can exercise that, which is why the final confirmation exists.

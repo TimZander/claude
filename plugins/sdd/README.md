@@ -74,7 +74,7 @@ or ask for it on a single change.
 
 | Skill | When | What it does |
 |---|---|---|
-| `/sdd:spec-review <change>` | After proposing, before any code | Fresh-agent, read-only review of the change's meaning: contradictions, dangling references, untestable or ambiguous requirements, coverage, scope, undecided requirements |
+| `/sdd:spec-review <change>` | After proposing, before any code | Fresh-agent, read-only review of the change's meaning: contradictions, dangling references, untestable or ambiguous requirements, coverage, scope, undecided requirements, and three questions the code would otherwise answer by accident (existing requirements that see the new state, cost on the target device, waits that never answer) |
 | `/sdd:conformance-review <change>` | After `/opsx:apply`, before the PR | Fresh-agent review of the code against the spec: every scenario tested, code does what the spec says and nothing unspecified, plus a mutation spot check on the 3 riskiest scenarios. At most 15 findings, each routed to spec, test or code |
 | `/sdd:spec-fix <change>` | On any finding, UAT remark or bug | Triage, then spec delta → check → commit, then failing test, then code |
 | `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged once it is shown to be mechanical against the current tip: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
@@ -155,7 +155,8 @@ reason its verdicts are advisory. `/sdd:archive-pr` reads them from the default 
 | `archiveBypassReviewers` | `false` | Azure DevOps only. `true`: `/sdd:archive-pr` may complete an archive PR it verified past a "Minimum number of reviewers" policy, when that is the only blocking policy not met and no reviewer voted Reject or Waiting for author. Without this setting it never bypasses, and it never approves or votes |
 
 Setting `specDiffComment`, `statuses` or `archiveVerdicts` on Azure DevOps, or
-`archiveBypassReviewers` on GitHub, is an error, not a silent no-op.
+`archiveBypassReviewers` on GitHub, to anything but its default is an error, not a silent
+no-op.
 
 ## Base pins
 
@@ -265,6 +266,67 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.4.5
+
+Update the plugin, then re-run `/sdd:init` in each repository to install 0.4.5's
+`.claude/sdd-workflow.md`. It gains one rule: a UAT (an owner check) costs the owner as little
+time and attention as possible: one link and at most one button that sets it up, only questions
+the owner alone can answer, timings taken by the builder, and the kit checked by the builder
+first. A repository that wrote its own version of this rule in `CLAUDE.md` can trim it to its
+project specifics.
+
+## Upgrading to 0.4.4
+
+Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
+repository needs re-running: 0.4.4 changes only the `/sdd:spec-review` skill. Its new pass I asks
+three questions of a change (see the table above), and one left unanswered is a should-fix. A
+fix that answers one with new behaviour can still call for another round under `/sdd:spec-fix`'s
+rule.
+
+## Upgrading to 0.4.3
+
+Re-run `/sdd:init` to install 0.4.3's `sdd-archive.sh`. Its `verify` is stricter in two ways:
+- It compares the archive PR's `openspec/` with the reproduction whatever the ignore rules say
+  (`.gitignore`, `.git/info/exclude`, `core.excludesFile`). A rule like `[Pp]ackages/` or
+  `[Bb]in/` could drop files from the reproduction, so an archive that left out a change's new
+  main spec or archived delta could pass, while the complete one failed. `/sdd:archive-pr` now
+  checks, before the archive and again before staging, that nothing else is under `openspec/`
+  (`git status --porcelain --ignored -uall -- openspec`), then commits with
+  `git add -A -f -- openspec`. It stops until `/sdd:init` has installed 0.4.3's script: the
+  0.4.3 skill with an older verify would fail every archive that touches an ignored path. An
+  archive PR committed without
+  `-f` that is still open fails if it dropped an ignored file: commit the missing files with
+  `-f` and verify again.
+- A reproduction that fails part way, even without a message, ends
+  `archive-mechanical: failure` with a reason, never `success`. One this checkout can't run
+  (git can't stage the reproduction, the base-pin gate crashes, say) exits 3, so
+  `sdd-azure-pr.sh merge` ends `failed`, not `refused`; its output then ends with a `- reason: `
+  line in place of `- compared base`. A problem with the PR found before that still exits 1.
+  The reproduction's checkout runs no git hooks.
+
+## Upgrading to 0.4.2 on Azure DevOps
+
+Re-run `/sdd:init` to install 0.4.2's `sdd-azure-pr.sh`, `sdd-azure.mjs` and `sdd-config.mjs`.
+What changes in behavior:
+- A "Minimum number of reviewers" policy a vote rejected now ends `refused`, not `review`: only
+  one still waiting for approvals can be bypassed. Reviewers and votes, a build's expiry and a
+  merge-strategy policy's settings are read strictly: one missing from what `az` prints ends
+  `failed` rather than reading as no objection, a current build or any strategy. Merge-strategy
+  policies are read from the PR's own policy evaluations too.
+- verify failing to run in the checkout (OpenSpec not installed, say) ends `failed`, not
+  `refused`. A build queued again right before completing ends `timeout`, to run again.
+- `"specDiffComment": true` is accepted on Azure DevOps (the default, so it asks for nothing
+  Azure DevOps can't do); `false` is still an error there.
+- `sdd-azure-pr.sh` first checks for `node` and `az` (and warns without az's `azure-devops`
+  extension). It rejects an option its mode doesn't take, or one given twice, and holds
+  `--default` and `--source` to the same rule as a PR's source branch. Each `SDD_AZ_*` setting
+  is at most 86400 seconds.
+- `merge` fetches the PR's head into a ref of its own run (`refs/sdd/archive-pr-<id>-<pid>`).
+  Once it has sent the completion, the ref is kept, and named, unless the run ends `completed`:
+  completing deletes the source branch.
+- `find` also reads the page past the first, which must be empty, in case Azure DevOps returns
+  fewer open PRs than asked for.
 
 ## Upgrading to 0.4.1 on Azure DevOps
 
