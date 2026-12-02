@@ -1,5 +1,5 @@
 {
-  "_comment": "Allow entries the team settings file has granted and since withdrawn. setup-env removes exactly these from permissions.allow in ~/.claude/settings.json, because the merge only adds. Append here whenever an allow entry leaves standards/settings.json; never remove a line.",
+  "_comment": "Allow entries the team settings file has granted and since withdrawn. setup-env removes exactly these from permissions.allow in ~/.claude/settings.json, because the merge only adds. Append to the end whenever an allow entry leaves standards/settings.json; never delete, edit or reorder an entry (scripts/test_merge_settings.py pins them).",
   "allow": [
     "Bash(az --version:*)",
     "Bash(az account list:*)",

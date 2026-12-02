@@ -126,45 +126,15 @@ echo ""
 
 echo "=== Team Settings ==="
 
-SETTINGS_SOURCE="$REPO_ROOT/standards/settings.json"
-SETTINGS_TARGET="$CLAUDE_DIR/settings.json"
-# Allow entries the team file used to grant. The merge only adds, so these are
-# removed explicitly; each removal is printed by merge_settings.py.
-WITHDRAWN_SOURCE="$REPO_ROOT/standards/withdrawn-allow.json"
-
-if [ ! -f "$SETTINGS_SOURCE" ]; then
-    echo "No standards/settings.json found — skipping settings sync."
-elif [ ! -f "$SETTINGS_TARGET" ]; then
-    cp "$SETTINGS_SOURCE" "$SETTINGS_TARGET"
-    echo "Created $SETTINGS_TARGET with team settings."
-else
-    # Deep-merge via a Python helper (team = base, user overrides win on scalar
-    # conflicts, arrays are unioned). Python replaces jq here: jq is often absent
-    # on Windows/Git-Bash, where it used to silently skip the whole settings sync.
-    PYTHON_BIN=""
-    for _candidate in python3 python; do
-        if command -v "$_candidate" >/dev/null 2>&1; then
-            PYTHON_BIN="$_candidate"
-            break
-        fi
-    done
-
-    if [ -z "$PYTHON_BIN" ]; then
-        echo "Error: neither python3 nor python found — cannot merge settings.json." >&2
-        echo "       Install Python (or merge $SETTINGS_TARGET manually) and re-run." >&2
-    elif [ ! -f "$WITHDRAWN_SOURCE" ]; then
-        echo "Error: $WITHDRAWN_SOURCE is missing — leaving $SETTINGS_TARGET unchanged." >&2
-    elif ! MERGED="$("$PYTHON_BIN" "$REPO_ROOT/scripts/merge_settings.py" "$SETTINGS_SOURCE" "$SETTINGS_TARGET" "$WITHDRAWN_SOURCE")" || [ -z "$MERGED" ]; then
-        echo "Error: settings merge failed — leaving $SETTINGS_TARGET unchanged." >&2
-    else
-        EXISTING_SETTINGS="$(cat "$SETTINGS_TARGET")"
-        if [ "$MERGED" = "$EXISTING_SETTINGS" ]; then
-            echo "Settings in $SETTINGS_TARGET are already up to date."
-        else
-            printf '%s\n' "$MERGED" > "$SETTINGS_TARGET"
-            echo "Merged team settings into $SETTINGS_TARGET."
-        fi
-    fi
+SETTINGS_FAILED=0
+# The merge and the removal of withdrawn grants live in their own script so
+# they can be tested in isolation (scripts/test_sync-settings.sh). An
+# incomplete sync (no Python, a failed merge, an unreadable withdrawn list) is
+# reported there; carry on and fail at the end.
+SETTINGS_ARGS=("$REPO_ROOT/standards/settings.json" "$REPO_ROOT/standards/withdrawn-allow.json" "$CLAUDE_DIR/settings.json")
+if ! bash "$REPO_ROOT/scripts/sync-settings.sh" "${SETTINGS_ARGS[@]}"; then
+    SETTINGS_FAILED=1
+    echo "Team settings were not fully synced; continuing with the remaining steps." >&2
 fi
 
 echo ""
@@ -182,8 +152,8 @@ if ! bash "$REPO_ROOT/scripts/set-az-default-org.sh" "$TEAM_ADO_ORG"; then
 fi
 
 echo ""
-if [ "$STANDARDS_FAILED" -ne 0 ]; then
-    echo "=== Setup finished with errors: team standards were not synced (see above) ===" >&2
+if [ "$STANDARDS_FAILED" -ne 0 ] || [ "$SETTINGS_FAILED" -ne 0 ]; then
+    echo "=== Setup finished with errors: team standards or settings were not fully synced (see above) ===" >&2
     exit 1
 fi
 echo "=== Setup complete ==="

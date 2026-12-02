@@ -7,7 +7,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from merge_settings import drop_withdrawn, load_withdrawn, merge
+from merge_settings import drop_withdrawn, load_withdrawn, main, merge
 
 fails = []
 
@@ -82,24 +82,58 @@ chk(user["permissions"]["allow"] == ["Bash(dotnet test *)", "Bash(git log:*)", "
     "input is not modified")
 again, removed_again = drop_withdrawn(out, withdrawn)
 chk(again == out and removed_again == [], "second pass removes nothing (idempotent)")
-_, near = drop_withdrawn({"permissions": {"allow": ["bash(git log:*)", "Bash(git log:* )", "Bash(git log:*) "]}},
-                         withdrawn)
-chk(near == [], "near-miss entries (case, spacing) are kept: the match is exact")
+near_allow = ["bash(git log:*)", "Bash(git log:* )", "Bash(git log:*) ", "Bash(GIT LOG:*)", "Bash(git log *)"]
+near_out, near = drop_withdrawn({"permissions": {"allow": list(near_allow)}}, withdrawn)
+chk(near == [] and near_out["permissions"]["allow"] == near_allow,
+    "near-miss entries (case, spacing, the space form) are kept: the match is exact")
 for shape, label in [({}, "no permissions"), ({"permissions": None}, "null permissions"),
+                     ({"permissions": "x"}, "scalar permissions"), ({"permissions": ["x"]}, "list permissions"),
                      ({"permissions": {"allow": None}}, "null allow"),
                      ({"permissions": {"allow": "Bash(git log:*)"}}, "scalar allow"),
+                     ({"permissions": {"Allow": ["Bash(git log:*)"]}}, "allow key in another case"),
+                     ({"Permissions": {"allow": ["Bash(git log:*)"]}}, "permissions key in another case"),
                      ({"permissions": {"deny": ["Bash(git log:*)"]}}, "no allow"), ([], "non-object settings")]:
     same, none = drop_withdrawn(shape, withdrawn)
     chk(same == shape and none == [], f"{label}: left alone, nothing removed")
-_, only_ask = drop_withdrawn({"permissions": {"allow": [], "ask": ["Bash(git log:*)"]}}, withdrawn)
+_, only_ask = drop_withdrawn({"permissions": {"allow": [], "ask": ["Bash(git log:*)"],
+                                              "deny": ["Bash(gh pr view:*)"]}}, withdrawn)
 chk(only_ask == [], "an ask or deny rule with the same text is never touched")
+mixed = {"permissions": {"allow": [{"a": 1}, "Bash(git log:*)", 7, None, "Bash(dotnet test *)"]}}
+mixed_out, mixed_removed = drop_withdrawn(mixed, withdrawn)
+chk(mixed_out["permissions"]["allow"] == [{"a": 1}, 7, None, "Bash(dotnet test *)"]
+    and mixed_removed == ["Bash(git log:*)"], "non-string allow items stay in place and are never reported")
+dup_out, dup_removed = drop_withdrawn({"permissions": {"allow": ["Bash(git log:*)", "x", "Bash(git log:*)"]}},
+                                      withdrawn)
+chk(dup_out["permissions"]["allow"] == ["x"] and dup_removed == ["Bash(git log:*)", "Bash(git log:*)"],
+    "every copy of a withdrawn entry is removed and reported")
+empty_in = {"permissions": {"allow": ["Bash(git log:*)"]}}
+empty_out, empty_removed = drop_withdrawn(empty_in, [])
+chk(empty_out is empty_in and empty_removed == [], "an empty withdrawn list is a no-op")
+team_snapshot = json.dumps(team, sort_keys=True)
+user_obj = {"permissions": {"allow": ["Bash(git log:*)", "Bash(dotnet test *)"]}, "extra": {"k": ["v"]}}
+user_snapshot = json.dumps(user_obj, sort_keys=True)
+drop_withdrawn(merge(team, user_obj), withdrawn)
+drop_withdrawn(merge({"permissions": None}, user_obj), withdrawn)
+chk(json.dumps(user_obj, sort_keys=True) == user_snapshot and json.dumps(team, sort_keys=True) == team_snapshot,
+    "merge then drop never modifies the caller's team or user objects")
 
 # the committed withdrawn list
-withdrawn_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "standards", "withdrawn-allow.json")
+here = os.path.dirname(os.path.abspath(__file__))
+withdrawn_path = os.path.join(here, "..", "standards", "withdrawn-allow.json")
 committed = load_withdrawn(withdrawn_path)
 chk(len(committed) == len(set(committed)), "withdrawn-allow.json has no duplicates")
 chk(not set(committed) & set(team["permissions"].get("allow", [])),
     "no withdrawn entry is still in the team allow list (sync would add it then remove it)")
+# Append-only: the first entries are pinned, so deleting, editing or reordering
+# one fails here. New entries go at the end and leave this check alone.
+import hashlib  # noqa: E402
+
+PINNED_COUNT = 105
+PINNED_SHA256 = "bfd189072a10644c34fe47d2879e94fde7518281a462a5076aa95592e7791382"
+chk(len(committed) >= PINNED_COUNT, f"withdrawn-allow.json keeps at least its {PINNED_COUNT} pinned entries")
+pinned_digest = hashlib.sha256("\n".join(committed[:PINNED_COUNT]).encode("utf-8")).hexdigest()
+chk(pinned_digest == PINNED_SHA256,
+    "the pinned first entries of withdrawn-allow.json are unchanged (append new ones at the end)")
 for rule in old_grants:
     chk(rule in committed, f"withdrawn-allow.json lists the 2026-11 grant {rule}")
 full, full_removed = drop_withdrawn(merge(team, {"permissions": {"allow": old_grants + ["Bash(dotnet test *)"]}}),
@@ -110,19 +144,77 @@ chk(full["permissions"]["ask"] == team_ask,
     "full sync keeps every ask rule, including one whose text was once an allow entry")
 chk(drop_withdrawn(merge(team, full), committed) == (full, []), "full sync re-runs without churn")
 
-# load_withdrawn rejects a malformed file
+# load_withdrawn against the cases shared with Read-WithdrawnGrants
 import tempfile  # noqa: E402
 
-for bad in ('{"allow": "x"}', '{"allow": [1]}', '["x"]', '{}'):
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
-        tmp.write(bad)
+with open(os.path.join(here, "fixtures", "withdrawn-lists.json"), encoding="utf-8") as fixture_file:
+    shared_cases = json.load(fixture_file)["cases"]
+scratch = tempfile.mkdtemp()
+for case in shared_cases:
+    case_path = os.path.join(scratch, "list.json")
+    with open(case_path, "w", encoding="utf-8", newline="") as case_file:
+        case_file.write(case["content"])
     try:
-        load_withdrawn(tmp.name)
-        chk(False, f"load_withdrawn rejects {bad}")
+        got = load_withdrawn(case_path)
+        chk(case["valid"] and got == case["entries"], f"load_withdrawn: {case['name']}")
     except ValueError:
-        chk(True, f"load_withdrawn rejects {bad}")
-    finally:
-        os.remove(tmp.name)
+        chk(not case["valid"], f"load_withdrawn: {case['name']}")
+missing_path = os.path.join(scratch, "missing.json")
+try:
+    load_withdrawn(missing_path)
+    chk(False, "load_withdrawn: a missing file raises OSError")
+except OSError:
+    chk(True, "load_withdrawn: a missing file raises OSError")
+
+# main(): the CLI scripts/sync-settings.sh calls
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+
+def run_main(args):
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        code = main(args)
+    return code, out_buf.getvalue(), err_buf.getvalue()
+
+
+def write_scratch(name, text):
+    path = os.path.join(scratch, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+team_file = os.path.join(here, "..", "standards", "settings.json")
+user_file = write_scratch("user.json", json.dumps(
+    {"permissions": {"allow": ["Bash(gh pr view:*)", "Bash(dotnet test *)", "Bash(git log:*)"]}}))
+list_file = write_scratch("withdrawn.json", json.dumps({"allow": ["Bash(git log:*)", "Bash(gh pr view:*)"]}))
+code, out, err = run_main([team_file, user_file, list_file])
+result = json.loads(out)
+chk(code == 0 and result["permissions"]["allow"] == ["Bash(dotnet test *)"], "main: merges and removes, exit 0")
+chk(err.splitlines()[:2] == ["removed withdrawn team grant: Bash(gh pr view:*)",
+                             "removed withdrawn team grant: Bash(git log:*)"] and "Bash(git log *)" in err,
+    "main: reports each removal in file order on stderr, with the keep hint")
+chk("removed withdrawn" not in out, "main: removal lines never reach stdout (the written file)")
+quiet_user = write_scratch("quiet.json", json.dumps({"permissions": {"allow": ["Bash(dotnet test *)"]}}))
+code, out, err = run_main([team_file, quiet_user, list_file])
+chk(code == 0 and err == "", "main: nothing removed, nothing printed to stderr")
+bad_list = write_scratch("bad.json", '{"allow": "x"}')
+for label, list_arg in [("malformed", bad_list), ("missing", missing_path)]:
+    code, out, err = run_main([team_file, user_file, list_arg])
+    result = json.loads(out)
+    chk(code == 3, f"main: {label} withdrawn list exits 3")
+    chk(result["permissions"]["ask"] == team_ask, f"main: {label} withdrawn list still delivers every ask rule")
+    chk("Bash(git log:*)" in result["permissions"]["allow"], f"main: {label} withdrawn list removes nothing")
+    chk(err.startswith("warning: could not read the withdrawn-grants list"),
+        f"main: {label} withdrawn list is named in the warning")
+bad_user = write_scratch("bad-user.json", "{not json")
+code, out, err = run_main([team_file, bad_user, list_file])
+chk(code == 1 and out == "" and err.startswith("error reading/parsing settings"),
+    "main: unreadable user settings exits 1 with nothing on stdout")
+for args in ([], [team_file, user_file], [team_file, user_file, list_file, list_file]):
+    code, out, err = run_main(args)
+    chk(code == 2 and out == "" and err.startswith("usage:"), f"main: {len(args)} arguments is a usage error")
 
 print("---")
 if fails:

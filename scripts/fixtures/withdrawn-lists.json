@@ -1,0 +1,88 @@
+{
+  "_comment": "Withdrawn-grants list files that scripts/merge_settings.py (load_withdrawn) and scripts/Remove-WithdrawnGrants.ps1 (Read-WithdrawnGrants) must treat the same. Each case's content is written to a file as UTF-8; valid cases list the entries the loader must return.",
+  "cases": [
+    {
+      "name": "list with a comment key",
+      "content": "{\"_comment\": \"x\", \"allow\": [\"Bash(git log:*)\", \"Bash(gh pr view:*)\"]}",
+      "valid": true,
+      "entries": [
+        "Bash(git log:*)",
+        "Bash(gh pr view:*)"
+      ]
+    },
+    {
+      "name": "empty list",
+      "content": "{\"allow\": []}",
+      "valid": true,
+      "entries": []
+    },
+    {
+      "name": "UTF-8 BOM",
+      "content": "\ufeff{\"allow\": [\"Bash(git log:*)\"]}",
+      "valid": true,
+      "entries": [
+        "Bash(git log:*)"
+      ]
+    },
+    {
+      "name": "allow is a string",
+      "content": "{\"allow\": \"Bash(git log:*)\"}",
+      "valid": false
+    },
+    {
+      "name": "allow holds a number",
+      "content": "{\"allow\": [1]}",
+      "valid": false
+    },
+    {
+      "name": "allow holds null",
+      "content": "{\"allow\": [null]}",
+      "valid": false
+    },
+    {
+      "name": "allow holds an object",
+      "content": "{\"allow\": [{\"a\": 1}]}",
+      "valid": false
+    },
+    {
+      "name": "allow is null",
+      "content": "{\"allow\": null}",
+      "valid": false
+    },
+    {
+      "name": "no allow key",
+      "content": "{}",
+      "valid": false
+    },
+    {
+      "name": "key in another case",
+      "content": "{\"Allow\": [\"Bash(git log:*)\"]}",
+      "valid": false
+    },
+    {
+      "name": "top-level list of strings",
+      "content": "[\"Bash(git log:*)\"]",
+      "valid": false
+    },
+    {
+      "name": "top-level list holding a valid object",
+      "content": "[{\"allow\": [\"Bash(git log:*)\"]}]",
+      "valid": false
+    },
+    {
+      "name": "top-level string",
+      "content": "\"Bash(git log:*)\"",
+      "valid": false
+    },
+    {
+      "name": "invalid JSON",
+      "content": "{\"allow\": [\"Bash(git log:*)\"",
+      "valid": false
+    },
+    {
+      "name": "empty file",
+      "content": "",
+      "valid": false
+    }
+  ]
+}
