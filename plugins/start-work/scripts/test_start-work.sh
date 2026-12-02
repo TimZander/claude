@@ -22,8 +22,11 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 
 # Build a fresh git repo with a bare `origin` and one base commit on `main`.
 fresh_repo() {
-    local d="$TMP_ROOT/repo.$$.$RANDOM"
-    local bare="$TMP_ROOT/origin.$$.$RANDOM.git"
+    # mktemp, not $$.$RANDOM: fresh_repo runs in a $(...) subshell, where $RANDOM can repeat
+    # from one call to the next, and a reused name breaks the test that gets it.
+    local d bare
+    d="$(mktemp -d "$TMP_ROOT/repo.XXXXXX")"
+    bare="$(mktemp -d "$TMP_ROOT/origin.XXXXXX")"
     # Pin origin's HEAD to main, so its default branch is main whatever init.defaultBranch says.
     git init -q --bare -b main "$bare"
     git init -q -b main "$d"
