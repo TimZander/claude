@@ -10,15 +10,16 @@
 # item exists), the branch is named branches/<slug>.
 #
 # Spec-driven repositories (the base branch has .claude/sdd-workflow.md, which the sdd plugin
-# installs): the script refuses to start from the default base while the base branch holds an
-# active OpenSpec change (any folder in openspec/changes/ but archive/), because the sdd flow
-# archives those first, and after creating the branch it runs the repository's own
-# scripts/sdd/session-start.sh in the new checkout, so the pinned OpenSpec CLI and its /opsx:*
-# commands are there. With an explicit --base the active changes are reported, not refused:
-# a child branch off a feature branch may carry its change.
+# installs): the script refuses to start from the repository's default branch while it holds
+# an active OpenSpec change (a folder in openspec/changes/ but archive/), because the sdd flow
+# archives those first. From any other base the active changes are reported, not refused: a
+# branch off a feature branch may carry its change. After creating the branch it runs the
+# repository's own scripts/sdd/session-start.sh in the new checkout, so the pinned OpenSpec CLI
+# and its /opsx:* commands are there; it does that only when the base is the default branch,
+# since from another branch that script may be code nobody has reviewed.
 #
 # On success, the last lines of stdout are:
-#   sdd: ...                 (spec-driven only: session-start.sh's status lines)
+#   sdd: ...                 (spec-driven only: notes, warnings, session-start.sh's status)
 #   SDD=spec-driven          (spec-driven only)
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
@@ -26,15 +27,14 @@
 # Exit codes: 2 for an argument problem (a missing or invalid value, an unknown
 # argument, a --base that is not a plain branch name); any other non-zero code when
 # it refuses or fails later (dirty working tree, branch already exists locally or on
-# origin, worktree path already exists, an active spec change on the default base, fetch
-# failure, or a git error).
+# origin, worktree path already exists, an active spec change on the default branch, fetch
+# failure, or a git error). A failing session-start.sh is a `sdd: warning:` line, not an error.
 
 set -euo pipefail
 
 ID=""
 SLUG=""
 BASE="main"
-BASE_GIVEN=0
 USE_WORKTREE=1
 
 usage() {
@@ -65,7 +65,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --id) require_value "$1" "$#" "${2:-}"; ID="$2"; shift 2;;
         --slug) require_value "$1" "$#" "${2:-}"; SLUG="$2"; shift 2;;
-        --base) require_value "$1" "$#" "${2:-}"; BASE="$2"; BASE_GIVEN=1; shift 2;;
+        --base) require_value "$1" "$#" "${2:-}"; BASE="$2"; shift 2;;
         --no-worktree) USE_WORKTREE=0; shift;;
         -h|--help) usage; exit 0;;
         *) echo "unknown arg: $1" >&2; usage; exit 2;;
@@ -191,33 +191,79 @@ if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
     exit 1
 fi
 
+# Is <path> in the base branch? The path goes to git as its own argument, never as
+# "<rev>:<path>": Git Bash rewrites an argument like "refs/...:.claude/x" as a Windows path
+# list ("refs\...;.claude\x"), so that form silently finds nothing there.
+in_base() {
+    [ -n "$(git ls-tree --name-only "$BASE_REF" -- "$1" 2>/dev/null)" ]
+}
+
+# The repository's default branch: origin/HEAD when this clone records it, else what origin
+# reports, else main.
+default_branch() {
+    local ref
+    if ref="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)"; then
+        printf '%s' "${ref#refs/remotes/origin/}"
+        return
+    fi
+    ref="$(git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$#\1#p')"
+    printf '%s' "${ref:-main}"
+}
+
 # Spec-driven repositories: read the base branch itself, not the working tree, since the new
-# branch starts from it. An active change is a folder in openspec/changes/ other than archive/.
+# branch starts from it. An active change is a folder in openspec/changes/ other than archive/
+# whose name passes sdd's change-name rule, as `active_in` in the repository's
+# scripts/sdd/sdd-archive.sh counts them (that script reads a checkout, so it can't be used
+# before one exists). The rule also leaves out dot-folders, which sdd's glob skips, and the
+# names git quotes, so nothing odd reaches a message.
 SDD=0
-ACTIVE_CHANGES=""
-if git cat-file -e "$BASE_REF:.claude/sdd-workflow.md" 2>/dev/null; then
+SDD_RUN_SETUP=0
+SDD_NOTES=""
+if in_base .claude/sdd-workflow.md; then
     SDD=1
-    ACTIVE_CHANGES="$( { git ls-tree -d --name-only "$BASE_REF:openspec/changes" 2>/dev/null || true; } \
-        | { grep -vx 'archive' || true; } | tr '\n' ' ' | sed 's/ *$//')"
+    BASE_IS_DEFAULT=0
+    if [ "$BASE" = "$(default_branch)" ]; then BASE_IS_DEFAULT=1; fi
+    ACTIVE_CHANGES="$( { git -c core.quotePath=true ls-tree -d --name-only "$BASE_REF" -- openspec/changes/ 2>/dev/null || true; } \
+        | sed 's#^openspec/changes/##' \
+        | { LC_ALL=C grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*$' || true; } | { grep -vx 'archive' || true; } \
+        | LC_ALL=C sort | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')"
     if [ -n "$ACTIVE_CHANGES" ]; then
-        if [ "$BASE_GIVEN" -eq 0 ]; then
-            echo "error: origin/$BASE has active spec change(s): $ACTIVE_CHANGES. The sdd flow archives them before new work: run /sdd:archive-pr, then start again." >&2
+        if [ "$BASE_IS_DEFAULT" -eq 1 ]; then
+            echo "error: origin/$BASE has active spec change(s): $ACTIVE_CHANGES. The sdd flow archives them before new work from the default branch: run /sdd:archive-pr, then start again." >&2
             exit 1
         fi
-        echo "note: origin/$BASE has active spec change(s): $ACTIVE_CHANGES (allowed: --base was given explicitly)." >&2
+        SDD_NOTES="sdd: note: origin/$BASE has active spec change(s): $ACTIVE_CHANGES. Allowed, because $BASE is not the default branch: a branch off a feature branch may carry its change."
+    fi
+    # The repository's session-start.sh is code from the base branch. Run it only from the
+    # default branch, whose content the repository has accepted; from any other branch it
+    # could be code nobody has reviewed, and this script runs without a permission prompt.
+    if ! in_base scripts/sdd/session-start.sh; then
+        SDD_NOTES="${SDD_NOTES:+$SDD_NOTES
+}sdd: warning: scripts/sdd/session-start.sh is not in origin/$BASE, so the OpenSpec CLI and the /opsx:* commands were not set up; the repository's sdd setup is incomplete."
+    elif [ "$BASE_IS_DEFAULT" -eq 1 ]; then
+        SDD_RUN_SETUP=1
+    else
+        SDD_NOTES="${SDD_NOTES:+$SDD_NOTES
+}sdd: note: scripts/sdd/session-start.sh was not run, because origin/$BASE is not the default branch. Once you have reviewed that branch, run \`bash scripts/sdd/session-start.sh\` in the new checkout to install the OpenSpec CLI and the /opsx:* commands."
     fi
 fi
 
 # Gets a spec-driven checkout ready: the repository's own session-start.sh installs the pinned
 # OpenSpec CLI and generates its /opsx:* commands, which are gitignored, so a new worktree has
-# neither. It never fails (it always exits 0); its `sdd:` status lines go to stdout.
+# neither. Only its `sdd:` lines reach stdout, with control characters removed, so it can't
+# print a BRANCH= or WORKTREE_PATH= line of its own; anything else goes to stderr. A failure
+# is reported as a warning, never fatal: the branch already exists by now.
 sdd_ready() {
-    local dir
-    dir="$(cd "$1" && pwd)"
-    if [ -f "$dir/scripts/sdd/session-start.sh" ]; then
-        bash "$dir/scripts/sdd/session-start.sh" "$dir" || true
-    else
-        echo "sdd: warning: scripts/sdd/session-start.sh is missing; run /sdd:init's setup before proposing a change."
+    local dir="$1" out rc=0
+    if [ -n "$SDD_NOTES" ]; then printf '%s\n' "$SDD_NOTES"; fi
+    if [ "$SDD_RUN_SETUP" -eq 1 ]; then
+        echo "sdd: preparing the new checkout (scripts/sdd/session-start.sh; npm ci may take a few minutes)..." >&2
+        out="$(bash "$dir/scripts/sdd/session-start.sh" "$dir" </dev/null)" || rc=$?
+        printf '%s\n' "$out" | LC_ALL=C tr -d '\000-\010\013-\037\177' | { grep -v '^sdd: ' || true; } >&2
+        printf '%s\n' "$out" | LC_ALL=C tr -d '\000-\010\013-\037\177' | { grep '^sdd: ' || true; }
+        if [ "$rc" -ne 0 ]; then
+            echo "sdd: warning: scripts/sdd/session-start.sh exited with status $rc, so the OpenSpec CLI and the /opsx:* commands may be missing; run \`bash scripts/sdd/session-start.sh\` in the new checkout to see why."
+        fi
     fi
     echo "SDD=spec-driven"
 }
@@ -230,7 +276,7 @@ if [ "$USE_WORKTREE" -eq 1 ]; then
     fi
     mkdir -p "$(dirname "$WT_PATH")"
     git worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF" >&2
-    if [ "$SDD" -eq 1 ]; then sdd_ready "$WT_PATH"; fi
+    if [ "$SDD" -eq 1 ]; then sdd_ready "$REPO_ROOT/$WT_PATH"; fi
     echo "BRANCH=$BRANCH"
     echo "WORKTREE_PATH=$WT_PATH"
 else

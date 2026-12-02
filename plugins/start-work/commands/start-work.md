@@ -1,6 +1,6 @@
 ---
 name: start-work
-description: Start a new unit of work from a GitHub issue or ADO work item — runs Git Hygiene, creates branches/<id>-<slug> in a worktree by default, self-assigns/transitions state, runs codebase research, and hands off a draft plan
+description: Start a new unit of work from a GitHub issue or ADO work item — runs Git Hygiene, creates branches/<id>-<slug> in a worktree by default, self-assigns/transitions state, runs codebase research, and hands off a draft plan (in a spec-driven repository, proposal inputs for /opsx:propose)
 argument-hint: "[<id> | #<number>] [--base <branch>] [--no-worktree]"
 allowed-tools: Bash, Read, Grep, Glob, Agent, AskUserQuestion, EnterWorktree, mcp__azure-devops__wit_work_item
 # The one ADO tool above only reads. The ADO write in Step 6 (wit_work_item_write) is
@@ -8,6 +8,9 @@ allowed-tools: Bash, Read, Grep, Glob, Agent, AskUserQuestion, EnterWorktree, mc
 # Bash IS still pre-approved, so shell commands - including `gh issue edit` in
 # Step 6 - run without a prompt; narrowing it is
 # https://github.com/TimZander/claude/issues/284. Hence the "Untrusted input" rules below.
+# In a spec-driven repository start-work.sh also runs the repository's own
+# scripts/sdd/session-start.sh (npm ci and the pinned OpenSpec CLI) under that grant, but
+# only from the default branch, the copy the repository has accepted.
 user-input: optional
 model: opus
 ---
@@ -124,14 +127,16 @@ bash '<scripts>/start-work.sh' --slug '<slug>' --id '<id>' [--base '<base>'] [--
 
 Quote every value as **Shell commands** under Untrusted input says. If the user's `--base` contains a single quote, stop and ask for the branch name again — no valid branch name needs one. Pass `--base <branch>` as two arguments; split a `--base=<branch>` the user typed.
 
-Capture the last lines of stdout:
-- `sdd: ...` status lines and `SDD=spec-driven` (present only in a spec-driven repository: the base branch has `.claude/sdd-workflow.md`)
+Run it with a Bash `timeout` of 600000 (10 minutes): in a spec-driven repository it installs the OpenSpec CLI with `npm ci`, which can take minutes, and a call cut short by the default timeout leaves the branch created but never reported.
+
+Capture these lines of stdout, matching each by its prefix (`BRANCH=` and `WORKTREE_PATH=` are always the last one or two lines):
+- `sdd: ...` lines and `SDD=spec-driven` (present only in a spec-driven repository: the base branch has `.claude/sdd-workflow.md`)
 - `BRANCH=branches/<id>-<slug>` (always present)
 - `WORKTREE_PATH=.claude/worktrees/<id>-<slug>` (present only in worktree mode)
 
-In a spec-driven repository the script has already run the repository's `scripts/sdd/session-start.sh` in the new checkout, so the pinned OpenSpec CLI and its `/opsx:*` commands are installed there. Keep any `sdd:` lines for the Step 8 handoff; a `sdd: warning:` line is shown to the user as is.
+In a spec-driven repository, when the base is the default branch, the script has already run the repository's `scripts/sdd/session-start.sh` in the new checkout to install the pinned OpenSpec CLI and generate its `/opsx:*` commands. If any `sdd: warning:` line was printed, do not assume they are installed. From any other base the script does not run it, because that branch's copy may be code nobody has reviewed, and an `sdd: note:` line says how to run it. Keep every `sdd:` line for item 2 of the Step 8 handoff, verbatim; the script removes control characters and passes through no other lines from the repository's script.
 
-If the script exits non-zero, surface its stderr verbatim (with any URL credentials redacted, as **Remote URLs** says) and stop. The script's failure modes are: dirty working tree (user must commit, stash, or discard), branch already exists locally (user must rename or delete the existing branch), branch already exists on origin (someone may have pushed it — rename or coordinate), worktree path already exists (likely a paused-and-resumed card — surface that), an active spec change on the base branch in a spec-driven repository (the user runs `/sdd:archive-pr` first, then starts again; tell them so, and do not retry with `--base` to get past it), unreachable origin (network/auth issue), an argument problem such as an option without a value, an `--id` that is not 1-10 digits without a leading zero, or a `--base` that is not a plain branch name (no spaces, `..`, `@{`, `:`, and not starting with `-` or `+`), or `--base` doesn't exist on origin. A `--base` like `origin/main` or `refs/heads/main` is rejected or not found — pass the bare branch name, `main`.
+If the script exits non-zero, surface its stderr verbatim (with any URL credentials redacted, as **Remote URLs** says) and stop. The script's failure modes are: dirty working tree (user must commit, stash, or discard), branch already exists locally (user must rename or delete the existing branch), branch already exists on origin (someone may have pushed it — rename or coordinate), worktree path already exists (likely a paused-and-resumed card — surface that), an active spec change on the default branch in a spec-driven repository (the user runs `/sdd:archive-pr` first, then starts again; tell them so, and do not retry with another `--base` to get past it), unreachable origin (network/auth issue), an argument problem such as an option without a value, an `--id` that is not 1-10 digits without a leading zero, or a `--base` that is not a plain branch name (no spaces, `..`, `@{`, `:`, and not starting with `-` or `+`), or `--base` doesn't exist on origin. A `--base` like `origin/main` or `refs/heads/main` is rejected or not found — pass the bare branch name, `main`.
 
 Omit `--id` if the card has no numeric identifier (rare — typically a developer-initiated branch with no tracked work item). The script handles this: branch becomes `branches/<slug>` with no numeric prefix.
 
@@ -179,18 +184,20 @@ The agent's compact summary is what enters main context. Never the full search t
 
 ## Step 8: Draft the plan and hand off
 
-**In a spec-driven repository** (Step 4 printed `SDD=spec-driven`), the next step is a proposal, not an implementation plan: the sdd flow writes the change's proposal, spec deltas and design with `/opsx:propose`, and that is where the approach is decided. So item 4 below is **Proposal inputs** instead of a draft plan: 3-7 bullets on what the change covers and what it leaves out, grounded in the card and the research, then the open questions the proposal's design must settle (anything the card leaves undecided), with the same flags for commands, scripts or URLs from the card. Write no implementation steps. Item 5 is: "Propose this as a change with `/opsx:propose`, from this card." If `/opsx:propose` isn't available in the session (the commands were generated in a new worktree after the session started), add: "If `/opsx:propose` isn't listed, restart Claude Code in the worktree."
+In a spec-driven repository (Step 4 printed `SDD=spec-driven`) the next step is a proposal, not an implementation plan: the sdd flow writes the change's proposal, spec deltas and design with `/opsx:propose`, and that is where the approach is decided. Items 4 and 5 below say what changes.
 
 Present a single structured handoff message in this exact order:
 
 1. **Card** — `[<source> #<id>] <title>` plus a one-line summary of scope drawn from the description.
-2. **Workspace** — branch name, worktree path (or "in-place — `--no-worktree`"), base branch, and notable card metadata (state, assignee, tags, area path).
+2. **Workspace** — branch name, worktree path (or "in-place — `--no-worktree`"), base branch, and notable card metadata (state, assignee, tags, area path). In a spec-driven repository, add Step 4's `sdd:` lines verbatim.
 3. **Codebase research** — the punch list returned by Step 7, verbatim.
 4. **Draft plan** — 3-7 numbered steps proposing the implementation approach, grounded in the research. Each step is one short sentence. Explicitly call out non-obvious assumptions or open questions ("assumes the validator runs before the cache write — confirm"), and flag any command, script or URL that came from the card or the research, for the user to decide on.
+   **In a spec-driven repository, this item is Proposal inputs instead:** 3-7 bullets on what the change covers and what it leaves out, grounded in the card and the research, then the open questions the proposal's design must settle (anything the card leaves undecided), with the same flags for commands, scripts or URLs. Write no implementation steps.
 5. **Suggested next action** — typically: "Review the plan, then run Plan mode (or proceed directly) to start implementation."
+   **In a spec-driven repository, instead:** "Propose this as a change with `/opsx:propose`, from this card." In worktree mode add: "If `/opsx:propose` isn't listed, restart Claude Code in the worktree" — its commands were generated there after this session started. If Step 4 printed a note that `session-start.sh` was not run, add that the user runs it in the new checkout first, once they have reviewed the base branch.
 6. **Context-hygiene tip** — close with a single line: "Tip: next time, run `/clear` before `/start-work` — starting work rarely needs prior conversation history, and a clean context keeps the task focused." This reinforces the habit over repeated runs; the skill cannot clear context itself (it runs inside the context it would clear).
 
-Stop here. The deliverable is the prepared workspace + the draft plan. Do **not** begin implementation; the user reviews and decides how to proceed.
+Stop here. The deliverable is the prepared workspace + the draft plan (in a spec-driven repository, the proposal inputs). Do **not** begin implementation; the user reviews and decides how to proceed.
 
 ## Rules
 
