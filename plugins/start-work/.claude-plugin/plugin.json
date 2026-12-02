@@ -1,6 +1,6 @@
 {
   "name": "start-work",
-  "description": "Start a new unit of work from a GitHub issue or ADO work item — runs Git Hygiene, creates branches/<id>-<slug> in a worktree by default, self-assigns/transitions state, then runs codebase research and hands off a draft plan",
+  "description": "Start a new unit of work from a GitHub issue or ADO work item — runs Git Hygiene, creates branches/<id>-<slug> in a worktree by default, self-assigns/transitions state, then runs codebase research and hands off a draft plan (in a spec-driven repository: archives first, prepares the spec tooling, and hands off to /opsx:propose)",
   "author": {
     "name": "Tim Zander"
   }

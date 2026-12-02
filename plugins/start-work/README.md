@@ -26,7 +26,17 @@ Optional flags:
 5. **Worktree by default** — branch lives in `.claude/worktrees/<id>-<slug>` for isolation. `--no-worktree` opts out.
 6. **Mark work item active** — `gh issue edit --add-assignee @me` for GitHub, unless you are already assigned. For ADO it applies what step 2 settled: moves the card to `Active` (or the state you chose when the type has none) and assigns it to you, in one update guarded by the card's revision.
 7. **Codebase research** — Explore subagent scoped to keywords from the card returns a short punch list of touched files.
-8. **Draft plan handoff** — present the card + research + suggested approach for your review before any implementation begins.
+8. **Draft plan handoff** — present the card + research + suggested approach for your review before any implementation begins. In a spec-driven repository, the inputs for the change's proposal instead (see below).
+
+## In a spec-driven repository
+
+When the base branch has `.claude/sdd-workflow.md` (installed by the [`sdd`](../sdd/README.md) plugin), start-work follows the sdd flow's starting line:
+
+- **Start clean.** If the base branch holds an active OpenSpec change (a folder in `openspec/changes/` other than `archive/`), start-work refuses before creating anything and points to `/sdd:archive-pr`. With an explicit `--base`, the active changes are reported instead, since a child branch off a feature branch may carry its change.
+- **A ready checkout.** After creating the branch, it runs the repository's own `scripts/sdd/session-start.sh` in the new worktree (or the current checkout with `--no-worktree`), which installs the pinned OpenSpec CLI and generates the `/opsx:*` commands. Both are gitignored, so a new worktree would otherwise have neither.
+- **A proposal, not a plan.** The handoff gives the inputs for the change's proposal (scope and open questions) instead of an implementation plan, and the next step is `/opsx:propose`.
+
+start-work calls only scripts the repository carries, so it doesn't need the `sdd` plugin installed to do this.
 
 ## Why a worktree by default
 

@@ -9,20 +9,32 @@
 # checkout via `git checkout -b`. If --id is omitted (e.g., when no tracked issue/work
 # item exists), the branch is named branches/<slug>.
 #
+# Spec-driven repositories (the base branch has .claude/sdd-workflow.md, which the sdd plugin
+# installs): the script refuses to start from the default base while the base branch holds an
+# active OpenSpec change (any folder in openspec/changes/ but archive/), because the sdd flow
+# archives those first, and after creating the branch it runs the repository's own
+# scripts/sdd/session-start.sh in the new checkout, so the pinned OpenSpec CLI and its /opsx:*
+# commands are there. With an explicit --base the active changes are reported, not refused:
+# a child branch off a feature branch may carry its change.
+#
 # On success, the last lines of stdout are:
+#   sdd: ...                 (spec-driven only: session-start.sh's status lines)
+#   SDD=spec-driven          (spec-driven only)
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
 #
 # Exit codes: 2 for an argument problem (a missing or invalid value, an unknown
 # argument, a --base that is not a plain branch name); any other non-zero code when
 # it refuses or fails later (dirty working tree, branch already exists locally or on
-# origin, worktree path already exists, fetch failure, or a git error).
+# origin, worktree path already exists, an active spec change on the default base, fetch
+# failure, or a git error).
 
 set -euo pipefail
 
 ID=""
 SLUG=""
 BASE="main"
+BASE_GIVEN=0
 USE_WORKTREE=1
 
 usage() {
@@ -53,7 +65,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --id) require_value "$1" "$#" "${2:-}"; ID="$2"; shift 2;;
         --slug) require_value "$1" "$#" "${2:-}"; SLUG="$2"; shift 2;;
-        --base) require_value "$1" "$#" "${2:-}"; BASE="$2"; shift 2;;
+        --base) require_value "$1" "$#" "${2:-}"; BASE="$2"; BASE_GIVEN=1; shift 2;;
         --no-worktree) USE_WORKTREE=0; shift;;
         -h|--help) usage; exit 0;;
         *) echo "unknown arg: $1" >&2; usage; exit 2;;
@@ -179,6 +191,37 @@ if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
     exit 1
 fi
 
+# Spec-driven repositories: read the base branch itself, not the working tree, since the new
+# branch starts from it. An active change is a folder in openspec/changes/ other than archive/.
+SDD=0
+ACTIVE_CHANGES=""
+if git cat-file -e "$BASE_REF:.claude/sdd-workflow.md" 2>/dev/null; then
+    SDD=1
+    ACTIVE_CHANGES="$( { git ls-tree -d --name-only "$BASE_REF:openspec/changes" 2>/dev/null || true; } \
+        | { grep -vx 'archive' || true; } | tr '\n' ' ' | sed 's/ *$//')"
+    if [ -n "$ACTIVE_CHANGES" ]; then
+        if [ "$BASE_GIVEN" -eq 0 ]; then
+            echo "error: origin/$BASE has active spec change(s): $ACTIVE_CHANGES. The sdd flow archives them before new work: run /sdd:archive-pr, then start again." >&2
+            exit 1
+        fi
+        echo "note: origin/$BASE has active spec change(s): $ACTIVE_CHANGES (allowed: --base was given explicitly)." >&2
+    fi
+fi
+
+# Gets a spec-driven checkout ready: the repository's own session-start.sh installs the pinned
+# OpenSpec CLI and generates its /opsx:* commands, which are gitignored, so a new worktree has
+# neither. It never fails (it always exits 0); its `sdd:` status lines go to stdout.
+sdd_ready() {
+    local dir
+    dir="$(cd "$1" && pwd)"
+    if [ -f "$dir/scripts/sdd/session-start.sh" ]; then
+        bash "$dir/scripts/sdd/session-start.sh" "$dir" || true
+    else
+        echo "sdd: warning: scripts/sdd/session-start.sh is missing; run /sdd:init's setup before proposing a change."
+    fi
+    echo "SDD=spec-driven"
+}
+
 if [ "$USE_WORKTREE" -eq 1 ]; then
     WT_PATH=".claude/worktrees/$WT_DIR_NAME"
     if [ -e "$WT_PATH" ]; then
@@ -187,10 +230,12 @@ if [ "$USE_WORKTREE" -eq 1 ]; then
     fi
     mkdir -p "$(dirname "$WT_PATH")"
     git worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF" >&2
+    if [ "$SDD" -eq 1 ]; then sdd_ready "$WT_PATH"; fi
     echo "BRANCH=$BRANCH"
     echo "WORKTREE_PATH=$WT_PATH"
 else
     # In-place: branch directly off origin/<base> so we don't depend on local <base> being current.
     git checkout -b "$BRANCH" "$BASE_REF" >&2
+    if [ "$SDD" -eq 1 ]; then sdd_ready "$REPO_ROOT"; fi
     echo "BRANCH=$BRANCH"
 fi

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Smoke test for start-work.sh — usage error, slug validation, clean-tree refusal,
 # happy-path branch creation, --no-worktree mode, --base override, idempotency refusal,
-# --base validation (leading '-' or '+', invalid ref names, dotted names still accepted)
-# and options given without a value.
+# --base validation (leading '-' or '+', invalid ref names, dotted names still accepted),
+# options given without a value, and spec-driven repositories (the new checkout prepared,
+# an active change on the default base refused).
 #
 # Uses a real local git repo as the fixture so we exercise actual `git worktree add`
 # and `git checkout -b` behavior. Sets `origin` to a bare repo on the same host.
@@ -382,5 +383,96 @@ out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --base "$base" 2>/de
 ( cd "$repo/.claude/worktrees/$id-$slug" && git merge-base --is-ancestor "origin/$base" HEAD ) \
     || fail "expected the new branch to be rooted at origin/$base"
 pass "a dotted --base like '$base' is accepted"
+
+# Spec-driven fixtures: .claude/sdd-workflow.md marks the repository, and a stub
+# scripts/sdd/session-start.sh records the directory it was asked to prepare.
+make_sdd() {
+    local d="$1"
+    shift
+    (
+        cd "$d"
+        mkdir -p .claude scripts/sdd openspec/changes/archive/2026-01-01-old
+        echo "# Spec-driven workflow" > .claude/sdd-workflow.md
+        cat > scripts/sdd/session-start.sh <<'STUB'
+#!/usr/bin/env bash
+: > "$1/.sdd-ready"
+echo "sdd: stub ready"
+STUB
+        echo "old" > openspec/changes/archive/2026-01-01-old/proposal.md
+        for change in "$@"; do
+            mkdir -p "openspec/changes/$change"
+            echo "proposal" > "openspec/changes/$change/proposal.md"
+        done
+        git add .claude scripts openspec
+        git commit -q -m "sdd"
+        git push -q origin main
+    )
+}
+
+# 19. StartWork_NotSpecDriven_PrintsNoSddLine
+# Arrange
+repo="$(fresh_repo)"
+# Act
+out="$( cd "$repo" && bash "$SUT" --slug "plain-repo" --id "19" 2>/dev/null )"
+# Assert
+! grep -q '^SDD=' <<<"$out" || fail "expected no SDD= line outside a spec-driven repo, got: $out"
+pass "a repository without .claude/sdd-workflow.md gets no SDD= line"
+
+# 20. StartWork_SpecDriven_PreparesTheNewWorktree
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+id="20"
+slug="sdd-worktree"
+# Act
+out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )"
+# Assert
+[ "$(printf '%s\n' "$out" | tail -1)" = "WORKTREE_PATH=.claude/worktrees/$id-$slug" ] \
+    || fail "expected WORKTREE_PATH as the last line, got: $out"
+grep -qx 'SDD=spec-driven' <<<"$out" || fail "expected SDD=spec-driven, got: $out"
+grep -qx 'sdd: stub ready' <<<"$out" || fail "expected session-start.sh's status on stdout, got: $out"
+[ -e "$repo/.claude/worktrees/$id-$slug/.sdd-ready" ] || fail "expected session-start.sh to run in the new worktree"
+[ ! -e "$repo/.sdd-ready" ] || fail "expected session-start.sh not to run in the main checkout"
+pass "a spec-driven repository's new worktree is prepared with its own session-start.sh"
+
+# 21. StartWork_SpecDrivenNoWorktree_PreparesTheCheckout
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+# Act
+out="$( cd "$repo" && bash "$SUT" --slug "sdd-in-place" --id "21" --no-worktree 2>/dev/null )"
+# Assert
+[ "$(printf '%s\n' "$out" | tail -1)" = "BRANCH=branches/21-sdd-in-place" ] || fail "expected BRANCH as the last line, got: $out"
+grep -qx 'SDD=spec-driven' <<<"$out" || fail "expected SDD=spec-driven, got: $out"
+[ -e "$repo/.sdd-ready" ] || fail "expected session-start.sh to run in the checkout"
+pass "--no-worktree in a spec-driven repository prepares the current checkout"
+
+# 22. StartWork_ActiveSpecChangeOnDefaultBase_Refused
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+# Act
+rc=0
+err="$( cd "$repo" && bash "$SUT" --slug "blocked" --id "22" 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq 1 ] || fail "expected exit 1 with an active change on the default base, got $rc"
+grep -qF -- "add-cancel-booking" <<<"$err" || fail "expected the active change named, got: $err"
+grep -qF -- "/sdd:archive-pr" <<<"$err" || fail "expected the archive command named, got: $err"
+[ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch after the refusal"
+[ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree after the refusal"
+pass "an active spec change on the default base is refused before any branch exists"
+
+# 23. StartWork_ActiveSpecChangeWithExplicitBase_Allowed
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+# Act
+rc=0
+out="$( cd "$repo" && bash "$SUT" --slug "child-task" --id "23" --base main 2>"$TMP_ROOT/err23" )" || rc=$?
+# Assert
+[ "$rc" -eq 0 ] || fail "expected success with an explicit --base, got $rc: $(cat "$TMP_ROOT/err23")"
+grep -qF -- "add-cancel-booking" "$TMP_ROOT/err23" || fail "expected a note naming the active change"
+grep -qx 'SDD=spec-driven' <<<"$out" || fail "expected SDD=spec-driven, got: $out"
+pass "an explicit --base reports active spec changes instead of refusing"
 
 echo "all smoke tests passed"
