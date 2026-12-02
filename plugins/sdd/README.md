@@ -422,8 +422,13 @@ Re-run `/sdd:init`. Then:
 ## Tests
 
 ```
+node --test "plugins/sdd/scripts/unit/*.test.mjs"
 bash plugins/sdd/scripts/test_sdd.sh
 ```
 
-The test runs the installer and the installed scripts against real git repos and a stub
-OpenSpec CLI, offline. CI runs it on Linux and macOS (`test-sdd-scripts.yml`).
+The unit tests run the scripts' pure rules in-process, in seconds on any platform: the Azure
+DevOps PR, policy, completion and install checks (`sdd-azure.mjs`), the settings
+(`sdd-config.mjs`), which bash npm scripts run through (`bash.mjs`) and the GitHub reporter
+(`sdd-github.mjs`). The smoke test runs the installer and the installed scripts against real
+git repos and a stub OpenSpec CLI, offline. CI runs both on Linux and macOS
+(`test-sdd-scripts.yml`).
