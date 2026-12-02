@@ -2377,6 +2377,9 @@ git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/heads/main
 db_expect "$db_clone" main fallback unreachable "an origin/HEAD outside refs/remotes/origin/ was used"
 git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
 git -C "$db_clone" remote rename origin upstream
+# A leftover origin/HEAD is still the clone's answer, as in start-work; the reason says why.
+db_expect "$db_clone" dev clone no-origin "a clone with no remote named origin, origin/HEAD left behind"
+git -C "$db_clone" symbolic-ref --delete refs/remotes/origin/HEAD
 db_expect "$db_clone" main fallback no-origin "a clone with no remote named origin"
 db_expect "$(fresh_repo)" main fallback no-origin "a repo with no origin did not fall back to main"
 pass "sdd-default-branch falls back to the clone's origin/HEAD, then main, and refuses names that aren't plain branches"
