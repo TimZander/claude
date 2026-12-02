@@ -962,7 +962,10 @@ for odd in '$(id)' ';id' 'a|b' '-x' '+x'; do
         && git fetch -q origin develop:refs/remotes/origin/develop \
         && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop )
     bare="$( cd "$repo" && git remote get-url origin )"
-    git --git-dir="$bare" update-ref "refs/heads/$odd" "$(git --git-dir="$bare" rev-parse main)"
+    # Written to packed-refs, not as a loose ref: Windows can't create a file named "a|b".
+    # This origin has only loose refs, so a header-less packed-refs file is read as unsorted.
+    [ ! -e "$bare/packed-refs" ] || fail "expected no packed-refs in a fresh origin"
+    printf '%s refs/heads/%s\n' "$(git --git-dir="$bare" rev-parse main)" "$odd" > "$bare/packed-refs"
     set_origin_default "$repo" "$odd"
     # Act
     rc=0
