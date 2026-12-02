@@ -68,9 +68,12 @@ test('report_noActiveChangeAndNoComment_createsNone', async t => {
 })
 
 test('report_postRefused_reportsItAndDoesNotThrow', async t => {
+  // Arrange
+  const HTTP_FORBIDDEN = 403
+
   // Act
   const { lines } = await reportAgainstFake(t, { statuses: true, noComments: true, refuse: true })
 
   // Assert
-  assert.ok(lines.some(x => x.includes('could not post sdd/spec-checks (HTTP 403)')), lines.join('\n'))
+  assert.ok(lines.some(x => x.includes(`could not post sdd/spec-checks (HTTP ${HTTP_FORBIDDEN})`)), lines.join('\n'))
 })

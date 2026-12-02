@@ -41,13 +41,14 @@ for (const [url, want] of [
 ]) {
   test(`run_remote_${url}_printsItsParts`, () => {
     // Arrange
+    const EXIT_OK = 0
     const c = captured()
 
     // Act
     const code = run(['remote', url], c.io)
 
     // Assert
-    assert.equal(code, 0, c.all().join('\n'))
+    assert.equal(code, EXIT_OK, c.all().join('\n'))
     assert.deepEqual(c.out, [JSON.stringify(want)])
   })
 }
@@ -70,30 +71,69 @@ for (const url of ['https://evil/x@ssh.dev.azure.com:v3/a/b/c', 'https://foodev.
   })
 }
 
-test('run_remoteWithoutArgument_readsOriginAsGitUsesItThenAsConfigured', t => {
+/**
+ * A repository for `remote` to read origin from, git kept away from the developer's own
+ * settings (a personal insteadOf would rewrite the URL), with the commands given run in it.
+ * @param {{ after: (fn: () => void) => void }} t
+ * @param {string[][]} commands
+ */
+function remoteRepo(t, commands) {
+  const repo = tempDir(t)
+  // An empty file, not the null device: git for Windows can't read the null device as a config file.
+  const emptyConfig = join(tempDir(t), 'gitconfig')
+  writeFileSync(emptyConfig, '')
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([x]) => x.startsWith('GIT_')))
+  t.after(() => {
+    for (const key of Object.keys(process.env).filter(x => x.startsWith('GIT_'))) {
+      delete process.env[key]
+    }
+    Object.assign(process.env, saved)
+  })
+  for (const key of Object.keys(saved)) {
+    delete process.env[key]
+  }
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  for (const args of [['init', '-q'], ...commands]) {
+    execFileSync('git', ['-C', repo, ...args.map(x => x.replace('<repo>', repo))], { stdio: 'ignore' })
+  }
+  return repo
+}
+
+const ORIGIN = 'https://dev.azure.com/org/Proj/_git/repo'
+const ORIGIN_PARTS = JSON.stringify({ organization: 'https://dev.azure.com/org', project: 'Proj', repository: 'repo' })
+
+test('run_remoteWithoutArgumentOrOrigin_refused', t => {
   // Arrange
   const EXIT_REFUSED = 1
-  const repo = tempDir(t)
-  const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
-  git('init', '-q')
-  const want = JSON.stringify({ organization: 'https://dev.azure.com/org', project: 'Proj', repository: 'repo' })
+  const c = captured('', { cwd: remoteRepo(t, []) })
 
   // Act
-  const none = captured('', { cwd: repo })
-  const noneCode = run(['remote'], none.io)
-  git('remote', 'add', 'origin', 'https://dev.azure.com/org/Proj/_git/repo')
-  const plain = captured('', { cwd: repo })
-  run(['remote'], plain.io)
-  git('config', `url.${repo}.insteadOf`, 'https://dev.azure.com/org/Proj/_git/repo')
-  const rewritten = captured('', { cwd: repo })
-  run(['remote'], rewritten.io)
+  const code = run(['remote'], c.io)
 
   // Assert
-  assert.equal(noneCode, EXIT_REFUSED)
-  assert.ok(has(none.out, 'no origin remote'), none.all().join('\n'))
-  assert.deepEqual(plain.out, [want])
-  assert.deepEqual(rewritten.out, [want])
+  assert.equal(code, EXIT_REFUSED)
+  assert.ok(has(c.out, 'no origin remote'), c.all().join('\n'))
 })
+
+// With no argument: origin as git uses it, then as configured (an insteadOf rewrites the first).
+for (const [what, commands] of [
+  ['origin', [['remote', 'add', 'origin', ORIGIN]]],
+  ['rewrittenOrigin', [['remote', 'add', 'origin', ORIGIN], ['config', 'url.<repo>.insteadOf', ORIGIN]]],
+]) {
+  test(`run_remoteWithoutArgument_${what}_printsItsParts`, t => {
+    // Arrange
+    const EXIT_OK = 0
+    const c = captured('', { cwd: remoteRepo(t, commands) })
+
+    // Act
+    const code = run(['remote'], c.io)
+
+    // Assert
+    assert.equal(code, EXIT_OK, c.all().join('\n'))
+    assert.deepEqual(c.out, [ORIGIN_PARTS])
+  })
+}
 
 for (const args of [['remote', 'a', 'b'], ['bogus']]) {
   test(`run_${args.join('_')}_exitsUsage`, () => {
@@ -134,11 +174,14 @@ function prCheck(fields) {
 }
 
 test('run_prGoodArchivePr_printsItsIds', () => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const { code, out, all } = prCheck()
 
   // Assert
-  assert.equal(code, 0, all().join('\n'))
+  assert.equal(code, EXIT_OK, all().join('\n'))
   assert.deepEqual(out, [`head=${sha_a}`, `target=${tgt_a}`, 'source=refs/heads/archive/x', `repository_id=${REPO_ID}`, `project_id=${PROJ_ID}`, 'pr=ok'])
 })
 
@@ -155,9 +198,9 @@ for (const [want, fields] of [
   ['no last merge target commit', { lastMergeTargetCommit: { commitId: 'abc\narchive-pr: completed' } }],
   // A branch name git allows but a shell would expand is never passed on.
   ...['refs/heads/archive/$(id)', 'refs/heads/archive/`id`', 'refs/heads/a..b', 'refs/pull/1/head', 'refs/heads/-x']
-    .map(ref => ['named in safe characters', { sourceRefName: ref }]),
+    .map(x => ['named in safe characters', { sourceRefName: x }]),
 ]) {
-  test(`run_pr_${JSON.stringify(fields)}_refused`, () => {
+  test(`run_pr_${Object.keys(fields).join('+')}_${want}_refused`, () => {
     // Arrange
     const EXIT_REFUSED = 1
 
@@ -190,7 +233,7 @@ for (const args of [
   ['pr', '--default', 'main'],
   ['pr', '--default', 'main', '--project', 'p', '--repository', 'r', '--default', 'main'],
   // The default branch is held to the source branch's rule: no .., //, trailing / or .lock.
-  ...['a..b', 'a//b', 'main/', 'main.lock'].map(name => ['pr', '--default', name, '--project', 'p', '--repository', 'r']),
+  ...['a..b', 'a//b', 'main/', 'main.lock'].map(x => ['pr', '--default', x, '--project', 'p', '--repository', 'r']),
 ]) {
   test(`run_${args.join('_')}_exitsUsage`, () => {
     // Arrange
@@ -269,11 +312,17 @@ for (const [what, input, want] of [
   ['no evaluations', [], 'none'],
 ]) {
   test(`run_policies_${what}_is_${want}`, () => {
+    // Arrange
+    const EXIT_OK = 0
+    const EXIT_NOT_MET = 1
+    const wantCode = want === 'approved' || want === 'none' ? EXIT_OK : EXIT_NOT_MET
+
     // Act
-    const { state, all } = policies(JSON.stringify(input))
+    const { code, state, all } = policies(JSON.stringify(input))
 
     // Assert
     assert.equal(state, `policies=${want}`, all().join('\n'))
+    assert.equal(code, wantCode)
   })
 }
 
@@ -334,15 +383,17 @@ test('run_policiesFullPage_exitsBadInput', () => {
 
 test('run_policiesFileWithByteOrderMark_reads', t => {
   // Arrange
+  const EXIT_OK = 0
   const PAGE_SIZE = '3'
   const file = join(tempDir(t), 'pol-bom')
-  writeFileSync(file, '﻿' + JSON.stringify([pol(BUILD, 'approved'), pol(MR, 'approved')]))
+  writeFileSync(file, '\uFEFF' + JSON.stringify([pol(BUILD, 'approved'), pol(MR, 'approved')]))
   const c = captured()
 
   // Act
-  run(['policies', '--page-size', PAGE_SIZE, file], c.io)
+  const code = run(['policies', '--page-size', PAGE_SIZE, file], c.io)
 
   // Assert
+  assert.equal(code, EXIT_OK, c.all().join('\n'))
   assert.equal(c.out.at(-1), 'policies=approved')
 })
 
@@ -362,10 +413,10 @@ function prVotes(head, reviewers = [], target = tgt_a) {
  * complete-body with the policies on standard input, the PR and the branch's merge policies in
  * files, and the settings in the checkout's package.json.
  * @param {{ after: (fn: () => void) => void }} t
- * @param {{ settings?: unknown, policies: unknown, pr: unknown, mergePolicies?: unknown, more?: string[] }} options
+ * @param {{ settings?: unknown | null, policies: unknown, pr: unknown, mergePolicies?: unknown, more?: string[] }} options
  */
 function completeBody(t, { settings = { host: 'azure-devops' }, policies, pr, mergePolicies = [], more = [] }) {
-  const root = rootWith(t, settings)
+  const root = rootWith(t, settings ?? undefined)
   const prFile = join(root, 'cb-pr.json')
   const mpFile = join(root, 'cb-mp.json')
   writeFileSync(prFile, typeof pr === 'string' ? pr : JSON.stringify(pr))
@@ -375,12 +426,15 @@ function completeBody(t, { settings = { host: 'azure-devops' }, policies, pr, me
   return { code, ...c, body: () => JSON.parse(c.out.join('\n')) }
 }
 
-test('completeBody_approvedPolicies_completesPinnedWithDefaults', t => {
+test('run_completeBody_approvedPolicies_completesPinnedWithDefaults', t => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const r = completeBody(t, { policies: [pol(MR, 'approved')], pr: prVotes(sha_a), more: ['--message', 'Archive x'] })
 
   // Assert
-  assert.equal(r.code, 0, r.all().join('\n'))
+  assert.equal(r.code, EXIT_OK, r.all().join('\n'))
   const b = r.body()
   assert.equal(b.status, 'completed')
   assert.equal(b.lastMergeSourceCommit.commitId, sha_a)
@@ -391,12 +445,15 @@ test('completeBody_approvedPolicies_completesPinnedWithDefaults', t => {
   assert.equal(b.completionOptions.transitionWorkItems, false)
 })
 
-test('completeBody_branchWithoutPolicies_completesWithoutBypassOrMessage', t => {
+test('run_completeBody_branchWithoutPolicies_completesWithoutBypassOrMessage', t => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const r = completeBody(t, { policies: [], pr: prVotes(sha_a) })
 
   // Assert
-  assert.equal(r.code, 0, r.all().join('\n'))
+  assert.equal(r.code, EXIT_OK, r.all().join('\n'))
   assert.equal(r.body().completionOptions.bypassPolicy, undefined)
   assert.equal(r.body().completionOptions.mergeCommitMessage, undefined)
 })
@@ -420,9 +477,9 @@ for (const [what, options, want] of [
   ['a Reject before bad input', { policies: [pol(MR, 'approved')], pr: prVotes(sha_a, [{ displayName: 'Ann', vote: -10 }, { displayName: 'Bo', vote: 1 }]) }, 'Ann voted Reject'],
   ['a Reject after bad input', { policies: [pol(MR, 'approved')], pr: prVotes(sha_a, [{ displayName: 'Bo', vote: 'x' }, { displayName: 'Ann', vote: -10 }]) }, 'Ann voted Reject'],
   ['autoMerge false', { settings: { host: 'azure-devops', autoMerge: false }, policies: [pol(MR, 'approved')], pr: prVotes(sha_a) }, 'autoMerge is false'],
-  ['a GitHub repository', { settings: {}, policies: [pol(MR, 'approved')], pr: prVotes(sha_a) }, 'not on Azure DevOps'],
+  ['a GitHub repository', { settings: null, policies: [pol(MR, 'approved')], pr: prVotes(sha_a) }, 'not on Azure DevOps'],
 ]) {
-  test(`completeBody_${what}_refused`, t => {
+  test(`run_completeBody_${what}_refused`, t => {
     // Arrange
     const EXIT_REFUSED = 1
 
@@ -435,7 +492,7 @@ for (const [what, options, want] of [
   })
 }
 
-test('completeBody_targetIdWithLineBreak_forgesNoLine', t => {
+test('run_completeBody_targetIdWithLineBreak_forgesNoLine', t => {
   // Arrange
   const EXIT_REFUSED = 1
   const pr = { status: 'active', lastMergeSourceCommit: { commitId: sha_a }, lastMergeTargetCommit: { commitId: 'x\n- forged' } }
@@ -445,15 +502,19 @@ test('completeBody_targetIdWithLineBreak_forgesNoLine', t => {
 
   // Assert
   assert.equal(r.code, EXIT_REFUSED)
-  assert.equal(r.all().filter(x => x.startsWith('- ')).length, 1, r.all().join('\n'))
+  const ONE_PROBLEM = 1
+  assert.equal(r.all().filter(x => x.startsWith('- ')).length, ONE_PROBLEM, r.all().join('\n'))
 })
 
-test('completeBody_approvingRequiredReviewer_completes', t => {
+test('run_completeBody_approvingRequiredReviewer_completes', t => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const r = completeBody(t, { policies: [pol(MR, 'approved')], pr: prVotes(sha_a, [{ displayName: 'Cy', vote: 10, isRequired: true }, { displayName: 'Di', vote: 0, isRequired: null }]) })
 
   // Assert
-  assert.equal(r.code, 0, r.all().join('\n'))
+  assert.equal(r.code, EXIT_OK, r.all().join('\n'))
 })
 
 // Reviewers are read strictly: no reviewers list, a vote that isn't a number, a vote Azure DevOps
@@ -462,13 +523,13 @@ test('completeBody_approvingRequiredReviewer_completes', t => {
 for (const [what, pr, want] of [
   ['no reviewers list', { status: 'active', lastMergeSourceCommit: { commitId: sha_a }, lastMergeTargetCommit: { commitId: tgt_a } }, 'reviewers must be an array'],
   ...[{ displayName: 'Ann' }, { displayName: 'Ann', vote: '-10' }, { displayName: 'Ann', vote: null }]
-    .map(reviewer => [`vote ${JSON.stringify(reviewer.vote)}`, prVotes(sha_a, [reviewer]), "a reviewer's vote must be a number"]),
+    .map(x => [`vote ${JSON.stringify(x.vote)}`, prVotes(sha_a, [x]), "a reviewer's vote must be a number"]),
   ...[{ displayName: 'Ann', vote: 1, isRequired: true }, { displayName: 'Ann', vote: 0.5, isRequired: true },
     { displayName: 'Ann', vote: 1e308, isRequired: true }, { displayName: 'Ann', vote: -1 }, { displayName: 'Ann', vote: 11 }]
-    .map(reviewer => [`vote ${reviewer.vote}`, prVotes(sha_a, [reviewer]), "a reviewer's vote must be 10, 5, 0, -5 or -10"]),
-  ...['true', 1, {}].map(required => [`isRequired ${JSON.stringify(required)}`, prVotes(sha_a, [{ displayName: 'Cy', vote: 0, isRequired: required }]), 'isRequired must be a boolean']),
+    .map(x => [`vote ${x.vote}`, prVotes(sha_a, [x]), "a reviewer's vote must be 10, 5, 0, -5 or -10"]),
+  ...['true', 1, {}].map(x => [`isRequired ${JSON.stringify(x)}`, prVotes(sha_a, [{ displayName: 'Cy', vote: 0, isRequired: x }]), 'isRequired must be a boolean']),
 ]) {
-  test(`completeBody_${what}_exitsBadInput`, t => {
+  test(`run_completeBody_${what}_exitsBadInput`, t => {
     // Arrange
     const EXIT_BAD_INPUT = 3
 
@@ -483,12 +544,15 @@ for (const [what, pr, want] of [
 
 const BYPASS = { host: 'azure-devops', archiveBypassReviewers: true }
 
-test('completeBody_allowedBypass_bypassesPinnedWithAReason', t => {
+test('run_completeBody_allowedBypass_bypassesPinnedWithAReason', t => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const r = completeBody(t, { settings: BYPASS, policies: [pol(MR, 'queued'), pol(BUILD, 'approved')], pr: prVotes(sha_a, [{ displayName: 'Ann', vote: 0 }, { displayName: 'Bo', vote: 5 }]), more: ['--bypass-reviewers'] })
 
   // Assert
-  assert.equal(r.code, 0, r.all().join('\n'))
+  assert.equal(r.code, EXIT_OK, r.all().join('\n'))
   const b = r.body()
   assert.equal(b.completionOptions.bypassPolicy, true)
   assert.equal(b.lastMergeSourceCommit.commitId, sha_a)
@@ -503,7 +567,7 @@ for (const [what, policies, pr, want] of [
   ['a moved target', [pol(MR, 'queued'), pol(BUILD, 'approved')], prVotes(sha_a, [], sha_b), `merge was computed against ${sha_b}`],
   ['an unapproved required reviewer', [pol(MR, 'queued')], prVotes(sha_a, [{ displayName: 'Cy', vote: 0, isRequired: true }]), 'required reviewer'],
 ]) {
-  test(`completeBody_bypassPast_${what}_refused`, t => {
+  test(`run_completeBody_bypassPast_${what}_refused`, t => {
     // Arrange
     const EXIT_REFUSED = 1
 
@@ -517,12 +581,15 @@ for (const [what, policies, pr, want] of [
 }
 
 // --bypass-reviewers never adds a bypass that isn't needed.
-test('completeBody_bypassReviewersWithApprovedPolicies_addsNoBypass', t => {
+test('run_completeBody_bypassReviewersWithApprovedPolicies_addsNoBypass', t => {
+  // Arrange
+  const EXIT_OK = 0
+
   // Act
   const r = completeBody(t, { settings: BYPASS, policies: [pol(MR, 'approved')], pr: prVotes(sha_a), more: ['--bypass-reviewers'] })
 
   // Assert
-  assert.equal(r.code, 0, r.all().join('\n'))
+  assert.equal(r.code, EXIT_OK, r.all().join('\n'))
   assert.equal(r.body().completionOptions.bypassPolicy, undefined)
 })
 
@@ -546,17 +613,20 @@ for (const [what, mergePolicies, policies, more, want] of [
   // ones too: a merge policy there counts even when the branch's list misses it.
   ["a merge policy only in the PR's evaluations", [], [pol(MR, 'approved'), pol(MS, 'approved', { settings: { allowRebase: true } })], [], 'rebase'],
 ]) {
-  test(`completeBody_mergeStrategy_${what}_is_${want}`, t => {
+  test(`run_completeBody_mergeStrategy_${what}_is_${want}`, t => {
+    // Arrange
+    const EXIT_OK = 0
+
     // Act
     const r = completeBody(t, { settings: BYPASS, policies, pr: prVotes(sha_a), mergePolicies, more })
 
     // Assert
-    assert.equal(r.code, 0, r.all().join('\n'))
+    assert.equal(r.code, EXIT_OK, r.all().join('\n'))
     assert.equal(r.body().completionOptions.mergeStrategy, want)
   })
 }
 
-test('completeBody_disjointMergePolicies_refused', t => {
+test('run_completeBody_disjointMergePolicies_refused', t => {
   // Arrange
   const EXIT_REFUSED = 1
 
@@ -569,7 +639,7 @@ test('completeBody_disjointMergePolicies_refused', t => {
 })
 
 // A merge policy whose settings can't be read is bad input, never "anything goes".
-test('completeBody_mergePolicyWithoutSettings_exitsBadInput', t => {
+test('run_completeBody_mergePolicyWithoutSettings_exitsBadInput', t => {
   // Arrange
   const EXIT_BAD_INPUT = 3
 
@@ -594,12 +664,12 @@ function completeBodyFiles(t) {
   return { root, ...files }
 }
 
-for (const [what, id, flag] of [['a short target id', 'abc', '--target'], ['a short commit id', 'abc', '--commit']]) {
-  test(`completeBody_${what}_exitsBadInputNamingIt`, t => {
+for (const [what, flag] of [['a short target id', '--target'], ['a short commit id', '--commit']]) {
+  test(`run_completeBody_${what}_exitsBadInputNamingIt`, t => {
     // Arrange
     const EXIT_BAD_INPUT = 3
     const f = completeBodyFiles(t)
-    const ids = { '--commit': sha_a, '--target': tgt_a, [flag]: id }
+    const ids = { '--commit': sha_a, '--target': tgt_a, [flag]: 'abc' }
     const c = captured('', { root: f.root })
 
     // Act
@@ -607,19 +677,19 @@ for (const [what, id, flag] of [['a short target id', 'abc', '--target'], ['a sh
 
     // Assert
     assert.equal(code, EXIT_BAD_INPUT)
-    assert.ok(has(c.all(), `${flag === '--target' ? '--target' : '--commit'} must be a full 40-character commit id`), c.all().join('\n'))
+    assert.ok(has(c.all(), `${flag} must be a full 40-character commit id`), c.all().join('\n'))
   })
 }
 
 for (const [what, args] of [
-  ['no --target', f => ['--commit', sha_a, '--pr', f.pr, '--policies', f.pol, '--merge-policies', f.mp]],
-  ['--target twice', f => ['--commit', sha_a, '--target', tgt_a, '--target', tgt_a, '--pr', f.pr, '--policies', f.pol, '--merge-policies', f.mp]],
-  ['--commit twice', f => ['--commit', sha_a, '--target', tgt_a, '--commit', sha_a, '--pr', f.pr, '--policies', f.pol, '--merge-policies', f.mp]],
-  ['a flag as --message', f => ['--commit', sha_a, '--target', tgt_a, '--pr', f.pr, '--policies', f.pol, '--merge-policies', f.mp, '--message', '--bypass-reviewers']],
-  ['no --merge-policies', f => ['--commit', sha_a, '--target', tgt_a, '--pr', f.pr, '--policies', f.pol]],
-  ['two from standard input', f => ['--commit', sha_a, '--target', tgt_a, '--pr', '-', '--policies', '-', '--merge-policies', f.mp]],
+  ['no --target', x => ['--commit', sha_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
+  ['--target twice', x => ['--commit', sha_a, '--target', tgt_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
+  ['--commit twice', x => ['--commit', sha_a, '--target', tgt_a, '--commit', sha_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
+  ['a flag as --message', x => ['--commit', sha_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp, '--message', '--bypass-reviewers']],
+  ['no --merge-policies', x => ['--commit', sha_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol]],
+  ['two from standard input', x => ['--commit', sha_a, '--target', tgt_a, '--pr', '-', '--policies', '-', '--merge-policies', x.mp]],
 ]) {
-  test(`completeBody_${what}_exitsUsage`, t => {
+  test(`run_completeBody_${what}_exitsUsage`, t => {
     // Arrange
     const EXIT_USAGE = 2
     const f = completeBodyFiles(t)
@@ -675,10 +745,11 @@ function install(t) {
  * @param {string} [problem]
  */
 function assertInstalled(r, problem) {
+  const EXIT_OK = 0
   const EXIT_MISMATCH = 1
   if (problem === undefined) {
-    assert.equal(r.code, 0, r.all().join('\n'))
-    assert.deepEqual(r.out, ['installed=ok'])
+    assert.equal(r.code, EXIT_OK, r.all().join('\n'))
+    assert.deepEqual(r.all(), ['installed=ok'])
   } else {
     assert.equal(r.code, EXIT_MISMATCH, r.all().join('\n'))
     assert.equal(r.out.at(-1), 'installed=mismatch')
@@ -686,7 +757,7 @@ function assertInstalled(r, problem) {
   }
 }
 
-test('installed_recordMatchesLock_isOk', t => {
+test('run_installed_recordMatchesLock_isOk', t => {
   // Arrange
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
@@ -699,25 +770,20 @@ test('installed_recordMatchesLock_isOk', t => {
   assertInstalled(r)
 })
 
-test('installed_noDirectory_readsTheCurrentOne', t => {
+test('run_installed_noDirectory_readsTheCurrentOne', t => {
   // Arrange
+  const EXIT_OK = 0
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
   i.stamp({ ...OS_GOOD, ...DEP_GOOD }, '1.14.1')
-  const c = captured()
-  const before = process.cwd()
+  const c = captured('', { cwd: i.dir })
 
   // Act
-  process.chdir(i.dir)
-  try {
-    run(['installed'], c.io)
-  } finally {
-    // Before the directory is removed: Windows can't remove the current directory.
-    process.chdir(before)
-  }
+  const code = run(['installed'], c.io)
 
   // Assert
-  assert.deepEqual(c.out, ['installed=ok'])
+  assert.equal(code, EXIT_OK, c.all().join('\n'))
+  assert.deepEqual(c.all(), ['installed=ok'])
 })
 
 for (const [what, lock, record, version, problem] of [
@@ -736,7 +802,7 @@ for (const [what, lock, record, version, problem] of [
   // An inherited property is never a pin.
   ['__proto__ in the record', { ...OS_GOOD, ...DEP_GOOD }, JSON.parse(JSON.stringify({ ...OS_GOOD, ...DEP_GOOD }).slice(0, -1) + ',"__proto__":{"version":"1.0.0"}}'), '1.14.1', "__proto__: installed, but package-lock.json doesn't name it"],
 ]) {
-  test(`installed_${what}_${problem === undefined ? 'isOk' : 'isAMismatch'}`, t => {
+  test(`run_installed_${what}_${problem === undefined ? 'isOk' : 'isAMismatch'}`, t => {
     // Arrange
     const i = install(t)
     i.lock(lock)
@@ -750,7 +816,7 @@ for (const [what, lock, record, version, problem] of [
   })
 }
 
-test('installed_noOpenSpecPackageJson_isAMismatch', t => {
+test('run_installed_noOpenSpecPackageJson_isAMismatch', t => {
   // Arrange
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
@@ -765,7 +831,7 @@ test('installed_noOpenSpecPackageJson_isAMismatch', t => {
 })
 
 // Untrusted text from the record stays on one line.
-test('installed_versionWithLineBreak_forgesNoLine', t => {
+test('run_installed_versionWithLineBreak_forgesNoLine', t => {
   // Arrange
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
@@ -775,12 +841,13 @@ test('installed_versionWithLineBreak_forgesNoLine', t => {
   const r = i.check()
 
   // Assert
-  assert.equal(r.out.filter(x => x.startsWith('installed=')).length, 1, r.all().join('\n'))
+  const ONE_VERDICT = 1
+  assert.equal(r.out.filter(x => x.startsWith('installed=')).length, ONE_VERDICT, r.all().join('\n'))
 })
 
 // --lock reads another file; a missing lock or record is a mismatch, a lock without packages
 // bad input.
-test('installed_noLockFile_isAMismatchUnlessLockGiven', t => {
+test('run_installed_noLockFile_isAMismatchUnlessLockGiven', t => {
   // Arrange
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
@@ -797,7 +864,7 @@ test('installed_noLockFile_isAMismatchUnlessLockGiven', t => {
   assertInstalled(withLock)
 })
 
-test('installed_noRecord_isAMismatch', t => {
+test('run_installed_noRecord_isAMismatch', t => {
   // Arrange
   const i = install(t)
   i.lock({ ...OS_GOOD, ...DEP_GOOD })
@@ -811,7 +878,7 @@ test('installed_noRecord_isAMismatch', t => {
   assertInstalled(r, 'node_modules has no record of an npm install (node_modules/.package-lock.json)')
 })
 
-test('installed_lockfileVersion1_exitsBadInputSayingWhy', t => {
+test('run_installed_lockfileVersion1_exitsBadInputSayingWhy', t => {
   // Arrange
   const EXIT_BAD_INPUT = 3
   const i = install(t)
@@ -840,3 +907,121 @@ for (const args of [['installed', 'a', 'b'], ['installed', '--x'], ['installed',
     assert.equal(code, EXIT_USAGE)
   })
 }
+
+// --- find-archive --------------------------------------------------------------------------------
+
+/**
+ * find-archive with the list on standard input and the arguments given.
+ * @param {unknown} list
+ * @param {string[]} [more]
+ */
+function findArchive(list, more = []) {
+  const c = captured(JSON.stringify(list))
+  const code = run(['find-archive', ...more], c.io)
+  return { code, ...c }
+}
+
+test('run_findArchive_archiveBranchesAndTitles_printsTheirIdsNeverAFork', () => {
+  // Arrange
+  const EXIT_OK = 0
+  const list = [
+    { pullRequestId: 3, sourceRefName: 'refs/heads/archive/a', title: 'x' },
+    { pullRequestId: 4, sourceRefName: 'refs/heads/archive/b', forkSource: { repository: {} } },
+    { pullRequestId: 5, sourceRefName: 'refs/heads/other', title: 'Archive c' },
+    { pullRequestId: 6, sourceRefName: 'refs/heads/other', title: 'Not an archive' },
+  ]
+
+  // Act
+  const { code, out } = findArchive(list)
+
+  // Assert
+  assert.equal(code, EXIT_OK)
+  assert.deepEqual(out, ['pr=3', 'pr=5'])
+})
+
+test('run_findArchive_noArchivePr_printsNone', () => {
+  // Arrange
+  const EXIT_OK = 0
+
+  // Act
+  const { code, out } = findArchive([{ pullRequestId: 6, sourceRefName: 'refs/heads/other', title: 'x' }])
+
+  // Assert
+  assert.equal(code, EXIT_OK)
+  assert.deepEqual(out, ['pr=none'])
+})
+
+test('run_findArchive_notAList_exitsBadInput', () => {
+  // Arrange
+  const EXIT_BAD_INPUT = 3
+
+  // Act
+  const { code, all } = findArchive({ pullRequestId: 3 })
+
+  // Assert
+  assert.equal(code, EXIT_BAD_INPUT)
+  assert.ok(has(all(), 'must be a JSON array'), all().join('\n'))
+})
+
+test('run_findArchive_fullPage_exitsBadInput', () => {
+  // Arrange
+  const EXIT_BAD_INPUT = 3
+  const PAGE_SIZE = '1'
+
+  // Act
+  const { code, all } = findArchive([{ pullRequestId: 3, sourceRefName: 'refs/heads/archive/a' }], ['--page-size', PAGE_SIZE])
+
+  // Assert
+  assert.equal(code, EXIT_BAD_INPUT)
+  assert.ok(has(all(), 'too many to read as one complete list'), all().join('\n'))
+})
+
+// Azure DevOps may cap a page below the --top asked for: the list past it must be empty.
+for (const [what, past, cutShort, wantText] of [
+  ['an empty list past the page', [], false, 'pr=3'],
+  ['a list past the page', [{ pullRequestId: 9, sourceRefName: 'refs/heads/archive/z' }], true, 'cut short'],
+]) {
+  test(`run_findArchive_after_${what}_${cutShort ? 'exitsBadInput' : 'isTheWholeList'}`, t => {
+    // Arrange
+    const EXIT_OK = 0
+    const EXIT_BAD_INPUT = 3
+    const wantCode = cutShort ? EXIT_BAD_INPUT : EXIT_OK
+    const after = join(tempDir(t), 'list.2.json')
+    writeFileSync(after, JSON.stringify(past))
+
+    // Act
+    const { code, all } = findArchive([{ pullRequestId: 3, sourceRefName: 'refs/heads/archive/a' }], ['--after', after])
+
+    // Assert
+    assert.equal(code, wantCode, all().join('\n'))
+    assert.ok(has(all(), /** @type {string} */ (wantText)), all().join('\n'))
+  })
+}
+
+for (const more of [['--after'], ['--after', '-'], ['--after', '--page-size'], ['--bogus']]) {
+  test(`run_findArchive_${more.join('_')}_exitsUsage`, () => {
+    // Arrange
+    const EXIT_USAGE = 2
+
+    // Act
+    const { code } = findArchive([], more)
+
+    // Assert
+    assert.equal(code, EXIT_USAGE)
+  })
+}
+
+// Standard input that can't be read is bad input, named, never an empty list.
+test('run_policiesStandardInputUnreadable_exitsBadInput', () => {
+  // Arrange
+  const EXIT_BAD_INPUT = 3
+  const c = captured()
+  c.io.stdin = () => { throw new Error('EAGAIN') }
+
+  // Act
+  const code = run(['policies', '-'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_BAD_INPUT)
+  assert.ok(has(c.err, 'cannot read -: EAGAIN'), c.all().join('\n'))
+})

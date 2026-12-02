@@ -9,17 +9,37 @@ import { SCRIPTS } from './helpers.mjs'
 const { clean } = await import(pathToFileURL(join(SCRIPTS, 'sdd-specs.mjs')).href)
 
 test('clean_tab_becomesASpace', () => {
+  // Arrange
+  const text = 'a\tb'
+
   // Act
-  const got = clean('a\tb')
+  const got = clean(text)
 
   // Assert
   assert.equal(got, 'a b')
 })
 
 test('clean_loggingCommands_breaksThem', () => {
+  // Arrange
+  const text = '##vso[task.complete] ##VsO[x] ##[group] ::error::'
+
   // Act
-  const got = clean('##vso[task.complete] ##VsO[x] ##[group] ::error::')
+  const got = clean(text)
 
   // Assert
-  assert.ok(!/##vso\[|##\[|::/i.test(got), got)
+  const BACKSLASH = String.fromCharCode(92)
+  const hash = `#${BACKSLASH}u0023`
+  const colon = `:${BACKSLASH}u003a`
+  assert.equal(got, `${hash}vso[task.complete] ${hash}VsO[x] ${hash}[group] ${colon}error${colon}`)
+})
+
+test('clean_plainText_isUnchanged', () => {
+  // Arrange
+  const text = 'a-menu: 1 unfinished task (1.2) in tasks.md # [x]: done'
+
+  // Act
+  const got = clean(text)
+
+  // Assert
+  assert.equal(got, text)
 })

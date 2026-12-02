@@ -1,9 +1,10 @@
 // sdd-config.mjs: the `sdd` settings in package.json, read strictly.
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import { captured, rootWith, SCRIPTS } from './helpers.mjs'
+import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 
 const { run } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
 
@@ -43,7 +44,7 @@ for (const [settings, message] of [
   [{ host: 'azure-devops', archiveBypassReviewers: 'yes' }, 'archiveBypassReviewers must be true or false'],
   [{ host: 'azure-devops', specDiffComment: false }, 'sdd.specDiffComment false is GitHub only'],
 ]) {
-  test(`run_hostSetting_${JSON.stringify(settings)}_exitsInvalidNamingIt`, t => {
+  test(`run_hostSetting_${Object.keys(settings).join('+')}_exitsInvalidNamingIt`, t => {
     // Arrange
     const EXIT_INVALID = 3
     const c = captured()
@@ -79,6 +80,7 @@ for (const settings of [
 ]) {
   test(`run_hostOnlySettingsAtDefaults_${settings.host}_accepted`, t => {
     // Arrange
+    const EXIT_OK = 0
     const c = captured()
     const root = rootWith(t, settings)
 
@@ -86,12 +88,13 @@ for (const settings of [
     const code = run(['--root', root, '--json'], c.io)
 
     // Assert
-    assert.equal(code, 0, c.all().join('\n'))
+    assert.equal(code, EXIT_OK, c.all().join('\n'))
   })
 }
 
 test('run_archiveBypassReviewersOnAzure_printsTrue', t => {
   // Arrange
+  const EXIT_OK = 0
   const c = captured()
   const root = rootWith(t, { host: 'azure-devops', archiveBypassReviewers: true })
 
@@ -99,6 +102,61 @@ test('run_archiveBypassReviewersOnAzure_printsTrue', t => {
   const code = run(['--root', root, 'archiveBypassReviewers'], c.io)
 
   // Assert
-  assert.equal(code, 0)
+  assert.equal(code, EXIT_OK)
   assert.deepEqual(c.out, ['true'])
+})
+
+test('run_rootWithoutADirectory_exitsUsage', () => {
+  // Arrange
+  const EXIT_USAGE = 2
+  const c = captured()
+
+  // Act
+  const code = run(['--root'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_USAGE)
+})
+
+test('run_tools_printsThemCommaSeparated', t => {
+  // Arrange
+  const EXIT_OK = 0
+  const c = captured()
+  const root = rootWith(t, { tools: ['claude', 'opencode', 'claude'] })
+
+  // Act
+  const code = run(['--root', root, 'tools'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_OK, c.all().join('\n'))
+  assert.deepEqual(c.out, ['claude,opencode'])
+})
+
+test('run_archiveVerdicts_printsWorkflowTabLine', t => {
+  // Arrange
+  const EXIT_OK = 0
+  const c = captured()
+  const root = rootWith(t, { archiveVerdicts: [{ workflow: '.github/workflows/x.yml', line: 'openspec/archive-mechanical' }] })
+
+  // Act
+  const code = run(['--root', root, 'archiveVerdicts'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_OK, c.all().join('\n'))
+  assert.deepEqual(c.out, ['.github/workflows/x.yml\topenspec/archive-mechanical'])
+})
+
+test('run_packageJsonNotJson_exitsInvalid', t => {
+  // Arrange
+  const EXIT_INVALID = 3
+  const c = captured()
+  const root = tempDir(t)
+  writeFileSync(join(root, 'package.json'), '{')
+
+  // Act
+  const code = run(['--root', root, '--json'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_INVALID)
+  assert.ok(c.err.some(x => x.includes('package.json is not valid JSON')), c.all().join('\n'))
 })

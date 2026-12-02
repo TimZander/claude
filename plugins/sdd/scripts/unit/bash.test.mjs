@@ -13,7 +13,7 @@ const BACKSLASH = String.fromCharCode(92)
 /** @param {unknown} x */
 const w = x => typeof x === 'string' ? x.split('/').join(BACKSLASH) : x
 /** @param {Record<string, string>} env */
-const we = env => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, w(v)]))
+const we = x => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, w(v)]))
 
 const sys = 'C:/Windows/System32'
 const env = { Path: `${sys};C:/Program Files/Git/cmd;C:/Users/u/AppData/Local/Microsoft/WindowsApps`, SystemRoot: 'C:/Windows', ProgramFiles: 'C:/Program Files' }
@@ -36,7 +36,7 @@ for (const [what, platform, given, files, want] of [
 ]) {
   test(`findBash_${what}_${want === null ? 'findsNone' : 'choosesExpectedBash'}`, () => {
     // Arrange
-    const set = files.map(f => w(f).toLowerCase())
+    const set = files.map(x => w(x).toLowerCase())
     const options = { platform, env: platform === 'win32' ? we(given) : given, exists: (/** @type {string} */ x) => set.includes(x.toLowerCase()) }
 
     // Act

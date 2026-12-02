@@ -22,7 +22,7 @@ export function captured(stdin = '', where = {}) {
     io: { out: (/** @type {string} */ x) => out.push(...String(x).split('\n')), err: (/** @type {string} */ x) => err.push(...String(x).split('\n')), stdin: () => stdin, ...where },
     out,
     err,
-    /** Every line, output then errors, as `expect_exit` in test_sdd.sh kept them. */
+    /** Every line: all the output, then all the errors. */
     all: () => [...out, ...err],
   }
 }

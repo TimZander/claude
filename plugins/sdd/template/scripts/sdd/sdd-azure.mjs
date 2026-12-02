@@ -833,7 +833,7 @@ function main(args, io) {
     if (args.length > 1 || (args.length === 1 && args[0].startsWith('--'))) {
       return usage()
     }
-    const dir = args[0] ?? '.'
+    const dir = args[0] ?? io.cwd ?? '.'
     lockFile = lockFile ?? join(dir, 'package-lock.json')
     const recordFile = join(dir, 'node_modules', '.package-lock.json')
     const packageFile = join(dir, OPENSPEC, 'package.json')

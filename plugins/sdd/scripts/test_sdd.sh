@@ -157,6 +157,7 @@ expect_exit 2 bash "$T/sdd-archive.sh" verify --base HEAD
 expect_exit 2 bash "$T/check-specs.sh" --bogus
 expect_exit 2 node "$T/sdd-specs.mjs" bogus
 expect_exit 2 node "$T/sdd-specs.mjs" pin
+expect_exit 2 node "$T/sdd-config.mjs" nonsense
 pass "usage errors exit 2"
 
 # --- sdd-init: fresh repo -----------------------------------------------------
@@ -886,6 +887,8 @@ expect_exit 1 bash "$rn/scripts/sdd/sdd-archive.sh" active -C "$rn"
 rm -rf "$rn/openspec/changes/two
 lines"
 echo '{"sdd":{"pinz":false}}' > "$rn/package.json"
+expect_exit 3 node "$rn/scripts/sdd/sdd-config.mjs" pins
+grep -q 'sdd.pinz is not an sdd setting' "$TMP_ROOT/out" || fail "unknown setting not reported"
 expect_exit 3 bash "$rn/scripts/sdd/sdd-archive.sh" active -C "$rn"
 echo '{"sdd":{"tools":["claude","opencode"]}}' > "$rn/package.json"
 : > "$TMP_ROOT/init.log"
@@ -1095,6 +1098,7 @@ pass "an Azure-origin 0.3.6 repository moves to Azure DevOps with a warning, or 
 # --- Azure DevOps: the JSON the stub az below serves ---------------------------------------
 # sdd-azure.mjs's own rules (remote, pr, policies, complete-body, installed) and sdd-config.mjs's
 # host settings are unit tests: scripts/unit/sdd-azure.test.mjs and sdd-config.test.mjs.
+AZ="$T/sdd-azure.mjs"
 sha_a=1111111111111111111111111111111111111111
 sha_b=2222222222222222222222222222222222222222
 # The target commit a PR's merge was computed against (lastMergeTargetCommit).
@@ -1149,6 +1153,17 @@ stamp_install() { # dir, record entries, installed OpenSpec version
     printf '{"name":"x","lockfileVersion":3,"requires":true,"packages":{%s}}\n' "$2" > "$1/node_modules/.package-lock.json"
     printf '{"name":"@fission-ai/openspec","version":"%s"}\n' "$3" > "$1/node_modules/@fission-ai/openspec/package.json"
 }
+# The unit tests drive run() in-process; once here, the real process: standard input, the
+# printed lines and the exit status.
+[ "$(printf '[%s]' "$(pol $BUILD approved)" | node "$AZ" policies -)" = policies=approved ] || fail "policies from standard input"
+printf '[%s]' "$(pol $BUILD rejected)" > "$TMP_ROOT/pol-rejected"
+expect_exit 1 node "$AZ" policies "$TMP_ROOT/pol-rejected"
+[ "$(tail -n 1 "$TMP_ROOT/out")" = policies=blocked ] || { cat "$TMP_ROOT/out"; fail "a failed build not blocked"; }
+printf 'not json' > "$TMP_ROOT/pol-bad"
+expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-bad"
+grep -q '^sdd-azure: .* is not valid JSON' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "bad input not reported"; }
+expect_exit 2 node "$AZ" bogus
+pass "sdd-azure.mjs and sdd-config.mjs run as commands: standard input, the lines printed, the exit status"
 
 # --- Azure DevOps: sdd-azure-pr.sh, against a stub az and a real origin ----------------------
 # An origin holds the default branch with one active change, and its archive branch. A clean
