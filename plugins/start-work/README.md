@@ -38,6 +38,16 @@ When the base branch has `.claude/sdd-workflow.md` (installed by the [`sdd`](../
 
 Of the sdd scripts, start-work calls only the ones the repository carries, so it doesn't need the `sdd` plugin installed to do this.
 
+### Try it on a real repository
+
+To check this flow against a spec-driven repository without touching it, its work items or its origin, run:
+
+```bash
+bash plugins/start-work/scripts/try-sdd-start.sh <path-to-a-checkout> [--base <branch>] [--keep]
+```
+
+It clones the checkout into a temporary directory, points the clone at the same origin (read-only), creates a branch and worktree there with `start-work.sh`, and runs `start-work.sh --sdd-setup` in it, so the real `session-start.sh` and `npm ci` run. It ends with `RESULT=pass`, `RESULT=refused` (the default branch has an active change; the reason is shown) or `RESULT=fail`, and removes the temporary directory unless you pass `--keep`. On Windows, run it with Git Bash.
+
 ## Why a worktree by default
 
 Worktrees keep new work isolated from the main checkout: uncommitted changes and untracked files in the parent stay put, switching contexts between tasks is one `cd` away, and there's no need to stash or juggle. The team standard documents `branches/<id>-<slug>` naming; the worktree just adds isolation on top of that — same branch name either way.

@@ -898,4 +898,52 @@ grep -qF -- 'active spec change(s): "caf\303\251".' <<<"$err" || fail "expected 
 ! LC_ALL=C grep -q "$(printf '[\200-\377]')" <<<"$err" || fail "expected only printable ASCII in the message"
 pass "a non-ASCII change name is named quoted and printable, even with core.quotePath=false"
 
+# 43. TrySddStart_SpecDrivenRepo_PassesWithoutTouchingIt
+#     try-sdd-start.sh runs the whole flow in a throwaway clone: the repo it is given gets
+#     no branch and no worktree.
+# Arrange
+TRY="$SCRIPT_DIR/try-sdd-start.sh"
+repo="$(fresh_repo)"
+make_sdd "$repo"
+exit_ok=0
+set_session_start "$repo" <<'STUB'
+mkdir -p "$1/.claude/commands/opsx"
+: > "$1/.claude/commands/opsx/propose.md"
+echo "sdd: stub ready"
+STUB
+# Act
+rc=0
+out="$( bash "$TRY" "$repo" 2>&1 )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_ok" ] || fail "expected try-sdd-start.sh to pass, got $rc: $out"
+ends_with "$out" "RESULT=pass" || fail "expected RESULT=pass last, got: $out"
+grep -qx 'pass: /opsx:propose was generated in the worktree' <<<"$out" || fail "expected the propose check to pass, got: $out"
+[ -z "$( cd "$repo" && git branch --list 'branches/*' )" ] || fail "expected no branch in the repo under test"
+[ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree in the repo under test"
+pass "try-sdd-start.sh runs the flow in a throwaway clone and passes"
+
+# 44. TrySddStart_ActiveChangeOnDefaultBranch_ReportsRefused
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+exit_refused_try=3
+# Act
+rc=0
+out="$( bash "$TRY" "$repo" 2>&1 )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused_try" ] || fail "expected exit $exit_refused_try for a refusal, got $rc: $out"
+ends_with "$out" "RESULT=refused" || fail "expected RESULT=refused last, got: $out"
+grep -qF -- "add-cancel-booking" <<<"$out" || fail "expected the refusal's reason shown, got: $out"
+pass "try-sdd-start.sh reports a refusal with its reason"
+
+# 45. TrySddStart_NoRepositoryGiven_UsageError
+# Arrange
+exit_usage=2
+# Act
+rc=0
+bash "$TRY" >/dev/null 2>&1 || rc=$?
+# Assert
+[ "$rc" -eq "$exit_usage" ] || fail "expected a usage error without a repository, got $rc"
+pass "try-sdd-start.sh needs a repository"
+
 echo "all smoke tests passed"
