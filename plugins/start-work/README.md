@@ -14,7 +14,7 @@ The source follows the `origin` remote; on any other host, or with no `origin`, 
 
 Optional flags:
 
-- `--base <branch>` — base the new branch on another branch (e.g., a long-lived feature branch). Default: origin's default branch, or `main` when origin doesn't say.
+- `--base <branch>` — base the new branch on a non-`main` branch (e.g., a long-lived feature branch). Default: `main`.
 - `--no-worktree` — skip worktree creation; create the branch in the current checkout instead. Default: a worktree is created at `.claude/worktrees/<id>-<slug>` for parallel multi-task isolation.
 
 ## What it does
@@ -32,11 +32,11 @@ Optional flags:
 
 When the base branch has `.claude/sdd-workflow.md` (installed by the [`sdd`](../sdd/README.md) plugin), start-work follows the sdd flow's starting line:
 
-- **Start clean.** If origin's default branch (as origin reports it, not a clone's possibly stale `origin/HEAD`) holds an active OpenSpec change (a folder in `openspec/changes/` other than `archive/`), start-work refuses to start from it before creating anything and points to `/sdd:archive-pr`. Naming the default branch with `--base` doesn't change that. From any other base the active changes are reported instead, since a branch off a feature branch may carry its change. A folder whose name breaks sdd's change-name rule is called out: `/sdd:archive-pr` can't archive it, so it is renamed or removed by hand.
-- **A ready checkout.** Once the branch exists, start-work runs the repository's own `scripts/sdd/session-start.sh` in the new worktree (or the current checkout with `--no-worktree`), as a separate step so a slow `npm ci` can't lose the new branch. It installs the pinned OpenSpec CLI and generates the `/opsx:*` commands, which are gitignored, so a new worktree would otherwise have neither. Only that script's `sdd:` status lines reach the handoff, as data, and a failure is reported as a warning. start-work runs it only when the base is origin's default branch, and only the committed copy: start-work runs without a permission prompt, and another branch's copy may be code nobody has read. From another base, or when origin doesn't say which branch is its default, it tells you how to run it yourself. Note that the repository's own SessionStart hook (which sdd installs) runs the checkout's copy whenever Claude Code starts there, so read a feature branch before opening Claude Code in its worktree.
+- **Start clean.** If the repository's default branch holds an active OpenSpec change (a folder in `openspec/changes/` other than `archive/`), start-work refuses to start from it before creating anything and points to `/sdd:archive-pr`. Naming the default branch with `--base` doesn't change that. From any other base the active changes are reported instead, since a branch off a feature branch may carry its change. A folder whose name breaks sdd's change-name rule is called out: `/sdd:archive-pr` can't archive it, so it is renamed or removed by hand. The default branch is what origin reports (`git ls-remote --symref origin HEAD`), else the clone's `origin/HEAD`, else `main`.
+- **A ready checkout.** Once the branch exists, a second step runs the repository's own `scripts/sdd/session-start.sh` in the new worktree (or the current checkout with `--no-worktree`), so a slow `npm ci` can't lose the new branch. It installs the pinned OpenSpec CLI and generates the `/opsx:*` commands, which are gitignored, so a new worktree would otherwise have neither. Only that script's `sdd:` status lines reach the handoff, as data, and a failure is a warning. start-work runs it without a permission prompt, so the script itself checks first that the checkout is exactly the default branch's tip with nothing changed or added; anywhere else (a feature-branch base, local changes) it leaves setup to you and says how. The repository's own SessionStart hook, which sdd installs, still runs the checkout's copy whenever Claude Code starts there, so read a feature branch before opening Claude Code in its checkout.
 - **A proposal, not a plan.** The handoff gives the inputs for the change's proposal (scope and open questions) instead of an implementation plan, and the next step is `/opsx:propose`.
 
-start-work calls only scripts the repository carries, so it doesn't need the `sdd` plugin installed to do this.
+Of the sdd scripts, start-work calls only the ones the repository carries, so it doesn't need the `sdd` plugin installed to do this.
 
 ## Why a worktree by default
 

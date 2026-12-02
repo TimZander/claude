@@ -3,9 +3,9 @@
 # happy-path branch creation, --no-worktree mode, --base override, idempotency refusal,
 # --base validation (leading '-' or '+', invalid ref names, dotted names still accepted),
 # options given without a value, and spec-driven repositories (detection from origin/<base>,
-# origin's default branch as the base and as the branch whose changes are refused, SDD_SETUP
-# only from that branch, and --sdd-setup running only a committed session-start.sh and
-# passing only its printable sdd: lines to stdout).
+# the refusal on origin's default branch and how that branch is found, notes on a feature
+# base, and --sdd-setup running session-start.sh only at the default branch's tip with
+# nothing changed, passing only its printable sdd: lines to stdout).
 #
 # Uses a real local git repo as the fixture so we exercise actual `git worktree add`
 # and `git checkout -b` behavior. Sets `origin` to a bare repo on the same host.
@@ -413,6 +413,24 @@ STUB
     )
 }
 
+# Commit and push active change folders on <branch> (created from main if missing).
+add_changes_on() {
+    local d="$1" branch="$2"
+    shift 2
+    (
+        cd "$d"
+        git checkout -q -B "$branch"
+        for change in "$@"; do
+            mkdir -p "openspec/changes/$change"
+            echo "proposal" > "openspec/changes/$change/proposal.md"
+        done
+        git add openspec
+        git commit -q -m "changes on $branch"
+        git push -q origin "$branch"
+        git checkout -q main
+    )
+}
+
 # Replace the stub session-start.sh on origin/main with the body given on stdin.
 set_session_start() {
     local d="$1"
@@ -458,7 +476,7 @@ out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )" || rc
 ends_with "$out" "WORKTREE_PATH=.claude/worktrees/$id-$slug" || fail "expected WORKTREE_PATH as the last line, got: $out"
 pass "openspec/ alone, or an unpushed sdd-workflow.md, is not spec-driven"
 
-# 20. StartWork_SpecDriven_ReportsSetupThenSddSetupPreparesTheWorktree
+# 20. StartWork_SpecDrivenDefaultBranch_PrintsSddBeforeBranch
 #     Also the regression test for Git Bash, where a "<rev>:.claude/..." argument is
 #     rewritten as a Windows path list and detection silently failed.
 # Arrange
@@ -466,59 +484,72 @@ repo="$(fresh_repo)"
 make_sdd "$repo"
 id="20"
 slug="sdd-worktree"
-expected_tail="SDD_SETUP=run
-SDD=spec-driven
+expected_out="SDD=spec-driven
 BRANCH=branches/$id-$slug
 WORKTREE_PATH=.claude/worktrees/$id-$slug"
 # Act
 out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )"
 # Assert
-ends_with "$out" "$expected_tail" || fail "expected SDD_SETUP=, SDD=, BRANCH=, WORKTREE_PATH= in that order, got: $out"
-! grep -q '^sdd: ' <<<"$out" || fail "expected no sdd: note or warning from the default branch, got: $out"
+[ "$out" = "$expected_out" ] || fail "expected exactly SDD=, BRANCH=, WORKTREE_PATH=, got: $out"
 [ ! -e "$repo/.claude/worktrees/$id-$slug/.sdd-ready" ] || fail "expected the branch call not to run session-start.sh"
-# Act
-setup_out="$( cd "$repo/.claude/worktrees/$id-$slug" && bash "$SUT" --sdd-setup 2>/dev/null )"
-# Assert
-[ "$setup_out" = "sdd: stub ready" ] || fail "expected only session-start.sh's sdd: line, got: $setup_out"
-[ -e "$repo/.claude/worktrees/$id-$slug/.sdd-ready" ] || fail "expected --sdd-setup to prepare the worktree"
-[ ! -e "$repo/.sdd-ready" ] || fail "expected --sdd-setup not to touch the main checkout"
-pass "a spec-driven worktree is reported with SDD_SETUP=run, and --sdd-setup prepares it"
+pass "a spec-driven repository's branch is reported with SDD=spec-driven, and nothing is run"
 
-# 21. StartWork_SpecDrivenNoWorktree_SddSetupPreparesTheCheckout
+# 21. SddSetup_NewWorktreeAtDefaultTip_RunsSessionStart
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
 id="21"
-slug="sdd-in-place"
-expected_tail="SDD_SETUP=run
-SDD=spec-driven
-BRANCH=branches/$id-$slug"
+slug="sdd-setup-worktree"
+exit_ok=0
+( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" >/dev/null 2>&1 )
+worktree="$repo/.claude/worktrees/$id-$slug"
 # Act
-out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --no-worktree 2>/dev/null )"
-( cd "$repo" && bash "$SUT" --sdd-setup >/dev/null 2>&1 )
+rc=0
+out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
 # Assert
-ends_with "$out" "$expected_tail" || fail "expected SDD_SETUP=, SDD=, BRANCH= in that order, got: $out"
-[ -e "$repo/.sdd-ready" ] || fail "expected --sdd-setup to prepare the checkout"
-[ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree with --no-worktree"
-pass "--no-worktree in a spec-driven repository, then --sdd-setup, prepares the current checkout"
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to succeed, got $rc"
+[ "$out" = "sdd: stub ready" ] || fail "expected only session-start.sh's sdd: line, got: $out"
+[ -e "$worktree/.sdd-ready" ] || fail "expected --sdd-setup to prepare the worktree"
+[ ! -e "$repo/.sdd-ready" ] || fail "expected --sdd-setup not to touch the main checkout"
+pass "--sdd-setup prepares a new worktree at the default branch's tip"
 
-# 22. StartWork_ActiveSpecChangeOnDefaultBranch_Refused
-#     Refused before anything exists, in both modes, and with --base naming the default
-#     branch explicitly: restating the default is not a way past the refusal.
+# 22. SddSetup_NoWorktreeCheckoutAtDefaultTip_RunsSessionStart
 # Arrange
 repo="$(fresh_repo)"
-make_sdd "$repo" "add-cancel-booking"
+make_sdd "$repo"
 id="22"
+slug="sdd-in-place"
+exit_ok=0
+out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --no-worktree 2>/dev/null )"
+# Act
+rc=0
+setup_out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+# Assert
+ends_with "$out" "SDD=spec-driven
+BRANCH=branches/$id-$slug" || fail "expected SDD= then BRANCH= last, got: $out"
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to succeed, got $rc"
+[ "$setup_out" = "sdd: stub ready" ] || fail "expected only session-start.sh's sdd: line, got: $setup_out"
+[ -e "$repo/.sdd-ready" ] || fail "expected --sdd-setup to prepare the checkout"
+[ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree with --no-worktree"
+pass "--sdd-setup prepares a --no-worktree checkout at the default branch's tip"
+
+# 23. StartWork_ActiveChangeOnDefaultBranch_RefusedBeforeAnythingExists
+#     In both modes, and with --base naming the default branch: restating the default is
+#     not a way past the refusal. A fresh repo for each, so no case leans on another.
 exit_refused=1
 for args in "" "--no-worktree" "--base main"; do
+    # Arrange
+    repo="$(fresh_repo)"
+    make_sdd "$repo" "add-cancel-booking"
+    id="23"
     # Act
     rc=0
     # shellcheck disable=SC2086 # $args is a fixed list of flags from this test
     err="$( cd "$repo" && bash "$SUT" --slug "blocked" --id "$id" $args 2>&1 >"$TMP_ROOT/out.refused" )" || rc=$?
     # Assert
     [ "$rc" -eq "$exit_refused" ] || fail "expected exit $exit_refused with an active change ($args), got $rc"
-    grep -qF -- "add-cancel-booking" <<<"$err" || fail "expected the active change named ($args), got: $err"
-    grep -qF -- "/sdd:archive-pr" <<<"$err" || fail "expected the archive command named ($args), got: $err"
+    grep -qF -- "origin/main, the default branch, has active spec change(s): add-cancel-booking. The sdd flow archives them before new work: run /sdd:archive-pr, then start again." <<<"$err" \
+        || fail "expected the refusal naming the change and /sdd:archive-pr ($args), got: $err"
     [ ! -s "$TMP_ROOT/out.refused" ] || fail "expected nothing on stdout after the refusal ($args), got: $(cat "$TMP_ROOT/out.refused")"
     [ -z "$( cd "$repo" && git reflog --all --format='%gs' | grep 'branches/' || true )" ] \
         || fail "expected no branch ever created ($args)"
@@ -526,20 +557,17 @@ for args in "" "--no-worktree" "--base main"; do
 done
 pass "an active spec change on the default branch is refused before anything exists, even with --base main"
 
-# 23. StartWork_ActiveSpecChangeOnFeatureBase_AllowedAndSetupLeftToTheUser
-#     A branch off a feature branch may carry its change. That branch's session-start.sh
-#     may be unreviewed, so no SDD_SETUP=run: the user is told how to run it.
+# 24. StartWork_ActiveChangeOnFeatureBase_AllowedWithNote
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
-id="23"
+id="24"
 slug="child-task"
 base="feature-x"
 exit_ok=0
-( cd "$repo" && git checkout -q -b "$base" && mkdir -p openspec/changes/add-cancel-booking \
-    && echo "p" > openspec/changes/add-cancel-booking/proposal.md && git add openspec \
-    && git commit -q -m "change" && git push -q origin "$base" && git checkout -q main )
-expected_tail="SDD=spec-driven
+add_changes_on "$repo" "$base" "add-cancel-booking"
+expected_out="sdd: note: origin/$base has active spec change(s): add-cancel-booking. Allowed, because it is not the default branch (main): a branch off a feature branch may carry its change.
+SDD=spec-driven
 BRANCH=branches/$id-$slug
 WORKTREE_PATH=.claude/worktrees/$id-$slug"
 # Act
@@ -547,104 +575,135 @@ rc=0
 out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --base "$base" 2>/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_ok" ] || fail "expected success from a feature-branch base, got $rc"
-grep -q '^sdd: note: origin/feature-x has active spec change(s): add-cancel-booking\. .*(main)' <<<"$out" \
-    || fail "expected an sdd: note naming the change and the default branch, got: $out"
-grep -q '^sdd: note: the setup script .* is left to you' <<<"$out" || fail "expected a note that setup is left to the user, got: $out"
-! grep -q '^SDD_SETUP=' <<<"$out" || fail "expected no SDD_SETUP= from a non-default base, got: $out"
-ends_with "$out" "$expected_tail" || fail "expected SDD=, BRANCH=, WORKTREE_PATH= last, got: $out"
-pass "a feature-branch base reports its active change and leaves setup to the user"
+[ "$out" = "$expected_out" ] || fail "expected the note, then SDD=, BRANCH=, WORKTREE_PATH=, got: $out"
+pass "a feature-branch base reports its active change in a note"
 
-# 24. StartWork_DefaultBranchNotMain_FollowsOriginsDefault
-#     With origin's default on develop: no --base starts from develop (and is refused
-#     there), while --base main is an ordinary non-default base.
+# 25. SddSetup_CheckoutOfFeatureBranch_LeavesSetupToTheUser
+#     A feature branch's session-start.sh may be code nobody has reviewed.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+id="25"
+slug="feature-child"
+base="feature-x"
+exit_ok=0
+add_changes_on "$repo" "$base" "add-cancel-booking"
+( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --base "$base" >/dev/null 2>&1 )
+worktree="$repo/.claude/worktrees/$id-$slug"
+# Act
+rc=0
+out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to exit cleanly with a note, got $rc"
+grep -q "^sdd: note: setup is left to you, because this checkout isn't at the tip of origin/main, the default branch" <<<"$out" \
+    || fail "expected a note leaving setup to the user, got: $out"
+[ ! -e "$worktree/.sdd-ready" ] || fail "expected a feature branch's session-start.sh not to run"
+pass "--sdd-setup leaves a feature branch's setup to the user"
+
+# 26. StartWork_DefaultBranchDevelop_RefusesActiveChangeOnDevelop
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+id="26"
+exit_refused=1
+add_changes_on "$repo" develop "add-cancel-booking"
+set_origin_default "$repo" develop
+# Act
+rc=0
+err="$( cd "$repo" && bash "$SUT" --slug "on-develop" --id "$id" --base develop 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused" ] || fail "expected a refusal on the default branch develop, got $rc: $err"
+grep -qF -- "origin/develop, the default branch, has active spec change(s): add-cancel-booking." <<<"$err" \
+    || fail "expected develop named as the default, got: $err"
+pass "the refusal follows origin's default branch, develop"
+
+# 27. StartWork_DefaultBranchDevelop_MainIsAnOrdinaryBase
+#     Without --base the base is main; when develop is the default, main's active change
+#     is a note, not a refusal.
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo" "add-cancel-booking"
-id="24"
+id="27"
 exit_ok=0
-exit_refused=1
 ( cd "$repo" && git push -q origin main:develop )
 set_origin_default "$repo" develop
 # Act
 rc=0
-err="$( cd "$repo" && bash "$SUT" --slug "on-develop" --id "$id" 2>&1 >"$TMP_ROOT/out.develop" )" || rc=$?
+out="$( cd "$repo" && bash "$SUT" --slug "off-main" --id "$id" 2>/dev/null )" || rc=$?
 # Assert
-[ "$rc" -eq "$exit_refused" ] || fail "expected a refusal on the default branch develop, got $rc: $err"
-grep -qF -- "origin/develop, the default branch" <<<"$err" || fail "expected develop named as the default, got: $err"
-[ ! -s "$TMP_ROOT/out.develop" ] || fail "expected nothing on stdout after the refusal"
-[ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree after the refusal"
-# Act
-rc=0
-out="$( cd "$repo" && bash "$SUT" --slug "off-main" --id "$id" --base main 2>/dev/null )" || rc=$?
-# Assert
-[ "$rc" -eq "$exit_ok" ] || fail "expected --base main to be allowed when develop is the default, got $rc"
-grep -qF -- "not the default branch (develop)" <<<"$out" || fail "expected a note naming develop as the default, got: $out"
-! grep -q '^SDD_SETUP=' <<<"$out" || fail "expected no SDD_SETUP= from main when develop is the default, got: $out"
-pass "start-work follows origin's default branch, not the name main"
+[ "$rc" -eq "$exit_ok" ] || fail "expected main to be allowed when develop is the default, got $rc"
+grep -qF -- "sdd: note: origin/main has active spec change(s): add-cancel-booking. Allowed, because it is not the default branch (develop)" <<<"$out" \
+    || fail "expected a note naming develop as the default, got: $out"
+pass "main is an ordinary base when origin's default is develop"
 
-# 25. StartWork_StaleLocalOriginHead_Ignored
-#     A clone's refs/remotes/origin/HEAD goes stale when the default changes; origin's
-#     own answer wins, so the refusal on main still holds.
+# 28. StartWork_StaleLocalOriginHead_OriginsAnswerWins
+#     The clone's origin/HEAD says develop (which has no change), origin says main (which
+#     has one): trusting the stale ref would let the run through.
 # Arrange
 repo="$(fresh_repo)"
-make_sdd "$repo" "add-cancel-booking"
-id="25"
+id="28"
 exit_refused=1
 ( cd "$repo" && git push -q origin main:develop \
     && git fetch -q origin develop:refs/remotes/origin/develop \
     && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop )
+make_sdd "$repo" "add-cancel-booking"
 # Act
 rc=0
 err="$( cd "$repo" && bash "$SUT" --slug "stale-head" --id "$id" 2>&1 >/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_refused" ] || fail "expected the refusal on main despite a stale origin/HEAD, got $rc: $err"
-pass "a stale local origin/HEAD doesn't change which branch is the default"
+grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default, got: $err"
+pass "origin's own answer wins over a stale local origin/HEAD"
 
-# 26. StartWork_DefaultUnknown_NoSetupAndANote
-#     When origin doesn't say which branch is its default (here an unborn HEAD), nothing
-#     is trusted as the default: no refusal, no SDD_SETUP=run, and notes saying why.
+# 29. StartWork_OriginSaysNothing_UsesTheClonesOriginHead
+#     An unborn HEAD on origin sends no symref; the clone's origin/HEAD (develop) is next.
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo" "add-cancel-booking"
-id="26"
-slug="unknown-default"
+id="29"
 exit_ok=0
+( cd "$repo" && git push -q origin main:develop \
+    && git fetch -q origin develop:refs/remotes/origin/develop \
+    && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop )
 set_origin_default "$repo" no-such-branch
 # Act
 rc=0
-out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )" || rc=$?
+out="$( cd "$repo" && bash "$SUT" --slug "clone-head" --id "$id" 2>/dev/null )" || rc=$?
 # Assert
-[ "$rc" -eq "$exit_ok" ] || fail "expected success when origin's default is unknown, got $rc"
-grep -q "^sdd: note: origin/main has active spec change(s): add-cancel-booking\. Allowed, because origin didn't say" <<<"$out" \
-    || fail "expected a note about the unknown default, got: $out"
-grep -q "^sdd: note: the setup script .* origin didn't say" <<<"$out" || fail "expected setup left to the user, got: $out"
-! grep -q '^SDD_SETUP=' <<<"$out" || fail "expected no SDD_SETUP= when the default is unknown, got: $out"
-ends_with "$out" "BRANCH=branches/$id-$slug
-WORKTREE_PATH=.claude/worktrees/$id-$slug" || fail "expected BRANCH= and WORKTREE_PATH= last, got: $out"
-pass "an unknown default branch runs no setup and says why"
+[ "$rc" -eq "$exit_ok" ] || fail "expected main to be allowed when the clone's origin/HEAD is develop, got $rc"
+grep -qF -- "not the default branch (develop)" <<<"$out" || fail "expected develop from the clone's origin/HEAD, got: $out"
+pass "when origin says nothing, the clone's origin/HEAD decides"
 
-# 27. StartWork_SessionStartMissing_WarnsAndStillSucceeds
+# 30. StartWork_NothingSaysWhichIsDefault_MainIsTheDefault
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+id="30"
+exit_refused=1
+set_origin_default "$repo" no-such-branch
+# Act
+rc=0
+err="$( cd "$repo" && bash "$SUT" --slug "fallback" --id "$id" 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused" ] || fail "expected main treated as the default and refused, got $rc: $err"
+grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default, got: $err"
+pass "with nothing to say otherwise, main is the default branch"
+
+# 31. SddSetup_SessionStartMissing_Warns
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
-( cd "$repo" && git rm -q scripts/sdd/session-start.sh && git commit -q -m "drop" && git push -q origin main )
-id="27"
-slug="no-setup"
 exit_ok=0
-expected_tail="SDD=spec-driven
-BRANCH=branches/$id-$slug
-WORKTREE_PATH=.claude/worktrees/$id-$slug"
+( cd "$repo" && git rm -q scripts/sdd/session-start.sh && git commit -q -m "drop" && git push -q origin main )
 # Act
 rc=0
-out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )" || rc=$?
+out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
 # Assert
-[ "$rc" -eq "$exit_ok" ] || fail "expected success without session-start.sh, got $rc"
-grep -q '^sdd: warning: origin/main has no scripts/sdd/session-start.sh' <<<"$out" || fail "expected a warning, got: $out"
-! grep -q '^SDD_SETUP=' <<<"$out" || fail "expected no SDD_SETUP= without session-start.sh, got: $out"
-ends_with "$out" "$expected_tail" || fail "expected SDD=, BRANCH=, WORKTREE_PATH= last, got: $out"
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to exit cleanly with a warning, got $rc"
+grep -q "^sdd: warning: scripts/sdd/session-start.sh isn't committed here" <<<"$out" || fail "expected a warning, got: $out"
 pass "a missing session-start.sh is a warning, not a failure"
 
-# 28. SddSetup_SessionStartFails_WarnsWithItsStatus
+# 32. SddSetup_SessionStartFails_WarnsWithItsStatus
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
@@ -654,19 +713,19 @@ set_session_start "$repo" <<STUB
 echo "sdd: half done"
 exit $setup_status
 STUB
+expected_out="sdd: half done
+sdd: warning: scripts/sdd/session-start.sh exited with status $setup_status, so the OpenSpec CLI and the /opsx:* commands may be missing; run \`bash scripts/sdd/session-start.sh\` to see why."
 # Act
 rc=0
 out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to succeed when session-start.sh fails, got $rc"
-ends_with "$out" "sdd: half done
-sdd: warning: scripts/sdd/session-start.sh exited with status $setup_status, so the OpenSpec CLI and the /opsx:* commands may be missing; run \`bash scripts/sdd/session-start.sh\` to see why." \
-    || fail "expected its own line, then a warning with the status, got: $out"
+[ "$out" = "$expected_out" ] || fail "expected its own line, then a warning with the status, got: $out"
 pass "a failing session-start.sh is a warning with its exit status"
 
-# 29. SddSetup_NoisyOutput_OnlyPrintableSddLinesOnStdout
-#     Its other lines, stderr included, go to stderr marked `sdd-setup| `, so none can
-#     pass for a KEY= line; escapes, tabs and carriage returns are removed.
+# 33. SddSetup_NoisyOutput_OnlyPrintableSddLinesOnStdout
+#     Its other lines, stderr included, go to stderr marked `sdd-setup| `; escapes, tabs and
+#     carriage returns are removed, and blank lines dropped.
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
@@ -674,6 +733,7 @@ set_session_start "$repo" <<'STUB'
 echo "BRANCH=branches/evil"
 echo "WORKTREE_PATH=/tmp/evil"
 echo "SDD=spoofed"
+echo ""
 echo "progress on stderr" >&2
 printf 'sdd: \033[31mred\033[0m\tok\r\n'
 STUB
@@ -681,83 +741,134 @@ STUB
 out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>"$TMP_ROOT/err.noisy" )"
 # Assert
 [ "$out" = "sdd: [31mred[0mok" ] || fail "expected only the cleaned sdd: line on stdout, got: $(printf '%q' "$out")"
-grep -qx 'sdd-setup| BRANCH=branches/evil' "$TMP_ROOT/err.noisy" || fail "expected the spoofed line marked on stderr"
-grep -qx 'sdd-setup| progress on stderr' "$TMP_ROOT/err.noisy" || fail "expected session-start.sh's stderr marked on stderr"
-! grep -q '^BRANCH=' "$TMP_ROOT/err.noisy" || fail "expected no unmarked BRANCH= line anywhere"
+for spoof in "BRANCH=branches/evil" "WORKTREE_PATH=/tmp/evil" "SDD=spoofed" "progress on stderr"; do
+    grep -qxF -- "sdd-setup| $spoof" "$TMP_ROOT/err.noisy" || fail "expected '$spoof' marked on stderr"
+done
+! grep -q -e '^BRANCH=' -e '^WORKTREE_PATH=' -e '^SDD=' -e '^sdd-setup| $' "$TMP_ROOT/err.noisy" \
+    || fail "expected no unmarked KEY= line and no blank marked line on stderr"
 pass "--sdd-setup passes only printable sdd: lines to stdout and marks the rest"
 
-# 30. SddSetup_NotACommittedScript_Refused
-#     Only the committed, unmodified copy runs; outside a repository, or with other
-#     arguments, it refuses.
+# 34. SddSetup_LocalChanges_LeavesSetupToTheUser
+#     An edited script (or anything else changed or added) isn't what origin's default
+#     branch holds, so nothing runs.
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
-exit_refused=1
-exit_usage=2
+exit_ok=0
 echo ': > "$1/.edited-ran"' >> "$repo/scripts/sdd/session-start.sh"
+# Act
+rc=0
+out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to exit cleanly with a note, got $rc"
+grep -q "^sdd: note: setup is left to you, because this checkout has local changes or untracked files" <<<"$out" \
+    || fail "expected a note about local changes, got: $out"
+[ ! -e "$repo/.edited-ran" ] && [ ! -e "$repo/.sdd-ready" ] || fail "expected the edited script not to run"
+pass "--sdd-setup runs nothing in a checkout with local changes"
+
+# 35. SddSetup_NotASpecDrivenCheckout_Refused
+# Arrange
+repo="$(fresh_repo)"
+exit_refused=1
 mkdir -p "$TMP_ROOT/not-a-repo"
 # Act
-rc_edited=0
-( cd "$repo" && bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || rc_edited=$?
+rc_plain=0
+err_plain="$( cd "$repo" && bash "$SUT" --sdd-setup 2>&1 >/dev/null )" || rc_plain=$?
 rc_outside=0
-( cd "$TMP_ROOT/not-a-repo" && bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || rc_outside=$?
-rc_args=0
-( cd "$repo" && bash "$SUT" --sdd-setup --slug "x" >/dev/null 2>&1 ) || rc_args=$?
+err_outside="$( cd "$TMP_ROOT/not-a-repo" && bash "$SUT" --sdd-setup 2>&1 >/dev/null )" || rc_outside=$?
 # Assert
-[ "$rc_edited" -eq "$exit_refused" ] || fail "expected a refusal for an edited session-start.sh, got $rc_edited"
-[ ! -e "$repo/.edited-ran" ] && [ ! -e "$repo/.sdd-ready" ] || fail "expected the edited script not to run"
+[ "$rc_plain" -eq "$exit_refused" ] || fail "expected a refusal in a repo that isn't spec-driven, got $rc_plain"
+grep -qF -- "--sdd-setup must run inside a checkout of a spec-driven repository" <<<"$err_plain" || fail "expected the reason, got: $err_plain"
 [ "$rc_outside" -eq "$exit_refused" ] || fail "expected a refusal outside a repository, got $rc_outside"
-[ "$rc_args" -eq "$exit_usage" ] || fail "expected a usage error with other arguments, got $rc_args"
-pass "--sdd-setup runs only a committed, unmodified session-start.sh"
+grep -qF -- "--sdd-setup must run inside a checkout of a spec-driven repository" <<<"$err_outside" || fail "expected the reason, got: $err_outside"
+pass "--sdd-setup refuses outside a spec-driven checkout"
 
-# 31. StartWork_NoOpenspecChanges_Allowed
+# 36. SddSetup_OtherArguments_UsageError
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
-id="31"
+exit_usage=2
+for args in "--slug x" "--id 5" "--base develop" "--no-worktree"; do
+    # Act
+    rc=0
+    # shellcheck disable=SC2086 # $args is a fixed list of flags from this test
+    err="$( cd "$repo" && bash "$SUT" --sdd-setup $args 2>&1 >/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_usage" ] || fail "expected a usage error for --sdd-setup $args, got $rc"
+    grep -qF -- "--sdd-setup takes no other arguments" <<<"$err" || fail "expected the reason for $args, got: $err"
+done
+[ ! -e "$repo/.sdd-ready" ] || fail "expected nothing run on a usage error"
+pass "--sdd-setup takes no other arguments"
+
+# 37. StartWork_NoOpenspecChanges_StartsNormally
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+id="37"
+slug="no-openspec"
 exit_ok=0
 ( cd "$repo" && git rm -rq openspec && git commit -q -m "no openspec" && git push -q origin main )
 # Act
 rc=0
-out="$( cd "$repo" && bash "$SUT" --slug "no-openspec" --id "$id" 2>/dev/null )" || rc=$?
+out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" 2>/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_ok" ] || fail "expected success with no openspec/changes, got $rc"
-grep -qx 'SDD_SETUP=run' <<<"$out" || fail "expected SDD_SETUP=run, got: $out"
+ends_with "$out" "SDD=spec-driven
+BRANCH=branches/$id-$slug
+WORKTREE_PATH=.claude/worktrees/$id-$slug" || fail "expected SDD=, BRANCH=, WORKTREE_PATH=, got: $out"
 pass "a spec-driven repository without openspec/changes starts normally"
 
-# 32. StartWork_OpenspecChangesOddEntries_OnlyFoldersCount
-#     A plain file and a dot-folder are not changes; a folder whose name breaks sdd's rule
-#     is a change, and the refusal says it needs fixing by hand.
+# 38. StartWork_PlainFileAndDotFolder_NotChanges
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo"
-id="32"
+id="38"
 exit_ok=0
-exit_refused=1
 ( cd "$repo" && mkdir -p openspec/changes/.templates && echo "t" > openspec/changes/.templates/x.md \
     && echo "readme" > openspec/changes/README.md && git add openspec && git commit -q -m "odd" && git push -q origin main )
 # Act
 rc=0
-( cd "$repo" && bash "$SUT" --slug "odd-entries" --id "$id" >/dev/null 2>&1 ) || rc=$?
+out="$( cd "$repo" && bash "$SUT" --slug "odd-entries" --id "$id" 2>/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_ok" ] || fail "expected a plain file and a dot-folder not to count as changes, got $rc"
+! grep -q '^sdd: ' <<<"$out" || fail "expected no sdd: note, got: $out"
+pass "a plain file and a dot-folder in openspec/changes are not changes"
+
+# 39. StartWork_OnlyBadlyNamedChange_RefusedWithoutAnArchiveStep
+#     /sdd:archive-pr can't archive it, so the refusal says to fix it by hand instead.
 # Arrange
-( cd "$repo" && mkdir -p "openspec/changes/My Change" && echo "p" > "openspec/changes/My Change/proposal.md" \
-    && git add openspec && git commit -q -m "bad name" && git push -q origin main )
+repo="$(fresh_repo)"
+make_sdd "$repo" "My Change"
+id="39"
+exit_refused=1
 # Act
 rc=0
 err="$( cd "$repo" && bash "$SUT" --slug "bad-name" --id "$id" 2>&1 >/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_refused" ] || fail "expected a badly named folder to count as a change, got $rc"
-grep -qF -- "My Change: not a valid change name" <<<"$err" || fail "expected the bad name called out, got: $err"
-pass "only folders count as changes, and a badly named one is called out"
+grep -qF -- "rename or remove these by hand: My Change." <<<"$err" || fail "expected the bad name called out, got: $err"
+! grep -qF -- "run /sdd:archive-pr, then start again" <<<"$err" || fail "expected no archive step when nothing can be archived, got: $err"
+pass "a badly named change is called out, without an archive step it can't use"
 
-# 33. StartWork_SeveralActiveChanges_AllNamedSorted
+# 40. StartWork_BadlyNamedChangeOnFeatureBase_CalledOutInTheNote
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+id="40"
+base="feature-x"
+add_changes_on "$repo" "$base" "My Change"
+# Act
+out="$( cd "$repo" && bash "$SUT" --slug "bad-name-child" --id "$id" --base "$base" 2>/dev/null )"
+# Assert
+grep -q '^sdd: note: .*rename or remove these by hand: My Change\.$' <<<"$out" || fail "expected the bad name called out in the note, got: $out"
+pass "a badly named change on a feature base is called out in the note"
+
+# 41. StartWork_SeveralActiveChanges_AllNamedInByteOrder
 #     archive/ is left out by exact name: archive-foo is a change.
 # Arrange
 repo="$(fresh_repo)"
 make_sdd "$repo" "archive-foo" "Zeta" "add-booking"
-id="33"
+id="41"
 exit_refused=1
 # Act
 rc=0
@@ -766,5 +877,22 @@ err="$( cd "$repo" && bash "$SUT" --slug "several" --id "$id" 2>&1 >/dev/null )"
 [ "$rc" -eq "$exit_refused" ] || fail "expected a refusal with several changes, got $rc"
 grep -qF -- "active spec change(s): Zeta, add-booking, archive-foo." <<<"$err" || fail "expected all changes named in byte order, got: $err"
 pass "several active changes are all named, sorted"
+
+# 42. StartWork_NonAsciiChangeName_NamedQuotedAndPrintable
+#     git quotes such a name; it stays quoted, prefix stripped, and is called out.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "$(printf 'caf\303\251')"
+id="42"
+exit_refused=1
+# Act
+rc=0
+( cd "$repo" && git config core.quotePath false )
+err="$( cd "$repo" && bash "$SUT" --slug "non-ascii" --id "$id" 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused" ] || fail "expected a refusal for a non-ASCII change, got $rc"
+grep -qF -- 'active spec change(s): "caf\303\251".' <<<"$err" || fail "expected the name quoted without its prefix, got: $err"
+! LC_ALL=C grep -q "$(printf '[\200-\377]')" <<<"$err" || fail "expected only printable ASCII in the message"
+pass "a non-ASCII change name is named quoted and printable, even with core.quotePath=false"
 
 echo "all smoke tests passed"
