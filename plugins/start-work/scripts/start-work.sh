@@ -21,11 +21,17 @@
 # take minutes (npm ci), so it is a second call, made inside the new checkout once this one
 # has reported the branch: `start-work.sh --sdd-setup`.
 #
-# The default branch is what origin reports (`git ls-remote --symref origin HEAD`), else the
-# clone's refs/remotes/origin/HEAD, else main.
+# The default branch is what origin reports (`git ls-remote --symref origin HEAD`), else,
+# only when origin can't be asked or names no branch, the clone's refs/remotes/origin/HEAD,
+# else main. A reported name that isn't a plain branch name (letters, digits, ".", "_", "/",
+# "-", starting with a letter or digit) gives main, unless it is the --base given. Origin is
+# asked with credential and askpass prompts turned off, SSH in batch mode unless you set up
+# your own ssh command or variant, and a 20 second limit where `timeout` works. When the
+# default branch is a guess rather than origin's answer, a `sdd: note:` says so.
 #
 # On success, the last lines of stdout are:
-#   sdd: note: ...           (spec-driven only: active changes on a non-default base)
+#   sdd: note: ...           (spec-driven only: a guessed default branch, then active
+#                             changes on a non-default base)
 #   SDD=spec-driven          (spec-driven only)
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
@@ -89,7 +95,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# A plain branch name: not an option ("-"), not a forced refspec ("+"), and one git accepts.
+# The --base check: not an option ("-"), not a forced refspec ("+"), and a name git accepts.
+# Looser than reported_branch_name below, because the user typed it.
 valid_branch_name() {
     case "$1" in
         -* | +*) return 1 ;;
@@ -104,20 +111,98 @@ printable() { LC_ALL=C tr -cd '\n\040-\176'; }
 # Lines on stdin as one printable, comma-separated list.
 joined() { printable | awk 'NR > 1 { printf ", " } { printf "%s", $0 }'; }
 
-# The repository's default branch: what origin reports now, else the clone's
-# refs/remotes/origin/HEAD (set at clone time, so it can be stale), else main.
-default_branch() {
-    local ref
-    ref="$( { GIT_TERMINAL_PROMPT=0 git ls-remote --symref origin HEAD 2>/dev/null || true; } \
-        | sed -n 's#^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$#\1#p' | sed -n '1p')"
-    if [ -z "$ref" ]; then
-        ref="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
-        ref="${ref#refs/remotes/origin/}"
+# reported_branch_name and ask_origin_head are kept identical to the sdd plugin's
+# scripts/sdd-default-branch.sh; both test suites compare them.
+#
+# A branch name origin or the clone reports, safe in a git argument, a message or a shell
+# command an agent copies: letters, digits, ".", "_", "/" and "-", starting with a letter or
+# digit, and one `git check-ref-format` accepts (which refuses "..", "//", a trailing "/" and
+# ".lock"). check-ref-format alone accepts "$(id)", ";id" and "a|b".
+reported_branch_name() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
+    git check-ref-format "refs/heads/$1"
+}
+
+# `git ls-remote --symref origin HEAD`, asked so that git itself can't prompt: no terminal
+# prompt, no askpass program (GIT_ASKPASS set empty also skips core.askPass and
+# SSH_ASKPASS), Git Credential Manager told not to interact. SSH runs in batch mode with a
+# connect timeout, unless the user chose their own ssh (GIT_SSH_COMMAND, GIT_SSH,
+# GIT_SSH_VARIANT, core.sshCommand or ssh.variant), which is left as it is and may still
+# prompt. Given up after 20 seconds where a working `timeout` exists (not stock macOS);
+# without one, only a stalled HTTP transfer is cut off. Nothing is exported, so later git
+# calls keep the user's settings.
+ask_origin_head() {
+    local -a run=(env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS=)
+    if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}${GIT_SSH_VARIANT:-}" ] \
+        && [ -z "$(git config --get core.sshCommand || true)$(git config --get ssh.variant || true)" ]; then
+        run+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=15")
     fi
-    if [ -n "$ref" ] && valid_branch_name "$ref"; then
-        printf '%s' "$ref"
+    if timeout 1 true >/dev/null 2>&1; then
+        run+=(timeout 20)
+    fi
+    "${run[@]}" git -c credential.interactive=never -c http.lowSpeedLimit=1 -c http.lowSpeedTime=15 \
+        ls-remote --symref origin HEAD 2>/dev/null
+}
+
+# The repository's default branch, as three lines: the branch, where it came from
+# (origin|clone|fallback) and why origin's answer wasn't used
+# (none|no-origin|unreachable|no-symref|invalid-name). What origin reports now; only when
+# origin names no branch, the clone's refs/remotes/origin/HEAD (set at clone time, so
+# possibly stale); else main. A reported name that isn't a plain branch name gives main,
+# unless it is exactly $1 (the --base already checked by valid_branch_name): then the user
+# named the real default branch and it must still count as the default.
+default_branch() {
+    local answer ref reason=none
+    if ! git remote get-url origin >/dev/null 2>&1; then
+        reason=no-origin
+    elif ! answer="$(ask_origin_head)"; then
+        reason=unreachable
     else
-        printf 'main'
+        ref="$(printf '%s\n' "$answer" \
+            | sed -n 's#^ref: refs/heads/\([^[:space:]]*\)[[:space:]][[:space:]]*HEAD$#\1#p' | sed -n '1p')"
+        if [ -z "$ref" ]; then
+            reason=no-symref
+        elif reported_branch_name "$ref" || [ "$ref" = "${1:-}" ]; then
+            printf '%s\norigin\nnone\n' "$ref"
+            return
+        else
+            printf 'main\nfallback\ninvalid-name\n'
+            return
+        fi
+    fi
+    ref="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+    case "$ref" in
+        refs/remotes/origin/*) ref="${ref#refs/remotes/origin/}" ;;
+        *) ref="" ;;
+    esac
+    if [ -n "$ref" ] && { reported_branch_name "$ref" || [ "$ref" = "${1:-}" ]; }; then
+        printf '%s\nclone\n%s\n' "$ref" "$reason"
+    else
+        printf 'main\nfallback\n%s\n' "$reason"
+    fi
+}
+
+# Sets DEFAULT_BRANCH, and DEFAULT_GUESS: empty when origin named the default branch,
+# otherwise a sentence saying it is a guess and why, for the notes and errors that name it.
+read_default_branch() {
+    local source reason why
+    { read -r DEFAULT_BRANCH; read -r source; read -r reason; } <<<"$(default_branch "${1:-}")"
+    DEFAULT_GUESS=""
+    if [ "$source" = origin ]; then
+        return
+    fi
+    case "$reason" in
+        no-origin) why="there is no remote named origin" ;;
+        unreachable) why="origin couldn't be asked without a prompt" ;;
+        no-symref) why="origin named no branch" ;;
+        invalid-name) why="origin named a branch that isn't a plain branch name (letters, digits, '.', '_', '/', '-')" ;;
+        *) why="origin's answer couldn't be used" ;;
+    esac
+    if [ "$source" = clone ]; then
+        DEFAULT_GUESS="$DEFAULT_BRANCH is taken as the default branch from this clone's origin/HEAD, which can be out of date, because $why."
+    else
+        DEFAULT_GUESS="$DEFAULT_BRANCH is assumed to be the default branch, because $why."
     fi
 }
 
@@ -142,7 +227,13 @@ run_sdd_setup() {
             return
             ;;
     esac
-    default="$(default_branch)"
+    read_default_branch
+    default="$DEFAULT_BRANCH"
+    # Running repository code needs the real default branch, not a guess at it.
+    if [ -n "$DEFAULT_GUESS" ]; then
+        echo "sdd: note: setup is left to you, because the default branch isn't known for sure: $DEFAULT_GUESS Once you have checked that this checkout is the default branch's tip, run \`bash scripts/sdd/session-start.sh\` here to install the OpenSpec CLI and the /opsx:* commands."
+        return
+    fi
     tip="$(git rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" || true)"
     if [ -z "$tip" ] || [ "$(git rev-parse HEAD)" != "$tip" ]; then
         echo "sdd: note: setup is left to you, because this checkout isn't at the tip of origin/$default, the default branch, so its scripts/sdd/session-start.sh may be code nobody has reviewed. Once you have read this branch, run \`bash scripts/sdd/session-start.sh\` here to install the OpenSpec CLI and the /opsx:* commands."
@@ -294,9 +385,13 @@ fi
 # ("refs\...;.claude\x"), so that form silently finds nothing there.
 SDD=0
 SDD_NOTE=""
+DEFAULT_NOTE=""
 if [ -n "$(git ls-tree --full-tree --name-only "$BASE_REF" -- .claude/sdd-workflow.md 2>/dev/null || true)" ]; then
     SDD=1
-    DEFAULT_BRANCH="$(default_branch)"
+    read_default_branch "$BASE"
+    if [ -n "$DEFAULT_GUESS" ]; then
+        DEFAULT_NOTE="sdd: note: $DEFAULT_GUESS"
+    fi
 
     # An active change is any folder in openspec/changes/ other than archive/, as the sdd
     # flow's "Start clean" step says; dot-folders are left out, as the `*/` glob in the
@@ -322,7 +417,11 @@ if [ -n "$(git ls-tree --full-tree --name-only "$BASE_REF" -- .claude/sdd-workfl
             if [ -n "$ARCHIVABLE" ]; then
                 ARCHIVE_STEP=" The sdd flow archives them before new work: run /sdd:archive-pr, then start again."
             fi
-            echo "error: origin/$BASE, the default branch, has active spec change(s): $ACTIVE.$ARCHIVE_STEP$FIX_BY_HAND" >&2
+            GUESSED=""
+            if [ -n "$DEFAULT_GUESS" ]; then
+                GUESSED=" ($DEFAULT_GUESS)"
+            fi
+            echo "error: origin/$BASE, the default branch$GUESSED, has active spec change(s): $ACTIVE.$ARCHIVE_STEP$FIX_BY_HAND" >&2
             exit 1
         fi
         SDD_NOTE="sdd: note: origin/$BASE has active spec change(s): $ACTIVE. Allowed, because it is not the default branch ($DEFAULT_BRANCH): a branch off a feature branch may carry its change.$FIX_BY_HAND"
@@ -331,6 +430,7 @@ fi
 
 # Spec-driven status lines, printed once the branch exists, right before BRANCH=.
 sdd_status() {
+    if [ -n "$DEFAULT_NOTE" ]; then printf '%s\n' "$DEFAULT_NOTE"; fi
     if [ -n "$SDD_NOTE" ]; then printf '%s\n' "$SDD_NOTE"; fi
     echo "SDD=spec-driven"
 }
