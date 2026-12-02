@@ -31,9 +31,10 @@ fails (exit 1) unless:
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
     team policy (no force push, no amend), revoke specific grants removed from
     the allow list, and cover the dangerous flags of the read-only allow list
-    withdrawn in 2026-11: setup-env merges by union, so a removed allow entry
-    stays on machines that already synced it, and only an `ask` rule - which
-    Claude Code evaluates before any allow rule - overrides it;
+    withdrawn in 2026-11: setup-env removes a withdrawn allow entry
+    (standards/withdrawn-allow.json) only when a developer re-runs it, and
+    until then only an `ask` rule - which Claude Code evaluates before any
+    allow rule - overrides it;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -227,10 +228,11 @@ REQUIRED_ASK = {
 # reopens what it closes, so CI fails without it.
 POLICY_ASK = {
     # The read-only allow list withdrawn in 2026-11 (git log/diff/show/blame/
-    # config --get, ...) stays on machines that synced it, because setup-env
-    # merges by union and those grants were not revoked (an ask rule would make
-    # the reads prompt even in auto mode). These rules keep their known
-    # file-writing and outside-repo flags prompting. REQUIRED_ASK enforces the
+    # config --get, ...) stays on a machine until its developer re-runs
+    # setup-env, which removes it (standards/withdrawn-allow.json). Those grants
+    # were not revoked with ask rules, which would make the reads prompt even in
+    # auto mode. These rules keep their known file-writing and outside-repo
+    # flags prompting meanwhile. REQUIRED_ASK enforces the
     # same rules only while a family is allowed, which the empty list never is.
     "Bash(git * --output*)": "--output writes a file (log, diff, show, blame, ...)",
     "Bash(git blame *--con*)": "--contents (abbreviated to --con) reads any file",
@@ -320,9 +322,9 @@ MUTATING_MCP = (
 # or otherwise lets it write, run, or send anything. CI fails if settings.json
 # allows an mcp__ tool absent from this set.
 # The committed allow list is empty by policy, so this set only vets an entry
-# someone proposes to add back. Entries allowed before 2026-11 still sit on
-# synced machines; to revoke one there, add a matching `ask` rule and list it
-# in POLICY_ASK (the settings merge only ever adds).
+# someone proposes to add back. Entries allowed before 2026-11 sit on synced
+# machines until the next setup-env run removes them; to revoke one sooner, add
+# a matching `ask` rule and list it in POLICY_ASK.
 KNOWN_SAFE_MCP = {
     # Consolidated azure-devops MCP server (reviewed 2026-11-24 against its live
     # schema): wit_work_item's actions are get, get_batch, list_comments, my,

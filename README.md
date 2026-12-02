@@ -47,7 +47,7 @@ Run the setup script to bootstrap your local environment — installs global git
 ./setup-env.ps1
 ```
 
-Re-run after pulling updates to pick up new hooks, standards or permission rules. Permission changes reach your machine only when you re-run it, and the sync only ever adds: a grant the team withdraws stays in your `~/.claude/settings.json` until you delete it, or until a sync adds an `ask` rule that overrides it.
+Re-run after pulling updates to pick up new hooks, standards or permission rules. Permission changes reach your machine only when you re-run it, and the sync only adds, with one exception: an `allow` entry the team file once granted and has withdrawn is removed from your `~/.claude/settings.json`. It prints each one it removes and keeps the previous file as `~/.claude/settings.json.team-sync.bak`. If a sync step cannot finish, setup still runs the other steps and exits with an error.
 
 ### What it does
 
@@ -55,7 +55,7 @@ Re-run after pulling updates to pick up new hooks, standards or permission rules
 2. **Team standards** — Syncs `standards/CLAUDE.md` into `~/.claude/CLAUDE.md`, between the `TEAM-STANDARDS` START and END marker lines. Everything outside those markers is yours and is kept exactly as written. Before each update the previous file is copied to `~/.claude/CLAUDE.md.team-sync.bak` (one copy, replaced on the next update; it holds your personal content too, so keep it out of anything you publish).
    - If the markers are damaged (one missing, duplicated, or not on a line of its own), setup changes nothing in that file, finishes the other steps, and exits with an error. Fix the markers by hand — or delete the whole team block, markers included, so it is re-appended — then re-run.
    - On Windows PowerShell the file must be UTF-8; setup refuses to rewrite a file in another encoding rather than altering your text.
-3. **Team settings** — Merges `standards/settings.json` into `~/.claude/settings.json`: `ask` rules that prompt even in auto mode (force pushes, `--amend`, flags that write files or print credentials, `az`/`gh` forms that can name another host), and `attribution` turned off for commits and PRs. The team file pre-approves no commands; the team recommends auto mode, where a classifier judges each call. Your own entries are kept; the merge only adds.
+3. **Team settings** — Merges `standards/settings.json` into `~/.claude/settings.json`: `ask` rules that prompt even in auto mode (force pushes, `--amend`, flags that write files or print credentials, `az`/`gh` forms that can name another host), and `attribution` turned off for commits and PRs. The team file pre-approves no commands; the team recommends auto mode, where a classifier judges each call. Your own entries are kept, except an `allow` entry with exactly the text of one the team withdrew (`standards/withdrawn-allow.json`), which is removed. To keep such an entry as your own rule, write it in another form, e.g. `Bash(git log *)` instead of `Bash(git log:*)`. Only `~/.claude/settings.json` is cleaned: the same grant in a project's `.claude/settings.json` or `.claude/settings.local.json` stays until you remove it.
 
 ### Per-repo opt-out
 
