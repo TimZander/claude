@@ -168,7 +168,7 @@ printf '%s\n' "$out" | grep -q 'warning: no package-lock.json' || fail "no warni
 pass "init warns that CI needs a lock file"
 echo '{}' > "$r/package-lock.json"
 for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/check-specs.sh \
-         scripts/sdd/session-start.sh scripts/sdd/setup-agent-skills.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
+         scripts/sdd/session-start.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
          scripts/sdd/sdd-github.mjs scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
          .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do
     [ -f "$r/$f" ] || fail "init did not create $f"
@@ -184,6 +184,9 @@ node -e '
   const p = require(process.argv[1] + "/package.json"), s = require(process.argv[1] + "/.claude/settings.json")
   if (p.devDependencies["@fission-ai/openspec"] !== "1.14.1") throw "pin"
   if (p.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
+  if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
+  if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
   if (s.env.OPENSPEC_TELEMETRY !== "0") throw "telemetry"
   if (s.enabledPlugins["sdd@tzander-skills"] !== true) throw "enabled"
   if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"
@@ -259,6 +262,63 @@ echo tampered > "$r2/.claude/sdd-workflow.md"
 out="$(bash "$INIT" --repo "$r2" --no-install)"
 printf '%s\n' "$out" | grep -q 'updated .claude/sdd-workflow.md' || fail "owned file not restored"
 pass "init keeps repo values and restores plugin files"
+
+# --- npm scripts: through bash.mjs, which finds Git Bash on Windows --------------------------
+# npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or WSL's. A value
+# sdd wrote before 0.4.7 is updated; the repository's own is kept.
+r3="$(fresh_repo)"
+echo '{"name":"x","scripts":{"openspec":"bash scripts/sdd/openspec.sh","spec:validate":"bash scripts/sdd/openspec.sh validate --all --strict","spec:check":"sh ./my-check.sh"}}' > "$r3/package.json"
+out="$(bash "$INIT" --repo "$r3" --no-install)"
+printf '%s\n' "$out" | grep -q '^  updated scripts.openspec (runs through scripts/sdd/bash.mjs' || { echo "$out"; fail "the old openspec script not updated"; }
+printf '%s\n' "$out" | grep -q '^  updated scripts\["spec:validate"\]' || { echo "$out"; fail "the old spec:validate script not updated"; }
+printf '%s\n' "$out" | grep -q 'warning: scripts\["spec:check"\] is "sh ./my-check.sh", kept (sdd expects "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh"; npm runs scripts with cmd.exe on Windows' \
+    || { echo "$out"; fail "the repo's own spec:check not kept with a warning that says why it matters"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
+  if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
+  if (p.scripts["spec:check"] !== "sh ./my-check.sh") throw "spec:check"
+' "$r3" || fail "npm scripts after the update"
+out="$(bash "$INIT" --repo "$r3" --no-install)"
+! printf '%s\n' "$out" | grep -q '^  updated scripts' || { echo "$out"; fail "the update is not idempotent"; }
+# Which bash, by platform: Git Bash next to git.exe, never WSL's, then Program Files. Paths are
+# written with / here and turned into Windows ones (w), so nothing needs escaping.
+node --input-type=module -e '
+  import { findBash } from "'"$(node -e 'process.stdout.write(require("url").pathToFileURL(process.argv[1]).href)' "$T/bash.mjs")"'"
+  const w = x => typeof x === "string" ? x.split("/").join(String.fromCharCode(92)) : x
+  const we = env => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, w(v)]))
+  const run = (what, platform, env, files, want) => {
+    const set = files.map(f => w(f).toLowerCase())
+    const got = findBash({ platform, env: platform === "win32" ? we(env) : env, exists: x => set.includes(x.toLowerCase()) })
+    if (got !== w(want)) { console.error(`${what}: got ${got}, want ${w(want)}`); process.exit(1) }
+  }
+  const sys = "C:/Windows/System32"
+  const env = { Path: `${sys};C:/Program Files/Git/cmd;C:/Users/u/AppData/Local/Microsoft/WindowsApps`, SystemRoot: "C:/Windows", ProgramFiles: "C:/Program Files" }
+  const wsl = [`${sys}/bash.exe`, "C:/Users/u/AppData/Local/Microsoft/WindowsApps/bash.exe"]
+  run("linux", "linux", {}, [], "bash")
+  run("darwin", "darwin", { PATH: "/usr/bin" }, [], "bash")
+  run("SDD_BASH", "win32", { ...env, SDD_BASH: "D:/x/bash.exe" }, [], "D:/x/bash.exe")
+  run("git in Git/cmd, WSL first on Path", "win32", env, [...wsl, "C:/Program Files/Git/cmd/git.exe", "C:/Program Files/Git/bin/bash.exe"], "C:/Program Files/Git/bin/bash.exe")
+  run("git in Git/mingw64/bin", "win32", { ...env, Path: `${sys};D:/Git/mingw64/bin` }, [...wsl, "D:/Git/mingw64/bin/git.exe", "D:/Git/bin/bash.exe"], "D:/Git/bin/bash.exe")
+  run("no git on Path", "win32", { ...env, Path: sys }, [...wsl, "C:/Program Files/Git/bin/bash.exe"], "C:/Program Files/Git/bin/bash.exe")
+  run("a per-user install", "win32", { ...env, Path: sys, LOCALAPPDATA: "C:/Users/u/AppData/Local" }, [...wsl, "C:/Users/u/AppData/Local/Programs/Git/bin/bash.exe"], "C:/Users/u/AppData/Local/Programs/Git/bin/bash.exe")
+  run("another bash on Path", "win32", { ...env, Path: `${sys};C:/msys64/usr/bin` }, [...wsl, "C:/msys64/usr/bin/bash.exe"], "C:/msys64/usr/bin/bash.exe")
+  run("only WSL", "win32", env, wsl, null)
+  run("windir, other case", "win32", { PATH: "c:/windows/system32", windir: "C:/WINDOWS" }, ["c:/windows/system32/bash.exe"], null)
+  run("SystemRoot with a trailing separator", "win32", { ...env, SystemRoot: "C:/Windows/" }, wsl, null)
+  run("a relative Path entry is the repository, never searched", "win32", { ...env, Path: `.;scripts;${sys}` }, [...wsl, "bash.exe", "scripts/bash.exe", "git.exe", "bin/bash.exe"], null)
+  run("a relative ProgramFiles", "win32", { ...env, Path: sys, ProgramFiles: "Program Files" }, [...wsl, "Program Files/Git/bin/bash.exe"], null)
+' || fail "bash.mjs chose the wrong bash"
+# It runs the script with its arguments as they are, and exits with its status.
+printf '#!/usr/bin/env bash\nprintf "[%%s]" "$@"\nexit 3\n' > "$TMP_ROOT/args.sh"
+got=0
+out="$(node "$T/bash.mjs" "$TMP_ROOT/args.sh" a 'b c' '$HOME' '&|<>')" || got=$?
+[ "$got" = 3 ] || fail "bash.mjs did not pass on the script's exit status ($got)"
+[ "$out" = '[a][b c][$HOME][&|<>]' ] || fail "bash.mjs changed the arguments: $out"
+expect_exit 2 node "$T/bash.mjs"
+expect_exit 127 env SDD_BASH="$TMP_ROOT/no-such-bash" node "$T/bash.mjs" "$TMP_ROOT/args.sh"
+grep -q 'cannot run' "$TMP_ROOT/out" || fail "a missing bash not explained"
+pass "npm scripts run through bash.mjs: Git Bash on Windows, never WSL's, bash elsewhere; old values updated, the repo's own kept"
 
 # --- installed scripts, against the stub CLI ------------------------------------------
 expect_exit 3 bash "$r/scripts/sdd/openspec.sh" -C "$r" validate
@@ -1037,8 +1097,22 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' |
 [ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
-# Only plugin-owned files change: package.json, settings, CLAUDE.md, .gitignore and the workflow don't.
-changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$)' || true)"
+# Only plugin-owned files change: settings, CLAUDE.md, .gitignore and the workflow don't, and
+# package.json only where 0.4.7 moves sdd's own npm scripts to bash.mjs.
+# (The stand-in above is this installer, so its package.json has nothing to move.)
+if ! git -C "$ru" diff --quiet -- package.json; then
+    git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
+node -e '
+  const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
+  const moved = { openspec: "scripts/sdd/openspec.sh", "spec:validate": "scripts/sdd/openspec.sh validate --all --strict", "spec:check": "scripts/sdd/check-specs.sh" }
+  for (const [key, value] of Object.entries(moved)) {
+    if (before.scripts[key] !== `bash ${value}` || after.scripts[key] !== `node scripts/sdd/bash.mjs ${value}`) { throw new Error(`scripts["${key}"]: ${before.scripts[key]} -> ${after.scripts[key]}`) }
+    delete before.scripts[key]; delete after.scripts[key]
+  }
+  if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
+    ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts to bash.mjs"
+fi
+changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|package\.json$)' || true)"
 [ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
 [ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"
 pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed"
@@ -1248,6 +1322,12 @@ expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-bad"
 printf '[{"configuration":{"isEnabled":true,"type":{"id":"%s"}},"status":"rejected"}]' "$BUILD" > "$TMP_ROOT/pol-noblock"
 expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-noblock"
 grep -q 'no boolean configuration.isBlocking' "$TMP_ROOT/out" || fail "a missing isBlocking not refused"
+# Attack: nor one that only looks like a boolean, or null.
+for blocking in '"true"' '"false"' 0 null; do
+    printf '[{"configuration":{"isBlocking":%s,"isEnabled":true,"type":{"id":"%s"}},"status":"rejected"}]' "$blocking" "$BUILD" > "$TMP_ROOT/pol-noblock"
+    expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-noblock"
+    grep -q 'no boolean configuration.isBlocking' "$TMP_ROOT/out" || fail "isBlocking $blocking not refused"
+done
 # A list as long as the page az was asked for may be cut short. BOM-prefixed input reads.
 printf '[%s,%s]' "$(pol $BUILD approved)" "$(pol $MR approved)" > "$TMP_ROOT/pol-two"
 expect_exit 3 node "$AZ" policies --page-size 2 "$TMP_ROOT/pol-two"
@@ -1311,6 +1391,25 @@ grep -q "reviewers must be an array" "$TMP_ROOT/out" || fail "a PR without revie
 for reviewer in '{"displayName":"Ann"}' '{"displayName":"Ann","vote":"-10"}' '{"displayName":"Ann","vote":null}'; do
     expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
     grep -q "a reviewer's vote must be a number" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a vote that isn't a number read as none: $reviewer"; }
+done
+# Attack: a vote Azure DevOps never sends (a 1, a 0.5, a huge one) is bad input, never a
+# required reviewer's approval; nor is an isRequired that isn't a boolean ever read as false.
+for reviewer in '{"displayName":"Ann","vote":1,"isRequired":true}' '{"displayName":"Ann","vote":0.5,"isRequired":true}' \
+                '{"displayName":"Ann","vote":1e308,"isRequired":true}' '{"displayName":"Ann","vote":-1}' '{"displayName":"Ann","vote":11}'; do
+    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
+    grep -q "a reviewer's vote must be 10, 5, 0, -5 or -10" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unknown vote accepted: $reviewer"; }
+done
+for required in '"true"' 1 '{}'; do
+    # Built apart: bash 3.2 (macOS) brace-expands \"-escaped JSON nested in "$(...)".
+    reviewer='{"displayName":"Cy","vote":0,"isRequired":'"$required"'}'
+    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
+    grep -q "isRequired must be a boolean" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a non-boolean isRequired read as not required: $required"; }
+done
+# A vote against still refuses, naming the reviewer, when another reviewer's entry is bad
+# input, in either order; bad input alone stays bad input.
+for reviewers in '[{"displayName":"Ann","vote":-10},{"displayName":"Bo","vote":1}]' '[{"displayName":"Bo","vote":"x"},{"displayName":"Ann","vote":-10}]'; do
+    expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "$reviewers")"
+    grep -q 'Ann voted Reject' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a Reject hidden by another reviewer's bad input: $reviewers"; }
 done
 echo '{"sdd":{"host":"azure-devops","archiveBypassReviewers":true}}' > "$rc/package.json"
 out="$(sdd_complete "[$(pol $MR queued),$(pol $BUILD approved)]" "$(pr_votes $sha_a '[{"displayName":"Ann","vote":0},{"displayName":"Bo","vote":5}]')" --bypass-reviewers)" \
@@ -1775,9 +1874,9 @@ grep -q 'OpenSpec is not installed' "$TMP_ROOT/out" && grep -q 'verify could not
 ! grep -q 'not a mechanical archive' "$TMP_ROOT/out" || fail "a local verify failure blamed the PR"
 no_patch "verify unable to run"
 # Only verify's success, right after the comparison of the tip with the verified head, passes.
-fake_verify() { # the lines the fake sdd-archive.sh prints
+fake_verify() { # the lines the fake sdd-archive.sh prints, its exit status (default 0)
     git -C "$awc" update-index --skip-worktree scripts/sdd/sdd-archive.sh
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$1" > "$awc/scripts/sdd/sdd-archive.sh"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\nexit %s\n' "$1" "${2:-0}" > "$awc/scripts/sdd/sdd-archive.sh"
     ado_scenario "$ahead"
     expect_exit 1 apr merge --default main --pr 7
     git -C "$awc" update-index --no-skip-worktree scripts/sdd/sdd-archive.sh
@@ -1789,6 +1888,30 @@ fake_verify "'archive-mechanical: success'"
 fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success' 'extra'"
 fake_verify "'- compared base $sha_b with result $ahead' 'archive-mechanical: success'"
 fake_verify "'- compared base $atip with result $sha_b' 'archive-mechanical: success'"
+# Attack: a success that verify's own exit status contradicts, a failure after a success, a
+# success with something after it on the line, or for an abbreviated commit.
+fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success'" 1
+fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success' 'archive-mechanical: failure'"
+fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success x'"
+fake_verify "'- compared base ${atip:0:12} with result $ahead' 'archive-mechanical: success'"
+# Attack: a PR titled "Archive..." from an ordinary branch: find lists it (the title is how a
+# hand-opened archive PR is found), and verify, the gate, refuses it.
+ado_scenario "$plain" title '"Archive everything"'
+expect_exit 1 apr merge --default main --pr 7
+grep -qx 'archive-mechanical: not-an-archive-pr' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a PR titled Archive was not verified"; }
+ends refused "a non-archive PR titled Archive"
+no_patch "a non-archive PR titled Archive"
+# Attack: a push to the PR's branch after the verify, which Azure DevOps doesn't name as the
+# PR's head yet: the branch is read from git right before completing.
+ado_scenario "$ahead"
+printf 'git -C %s checkout -q archive/c-one && echo late > %s/openspec/late.md && git -C %s add -A && git -C %s commit -q -m late && git -C %s checkout -q main\n' "$ao" "$ao" "$ao" "$ao" "$ao" > "$AZ_FIX/policies.2.hook"
+expect_exit 1 apr merge --default main --pr 7
+late="$(git -C "$ao" rev-parse archive/c-one)"
+git -C "$ao" branch -q -f archive/c-one "$ahead"
+[ "$late" != "$ahead" ] || fail "the late push didn't land"
+grep -qF "the PR's branch refs/heads/archive/c-one is $late on origin, not the verified $ahead" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a push the PR doesn't name yet not caught"; }
+ends refused "a push after the verify, not yet the PR's head"
+no_patch "a push after the verify, not yet the PR's head"
 # The target: Azure DevOps computed the PR's merge against another commit than the verified tip
 # (the default branch moved, or the remote git reads is a mirror that lags).
 ado_scenario "$ahead"
