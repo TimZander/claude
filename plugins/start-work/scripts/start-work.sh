@@ -21,8 +21,10 @@
 # take minutes (npm ci), so it is a second call, made inside the new checkout once this one
 # has reported the branch: `start-work.sh --sdd-setup`.
 #
-# The default branch is what origin reports (`git ls-remote --symref origin HEAD`), else the
-# clone's refs/remotes/origin/HEAD, else main.
+# The default branch is what origin reports (`git ls-remote --symref origin HEAD`, asked
+# without any prompt), else, only when origin names no branch, the clone's
+# refs/remotes/origin/HEAD, else main. A reported name that isn't a plain branch name
+# (letters, digits, ".", "_", "/", "-") gives main.
 #
 # On success, the last lines of stdout are:
 #   sdd: note: ...           (spec-driven only: active changes on a non-default base)
@@ -104,17 +106,50 @@ printable() { LC_ALL=C tr -cd '\n\040-\176'; }
 # Lines on stdin as one printable, comma-separated list.
 joined() { printable | awk 'NR > 1 { printf ", " } { printf "%s", $0 }'; }
 
-# The repository's default branch: what origin reports now, else the clone's
-# refs/remotes/origin/HEAD (set at clone time, so it can be stale), else main.
+# A branch name origin or the clone reports, safe to put in a git argument, a message or a
+# shell command an agent copies: letters, digits, ".", "_", "/" and "-", starting with a
+# letter or digit, no "..", "//", trailing "/" or ".lock" (the sdd plugin's rule), and one
+# git accepts. `check-ref-format` alone accepts "$(id)", ";id" and "a|b".
+plain_branch_name() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
+    case "$1" in
+        *..* | *//* | */ | *.lock) return 1 ;;
+    esac
+    git check-ref-format "refs/heads/$1"
+}
+
+# `git ls-remote --symref origin HEAD`, asked without any prompt: no terminal or Git
+# Credential Manager prompt, SSH in batch mode unless the user set an ssh command, and
+# given up after about 20 seconds where `timeout` exists (git cuts off stalled HTTP itself).
+ask_origin_head() {
+    local -a limit=()
+    if command -v timeout >/dev/null 2>&1; then
+        limit=(timeout 20)
+    fi
+    if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git config --get core.sshCommand || true)" ]; then
+        export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=15'
+    fi
+    GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never "${limit[@]+"${limit[@]}"}" \
+        git -c credential.interactive=never -c http.lowSpeedLimit=1 -c http.lowSpeedTime=15 \
+        ls-remote --symref origin HEAD 2>/dev/null
+}
+
+# The repository's default branch: what origin reports now, else (only when origin names
+# no branch) the clone's refs/remotes/origin/HEAD, set at clone time and so possibly stale,
+# else main. A name that isn't a plain branch name gives main.
 default_branch() {
     local ref
-    ref="$( { GIT_TERMINAL_PROMPT=0 git ls-remote --symref origin HEAD 2>/dev/null || true; } \
-        | sed -n 's#^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$#\1#p' | sed -n '1p')"
+    ref="$( { (ask_origin_head) || true; } \
+        | sed -n 's#^ref: refs/heads/\([^[:space:]]*\)[[:space:]][[:space:]]*HEAD$#\1#p' | sed -n '1p')"
     if [ -z "$ref" ]; then
         ref="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
-        ref="${ref#refs/remotes/origin/}"
+        case "$ref" in
+            refs/remotes/origin/*) ref="${ref#refs/remotes/origin/}" ;;
+            *) ref="" ;;
+        esac
     fi
-    if [ -n "$ref" ] && valid_branch_name "$ref"; then
+    if [ -n "$ref" ] && plain_branch_name "$ref"; then
         printf '%s' "$ref"
     else
         printf 'main'

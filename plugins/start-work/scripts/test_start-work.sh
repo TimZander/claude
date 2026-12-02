@@ -3,7 +3,8 @@
 # happy-path branch creation, --no-worktree mode, --base override, idempotency refusal,
 # --base validation (leading '-' or '+', invalid ref names, dotted names still accepted),
 # options given without a value, and spec-driven repositories (detection from origin/<base>,
-# the refusal on origin's default branch and how that branch is found, notes on a feature
+# the refusal on origin's default branch and how that branch is found, including names that
+# aren't plain branch names and asking origin over ssh in batch mode, notes on a feature
 # base, and --sdd-setup running session-start.sh only at the default branch's tip with
 # nothing changed, passing only its printable sdd: lines to stdout).
 #
@@ -945,5 +946,81 @@ bash "$TRY" >/dev/null 2>&1 || rc=$?
 # Assert
 [ "$rc" -eq "$exit_usage" ] || fail "expected a usage error without a repository, got $rc"
 pass "try-sdd-start.sh needs a repository"
+
+# 46. StartWork_OriginNamesUnsafeBranch_MainIsTheDefault
+#     origin's HEAD names an existing branch that check-ref-format accepts but that isn't a
+#     plain branch name. The answer is main (which has a change, so the run is refused), not
+#     the clone's origin/HEAD (develop, which would let it through), and the name never
+#     reaches the message.
+exit_refused=1
+for odd in '$(id)' ';id' 'a|b' '-x' '+x'; do
+    # Arrange
+    repo="$(fresh_repo)"
+    make_sdd "$repo" "add-cancel-booking"
+    id="46"
+    ( cd "$repo" && git push -q origin main:develop \
+        && git fetch -q origin develop:refs/remotes/origin/develop \
+        && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop )
+    bare="$( cd "$repo" && git remote get-url origin )"
+    git --git-dir="$bare" update-ref "refs/heads/$odd" "$(git --git-dir="$bare" rev-parse main)"
+    set_origin_default "$repo" "$odd"
+    # Act
+    rc=0
+    err="$( cd "$repo" && bash "$SUT" --slug "odd-head" --id "$id" 2>&1 >/dev/null )" || rc=$?
+    # Assert
+    [ "$rc" -eq "$exit_refused" ] || fail "expected main as the default when origin names '$odd', got $rc: $err"
+    grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default ('$odd'), got: $err"
+    ! grep -qF -- "$odd" <<<"$err" || fail "expected origin's name '$odd' kept out of the message, got: $err"
+done
+pass "a name origin reports that isn't a plain branch name gives main, not the clone's guess"
+
+# 47. StartWork_CloneOriginHeadOutsideOrigin_MainIsTheDefault
+#     origin names nothing and the clone's origin/HEAD points outside refs/remotes/origin/.
+#     Stripping the prefix without checking it gave the branch name "refs/heads/develop".
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo" "add-cancel-booking"
+id="47"
+exit_refused=1
+set_origin_default "$repo" no-such-branch
+( cd "$repo" && git symbolic-ref refs/remotes/origin/HEAD refs/heads/develop )
+# Act
+rc=0
+err="$( cd "$repo" && bash "$SUT" --slug "outside-head" --id "$id" 2>&1 >/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_refused" ] || fail "expected main as the default, got $rc: $err"
+grep -qF -- "origin/main, the default branch" <<<"$err" || fail "expected main named as the default, got: $err"
+pass "a clone origin/HEAD outside refs/remotes/origin/ is not used"
+
+# 48. SddSetup_SshOrigin_AsksOriginInBatchMode
+#     A stub ssh records how it is called and fails, as an unreachable host would. Asking
+#     origin's HEAD must run ssh in batch mode (no passphrase or host-key prompt), unless the
+#     user set their own ssh command, which is left alone.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+stub_bin="$TMP_ROOT/stub-ssh-bin"
+ssh_log="$TMP_ROOT/ssh.log"
+mkdir -p "$stub_bin"
+cat > "$stub_bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SSH_LOG"
+exit 255
+STUB
+chmod +x "$stub_bin/ssh"
+( cd "$repo" && git remote set-url origin 'ssh://git@example.invalid/repo.git' )
+# Act
+: > "$ssh_log"
+( cd "$repo" && unset GIT_SSH_COMMAND GIT_SSH && SSH_LOG="$ssh_log" PATH="$stub_bin:$PATH" \
+    bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || true
+batch_calls="$(grep -c 'BatchMode=yes' "$ssh_log" || true)"
+: > "$ssh_log"
+( cd "$repo" && SSH_LOG="$ssh_log" GIT_SSH_COMMAND="$stub_bin/ssh -o Mine=yes" \
+    bash "$SUT" --sdd-setup >/dev/null 2>&1 ) || true
+# Assert
+[ "$batch_calls" -ge 1 ] || fail "expected origin asked over ssh in batch mode, ssh saw: $(cat "$ssh_log")"
+grep -q 'Mine=yes' "$ssh_log" || fail "expected the user's GIT_SSH_COMMAND used, ssh saw: $(cat "$ssh_log")"
+! grep -q 'BatchMode=yes' "$ssh_log" || fail "expected the user's GIT_SSH_COMMAND left alone, ssh saw: $(cat "$ssh_log")"
+pass "origin is asked over ssh in batch mode, and a user's own ssh command is left alone"
 
 echo "all smoke tests passed"
