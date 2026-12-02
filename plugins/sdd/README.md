@@ -100,6 +100,7 @@ session:
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
 | `scripts/sdd/session-start.sh` | plugin | SessionStart hook: `npm ci --ignore-scripts` when `node_modules` is stale and OpenSpec's skills generated, then one-line status (active changes to archive, learning mode) |
+| `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | `prepare` script: generates OpenSpec's skills from the pinned version, for the tools in the settings |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
@@ -112,7 +113,9 @@ Every script is installed on both hosts; only the CI template differs. Plugin-ow
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
 - `package.json`: the OpenSpec pin and scripts (`openspec`, `spec:validate`, `spec:check`,
-  `spec:pin`, `prepare`), and `"sdd": { "host": "azure-devops" }` on Azure DevOps;
+  `spec:pin`, `prepare`), and `"sdd": { "host": "azure-devops" }` on Azure DevOps. The one
+  exception to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
+  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`;
 - `.claude/settings.json`: telemetry off, the plugin enabled, the SessionStart hook (added next
   to any hooks the repo already has);
 - `.gitignore`;
@@ -266,6 +269,28 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.4.7
+
+Update the plugin, then re-run `/sdd:init` in each repository. Two changes:
+
+- **npm scripts on Windows.** `openspec`, `spec:validate` and `spec:check` ran `bash
+  scripts/sdd/...`, which fails from `cmd.exe` (how npm runs scripts on Windows) without Git
+  Bash on `PATH`, and runs WSL's bash where `C:\Windows\System32\bash.exe` comes first. They
+  now run `node scripts/sdd/bash.mjs scripts/sdd/...`, which finds Git Bash on Windows and runs
+  `bash` as before on macOS and Linux. `/sdd:init` updates each of the three still set to sdd's
+  old value; one the repository changed is kept, with a warning. Set `SDD_BASH` to the full path
+  of a bash.exe if Git for Windows is somewhere `bash.mjs` doesn't look (a bare `bash` would be
+  looked up on `PATH`, and may be WSL's). This covers `npm run` only: CI and the agents run the
+  scripts with `bash` directly, as before.
+- **The Azure DevOps archive merge reads more strictly** (from a `/security-review` of the merge
+  path). A reviewer vote other than 10, 5, 0, -5 or -10, or an `isRequired` other than true,
+  false or null, ends `failed` instead of counting as an approval (a vote against still ends
+  `refused`, naming the reviewer). Right before completing, `sdd-azure-pr.sh merge` reads the
+  PR's branch on `origin` too, so a push Azure DevOps doesn't yet name as the PR's head ends
+  `refused`. Where `origin` is a mirror that lags Azure DevOps, a push it hasn't copied yet
+  isn't seen there, and only the completion's pin on the verified commit stands in the way.
+  verify's success counts only when it also exits 0.
 
 ## Upgrading to 0.4.5
 

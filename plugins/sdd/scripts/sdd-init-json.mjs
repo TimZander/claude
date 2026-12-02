@@ -1,12 +1,14 @@
 // JSON edits for sdd-init.sh. Adds what is missing and never overwrites a value the repo
-// already set: a different value is reported as a warning for the owner to reconcile.
+// already set: a different value is reported as a warning for the owner to reconcile. The one
+// exception: an npm script still holding the `bash scripts/sdd/...` value sdd itself wrote
+// before 0.4.7 is moved to `node scripts/sdd/bash.mjs ...` (printed as `updated ...`).
 //
 //   node sdd-init-json.mjs package  <package.json>  <openspec-version> [<host> [explicit|detected]]
 //       Records "sdd": { "host": <host> } for azure-devops, and for any host given explicitly
 //       (--host), so a later run without --host keeps it. github found by default isn't written.
 //   node sdd-init-json.mjs settings <settings.json> <marketplace-repo>
 //
-// Prints one line per edit (`added ...`) or conflict (`warning: ...`).
+// Prints one line per edit (`added ...`, `updated ...`) or conflict (`warning: ...`).
 // Exit status: 0 done, 2 usage error, 3 the file is not valid JSON.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
@@ -34,12 +36,12 @@ if (existsSync(file)) {
 }
 
 // Sets obj[key] = value when absent; reports a conflict when present and different.
-function ensure(obj, key, value, label) {
+function ensure(obj, key, value, label, why = '') {
   if (!(key in obj)) {
     obj[key] = value
     console.log(`added ${label}`)
   } else if (JSON.stringify(obj[key]) !== JSON.stringify(value)) {
-    console.log(`warning: ${label} is ${JSON.stringify(obj[key])}, kept (sdd expects ${JSON.stringify(value)})`)
+    console.log(`warning: ${label} is ${JSON.stringify(obj[key])}, kept (sdd expects ${JSON.stringify(value)}${why})`)
   }
 }
 
@@ -76,9 +78,21 @@ if (mode === 'package') {
     console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
   }
   const scripts = section(data, 'scripts')
-  ensure(scripts, 'openspec', 'bash scripts/sdd/openspec.sh', 'scripts.openspec')
-  ensure(scripts, 'spec:validate', 'bash scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]')
-  ensure(scripts, 'spec:check', 'bash scripts/sdd/check-specs.sh', 'scripts["spec:check"]')
+  // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
+  // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
+  // any other value is the repository's own, and kept.
+  for (const [key, script, label] of [
+    ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
+    ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
+    ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
+  ]) {
+    const value = `node scripts/sdd/bash.mjs ${script}`
+    if (scripts[key] === `bash ${script}`) {
+      scripts[key] = value
+      console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+    }
+    ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
+  }
   ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
   ensure(scripts, 'prepare', 'node scripts/sdd/setup-agent-skills.mjs', 'scripts.prepare')
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a
