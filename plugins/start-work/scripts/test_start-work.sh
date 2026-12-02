@@ -1173,10 +1173,12 @@ pass "origin is still asked when timeout can't run"
 # Arrange
 sdd_copy="$SCRIPT_DIR/../../sdd/scripts/sdd-default-branch.sh"
 # Act / Assert
+# awk, not a sed range: macOS's sed rejects /^name() {/,/^}/p.
+function_body() { awk -v head="$1() {" '$0 == head { p = 1 } p { print } p && $0 == "}" { exit }' "$2"; }
 if [ -f "$sdd_copy" ] && grep -q '^reported_branch_name() {' "$sdd_copy"; then
     for fn in reported_branch_name ask_origin_head; do
-        mine="$(sed -n "/^$fn() {/,/^}/p" "$SUT")"
-        theirs="$(sed -n "/^$fn() {/,/^}/p" "$sdd_copy")"
+        mine="$(function_body "$fn" "$SUT")"
+        theirs="$(function_body "$fn" "$sdd_copy")"
         [ -n "$mine" ] || fail "expected $fn in start-work.sh"
         [ "$mine" = "$theirs" ] || fail "expected $fn to match plugins/sdd/scripts/sdd-default-branch.sh"
     done

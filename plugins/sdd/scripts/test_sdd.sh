@@ -2573,12 +2573,14 @@ db_ssh_with_config ssh.variant ssh
 pass "sdd-default-branch asks an ssh origin in batch mode, and leaves the user's own ssh settings alone"
 
 # start-work finds the default branch with the same two functions; a fix to one copy must
-# reach the other. Skipped until that plugin carries them.
+# reach the other. Skipped until that plugin carries them. awk, not a sed range: macOS's sed
+# rejects /^name() {/,/^}/p.
+db_function() { awk -v head="$1() {" '$0 == head { p = 1 } p { print } p && $0 == "}" { exit }' "$2"; }
 db_sw="$SCRIPT_DIR/../../start-work/scripts/start-work.sh"
 if [ -f "$db_sw" ] && grep -q '^reported_branch_name() {' "$db_sw"; then
     for fn in reported_branch_name ask_origin_head; do
-        db_mine="$(sed -n "/^$fn() {/,/^}/p" "$DB")"
-        [ -n "$db_mine" ] && [ "$db_mine" = "$(sed -n "/^$fn() {/,/^}/p" "$db_sw")" ] \
+        db_mine="$(db_function "$fn" "$DB")"
+        [ -n "$db_mine" ] && [ "$db_mine" = "$(db_function "$fn" "$db_sw")" ] \
             || fail "$fn differs from plugins/start-work/scripts/start-work.sh"
     done
     pass "sdd-default-branch's functions match start-work's"
