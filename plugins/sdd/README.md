@@ -81,8 +81,11 @@ or ask for it on a single change.
 
 `/sdd:archive-pr` and `/sdd:conformance-review` find the default branch with the plugin's
 `scripts/sdd-default-branch.sh`: what origin reports now (`git ls-remote --symref origin HEAD`);
-only when origin names no branch, the clone's `origin/HEAD`; else `main`. A name origin reports
-that isn't a plain branch name gives `main`. The script's header has the details.
+only when origin can't be asked or names no branch, the clone's `origin/HEAD`; else `main`. A
+name origin reports that isn't a plain branch name gives `main`. Its `source=` and `reason=`
+lines say when the answer is a guess, and why. Origin is asked with credential prompts off and
+SSH in batch mode, unless you set up your own ssh command or variant, which may still prompt.
+The script's header has the details.
 
 `conformance-review` is the code review for every change in this flow. It checks the code
 against a spec that was already reviewed for intent, so it doesn't need a general code review
@@ -289,7 +292,7 @@ What changes for you:
   DevOps does answer `ls-remote --symref` (checked with git's protocol v2 against an Azure
   DevOps repository), but origin can be a mirror that lags it, and git and `az` sign in
   separately.
-- `/sdd:conformance-review` asks origin over the network (no prompt), and diffs against
+- `/sdd:conformance-review` asks origin over the network (no credential prompt), and diffs against
   `origin/<default>` after fetching it.
 
 ## Upgrading to 0.4.5

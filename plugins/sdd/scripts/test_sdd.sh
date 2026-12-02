@@ -2384,6 +2384,82 @@ db_expect "$db_clone" main fallback no-origin "a clone with no remote named orig
 db_expect "$(fresh_repo)" main fallback no-origin "a repo with no origin did not fall back to main"
 pass "sdd-default-branch falls back to the clone's origin/HEAD, then main, and refuses names that aren't plain branches"
 
+# Plain names with '/', '.', '_' and '-' are origin's answer as given.
+for plain in 'release/1.0' 'Trunk_2-x'; do
+    db_pair
+    db_origin_head "$plain"
+    db_expect "$db_clone" "$plain" origin none "origin's plain name '$plain' was not used"
+done
+# A timeout that can't run (stock macOS has none) doesn't stop origin being asked.
+db_stub_timeout="$TMP_ROOT/db-stub-timeout"
+mkdir -p "$db_stub_timeout"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$db_stub_timeout/timeout"
+chmod +x "$db_stub_timeout/timeout"
+db_pair
+db_origin_head trunk
+PATH="$db_stub_timeout:$PATH" db_expect "$db_clone" trunk origin none "origin not asked without a usable timeout"
+pass "sdd-default-branch uses origin's plain names, with or without a usable timeout"
+
+# An ssh origin, asked through a stub ssh that records its arguments and fails as an
+# unreachable host would. Git's config is limited to the repository's own, so a developer's
+# core.sshCommand or ssh.variant can't change what the test sees.
+db_ssh_bin="$TMP_ROOT/db-stub-ssh"
+db_ssh_log="$TMP_ROOT/db-ssh.log"
+mkdir -p "$db_ssh_bin"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$SSH_LOG"' 'exit 255' > "$db_ssh_bin/ssh"
+chmod +x "$db_ssh_bin/ssh"
+# db_ssh [VAR=value...]: runs the script in a fresh ssh-origin clone ($db_clone) with the stub
+# ssh first in PATH, GIT_SSH_COMMAND and GIT_SSH unset, and the given variables.
+db_ssh() {
+    db_pair
+    git -C "$db_clone" remote set-url origin 'ssh://git@example.invalid/repo.git'
+    git -C "$db_clone" symbolic-ref --delete refs/remotes/origin/HEAD
+    : > "$db_ssh_log"
+    db_status=0
+    db_out="$(cd "$db_clone" && env -u GIT_SSH_COMMAND -u GIT_SSH GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        SSH_LOG="$db_ssh_log" PATH="$db_ssh_bin:$PATH" "$@" bash "$DB" 2>"$TMP_ROOT/db.err")" || db_status=$?
+}
+db_ssh
+[ "$db_status" -eq 0 ] && [ "$db_out" = "$(printf 'default=main\nsource=fallback\nreason=unreachable')" ] \
+    || fail "ssh origin unreachable: exit $db_status, got $(printf '%s' "$db_out" | tr '\n' ' ')"
+grep -q 'BatchMode=yes' "$db_ssh_log" || fail "ssh not run in batch mode, it saw: $(cat "$db_ssh_log")"
+db_ssh GIT_SSH_COMMAND="$db_ssh_bin/ssh -o Mine=yes"
+grep -q 'Mine=yes' "$db_ssh_log" && ! grep -q 'BatchMode=yes' "$db_ssh_log" \
+    || fail "the user's GIT_SSH_COMMAND was not left alone, ssh saw: $(cat "$db_ssh_log")"
+db_ssh GIT_SSH="$db_ssh_bin/ssh"
+[ -s "$db_ssh_log" ] && ! grep -q 'BatchMode=yes' "$db_ssh_log" \
+    || fail "the user's GIT_SSH was not left alone, ssh saw: $(cat "$db_ssh_log")"
+# db_ssh_with_config <key> <value>: the same, with that git setting in the clone.
+db_ssh_with_config() {
+    db_pair
+    git -C "$db_clone" remote set-url origin 'ssh://git@example.invalid/repo.git'
+    git -C "$db_clone" config "$1" "$2"
+    : > "$db_ssh_log"
+    (cd "$db_clone" && env -u GIT_SSH_COMMAND -u GIT_SSH GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        SSH_LOG="$db_ssh_log" PATH="$db_ssh_bin:$PATH" bash "$DB" >/dev/null 2>&1) || true
+}
+db_ssh_with_config core.sshCommand "$db_ssh_bin/ssh -o Mine=yes"
+grep -q 'Mine=yes' "$db_ssh_log" && ! grep -q 'BatchMode=yes' "$db_ssh_log" \
+    || fail "the user's core.sshCommand was not left alone, ssh saw: $(cat "$db_ssh_log")"
+db_ssh_with_config ssh.variant ssh
+[ -s "$db_ssh_log" ] && ! grep -q 'BatchMode=yes' "$db_ssh_log" \
+    || fail "the user's ssh.variant was not left alone, ssh saw: $(cat "$db_ssh_log")"
+pass "sdd-default-branch asks an ssh origin in batch mode, and leaves the user's own ssh settings alone"
+
+# start-work finds the default branch with the same two functions; a fix to one copy must
+# reach the other. Skipped until that plugin carries them.
+db_sw="$SCRIPT_DIR/../../start-work/scripts/start-work.sh"
+if [ -f "$db_sw" ] && grep -q '^reported_branch_name() {' "$db_sw"; then
+    for fn in reported_branch_name ask_origin_head; do
+        db_mine="$(sed -n "/^$fn() {/,/^}/p" "$DB")"
+        [ -n "$db_mine" ] && [ "$db_mine" = "$(sed -n "/^$fn() {/,/^}/p" "$db_sw")" ] \
+            || fail "$fn differs from plugins/start-work/scripts/start-work.sh"
+    done
+    pass "sdd-default-branch's functions match start-work's"
+else
+    echo "skip: plugins/start-work/scripts/start-work.sh has no reported_branch_name yet"
+fi
+
 db_nonrepo="$TMP_ROOT/db-not-a-repo"
 mkdir -p "$db_nonrepo"
 db_run "$db_nonrepo"

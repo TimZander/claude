@@ -35,7 +35,7 @@ about the change in conversation.
 - `<base>`: `--base` if given, used as given (the script below isn't run). Otherwise the
   default branch, from the plugin's `sdd-default-branch.sh`; its header states the rule
   (origin's answer first, never a stale `origin/HEAD` over it). Asking origin is a network
-  call; it never prompts, and gives up after about 20 seconds where `timeout` exists.
+  call with credential prompts off, given up after 20 seconds where `timeout` works.
 
   The script is the plugin's own, never the repository's: `${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh`.
   If that path still reads literally `${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
