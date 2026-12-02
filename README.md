@@ -69,7 +69,7 @@ Add it to `.gitignore` so it stays local. Team repos should **not** include this
 
 ### Code owners
 
-Everything setup-env copies onto a developer's machine reaches every developer at their next sync, so [`.github/CODEOWNERS`](.github/CODEOWNERS) assigns an owner to those paths: `standards/`, `hooks/`, `setup-env.sh`, `setup-env.ps1`, the sync and merge scripts in `scripts/` with their tests, and `.github/`.
+Everything setup-env copies onto a developer's machine reaches every developer at their next sync, so [`.github/CODEOWNERS`](.github/CODEOWNERS) assigns an owner to those paths: `standards/`, `hooks/`, `setup-env.sh`, `setup-env.ps1`, the scripts in `scripts/` that sync standards and settings and set the Azure DevOps default organization, with their tests and fixtures, and `.github/`.
 
 On its own the file only requests a review from the owner. It blocks a merge only once branch protection on `main` has **Require review from Code Owners** turned on (Settings → Branches, or Rules → Rulesets), which a repository admin has to set.
 
