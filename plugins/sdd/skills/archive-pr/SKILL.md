@@ -17,10 +17,32 @@ How it is shown depends on the host (`host` below):
   advisory. The gate is your own re-run with the default branch's scripts. The completion then
   names the commit you verified, and is confirmed afterwards (Step 3A).
 
-## Step 0: The repository's settings
+## Step 0: The default branch and the repository's settings
 
-Run `node scripts/sdd/sdd-config.mjs --json` from the default branch's checkout. The settings
-that matter here:
+**The default branch.** The plugin's `sdd-default-branch.sh` finds it; its header states the
+rule (origin's answer first, never a stale `origin/HEAD` over it).
+
+The script is the plugin's own, never the repository's: `${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh`.
+If that path still reads literally `${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
+`cache/tzander-skills/sdd/*/scripts/sdd-default-branch.sh` under `~/.claude/plugins` (resolve
+`~` to an absolute path first) and skip any candidate whose plugin folder (the parent of
+`scripts/`) contains a `.orphaned_at` marker. If more than one remains, take the one whose
+`.claude-plugin/plugin.json` has the highest `version`; if none remains, tell the user to
+reinstall the plugin and stop. Run it from the repository as `bash "<path>"`, quoted: the path
+can contain spaces.
+
+It prints `default=<branch>`, `source=origin|clone|fallback` and `reason=`.
+- If it exits non-zero, you're not in a git repository: report its message and stop.
+- `source=origin`: that is the default branch.
+- Any other source is a guess (`reason=` says why origin's answer wasn't used), and this skill
+  opens and merges a PR against the branch. Tell the owner the branch, the source and the
+  reason, and go on only once they confirm it or name another.
+
+Below, `<default>` is that branch. Put it in single quotes in every command
+(`--default '<default>'`).
+
+**The settings.** Run `node scripts/sdd/sdd-config.mjs --json` from the default branch's
+checkout. The settings that matter here:
 - `host`: `github` (the default) or `azure-devops`. It picks Step 3 or Step 3A, and the tools
   you use: `gh` on GitHub; on Azure DevOps, `az` with the `azure-devops` extension, signed in
   with `az login` (opening and completing a PR go through `az rest`, which a PAT alone doesn't
@@ -42,16 +64,17 @@ If the command fails, the settings are invalid: report its message and don't mer
 
 ## Step 1: Is there anything to archive?
 
-1. Find the default branch (`git symbolic-ref refs/remotes/origin/HEAD`, else `main`; on Azure
-   DevOps, where a clone's `origin/HEAD` can be stale, check it against `az repos show --org <org>
-   --project <project> --repository <repository> --query defaultBranch`), fetch it,
-   and check whether an archive PR is already open: a PR **from a branch of this repository**
-   (not a fork) whose branch starts with `archive/` or whose title starts with "Archive". If one
+1. On Azure DevOps, check `<default>` against Azure DevOps itself: `az repos show --org <org>
+   --project <project> --repository <repository> --query defaultBranch` prints
+   `refs/heads/<branch>`. origin can be a mirror that lags Azure DevOps, and git and `az` sign
+   in separately. If the two differ, tell the owner both and stop.
+2. Fetch `<default>`, and check whether an archive PR is already open: a PR **from a branch of
+   this repository** (not a fork) whose branch starts with `archive/` or whose title starts with "Archive". If one
    is open, go to Step 3 (3A on Azure DevOps) with it; never open a second. Never adopt a PR
    from a fork: its author controls its workflows. On Azure DevOps,
-   `bash scripts/sdd/sdd-azure-pr.sh find --default <default>` lists them (`pr=<id>`, or
+   `bash scripts/sdd/sdd-azure-pr.sh find --default '<default>'` lists them (`pr=<id>`, or
    `pr=none`).
-2. From a clean tree on the updated default branch, run
+3. From a clean tree on the updated default branch, run
    `bash scripts/sdd/sdd-archive.sh active`. If it prints nothing, there's nothing to archive:
    say so and stop.
 
@@ -80,7 +103,7 @@ If the command fails, the settings are invalid: report its message and don't mer
 6. Stage with `git add -A -f -- openspec` (`-f`, so an ignore rule can't leave out a file the
    archive wrote; verify compares every one), and commit: `Archive <change>[, <change>…]`.
 7. Verify locally before pushing:
-   `bash scripts/sdd/sdd-archive.sh verify --base <default> --result HEAD`. It must end with
+   `bash scripts/sdd/sdd-archive.sh verify --base '<default>' --result HEAD`. It must end with
    `archive-mechanical: success`. A failure naming a stale pin means two changes edited the same
    requirement: the second one's delta was written against older text. Don't hand-merge it in
    the archive PR silently; report it, because that PR then needs the owner's review.
@@ -91,7 +114,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    the changes and saying it holds only `openspec archive` output. If verify printed any
    `- note: ` lines, add them under **Unfinished tasks**, verbatim, so the record shows what was
    left undone. On Azure DevOps, write the body to a file and run `bash
-   scripts/sdd/sdd-azure-pr.sh open --default <default> --source <branch> --title "Archive
+   scripts/sdd/sdd-azure-pr.sh open --default '<default>' --source <branch> --title "Archive
    <changes>" --description-file <file>`; it prints `pr=<id>`, and never sets auto-complete
    (auto-complete isn't pinned to a commit).
 
@@ -112,7 +135,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    `bash scripts/sdd/sdd-archive.sh verdict --line <line> <log-file>`. Each must be
    `verdict=success`.
 4. If `verdict=success`, compare `base=` with the default branch's current tip
-   (`git ls-remote origin <default>`). If they differ, the default branch moved after the job
+   (`git ls-remote origin '<default>'`). If they differ, the default branch moved after the job
    ran, and a re-run replays the old merge commit: update the PR branch from the default
    branch, push, and wait for the new verdicts.
 5. **Re-run the check yourself** before merging, with the default branch's scripts, never the
@@ -138,7 +161,7 @@ dependencies installed by `npm ci --ignore-scripts`: that checkout's scripts and
 judge the PR, never the PR's own. `merge` refuses to run anywhere else.
 
 ```
-bash scripts/sdd/sdd-azure-pr.sh merge --default <default> --pr <n> --message "Archive <changes>"
+bash scripts/sdd/sdd-azure-pr.sh merge --default '<default>' --pr <n> --message "Archive <changes>"
 ```
 
 Add `--no-merge` when it was given, or when the user asked to merge themselves. Add
