@@ -271,7 +271,8 @@ echo '{"name":"x","scripts":{"openspec":"bash scripts/sdd/openspec.sh","spec:val
 out="$(bash "$INIT" --repo "$r3" --no-install)"
 printf '%s\n' "$out" | grep -q '^  updated scripts.openspec (runs through scripts/sdd/bash.mjs' || { echo "$out"; fail "the old openspec script not updated"; }
 printf '%s\n' "$out" | grep -q '^  updated scripts\["spec:validate"\]' || { echo "$out"; fail "the old spec:validate script not updated"; }
-printf '%s\n' "$out" | grep -q 'warning: scripts\["spec:check"\] is "sh ./my-check.sh", kept' || { echo "$out"; fail "the repo's own spec:check not kept with a warning"; }
+printf '%s\n' "$out" | grep -q 'warning: scripts\["spec:check"\] is "sh ./my-check.sh", kept (sdd expects "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh"; npm runs scripts with cmd.exe on Windows' \
+    || { echo "$out"; fail "the repo's own spec:check not kept with a warning that says why it matters"; }
 node -e '
   const p = require(process.argv[1] + "/package.json")
   if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
@@ -304,6 +305,9 @@ node --input-type=module -e '
   run("another bash on Path", "win32", { ...env, Path: `${sys};C:/msys64/usr/bin` }, [...wsl, "C:/msys64/usr/bin/bash.exe"], "C:/msys64/usr/bin/bash.exe")
   run("only WSL", "win32", env, wsl, null)
   run("windir, other case", "win32", { PATH: "c:/windows/system32", windir: "C:/WINDOWS" }, ["c:/windows/system32/bash.exe"], null)
+  run("SystemRoot with a trailing separator", "win32", { ...env, SystemRoot: "C:/Windows/" }, wsl, null)
+  run("a relative Path entry is the repository, never searched", "win32", { ...env, Path: `.;scripts;${sys}` }, [...wsl, "bash.exe", "scripts/bash.exe", "git.exe", "bin/bash.exe"], null)
+  run("a relative ProgramFiles", "win32", { ...env, Path: sys, ProgramFiles: "Program Files" }, [...wsl, "Program Files/Git/bin/bash.exe"], null)
 ' || fail "bash.mjs chose the wrong bash"
 # It runs the script with its arguments as they are, and exits with its status.
 printf '#!/usr/bin/env bash\nprintf "[%%s]" "$@"\nexit 3\n' > "$TMP_ROOT/args.sh"
@@ -1401,6 +1405,12 @@ for required in '"true"' 1 '{}'; do
     expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
     grep -q "isRequired must be a boolean" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a non-boolean isRequired read as not required: $required"; }
 done
+# A vote against still refuses, naming the reviewer, when another reviewer's entry is bad
+# input, in either order; bad input alone stays bad input.
+for reviewers in '[{"displayName":"Ann","vote":-10},{"displayName":"Bo","vote":1}]' '[{"displayName":"Bo","vote":"x"},{"displayName":"Ann","vote":-10}]'; do
+    expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "$reviewers")"
+    grep -q 'Ann voted Reject' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a Reject hidden by another reviewer's bad input: $reviewers"; }
+done
 echo '{"sdd":{"host":"azure-devops","archiveBypassReviewers":true}}' > "$rc/package.json"
 out="$(sdd_complete "[$(pol $MR queued),$(pol $BUILD approved)]" "$(pr_votes $sha_a '[{"displayName":"Ann","vote":0},{"displayName":"Bo","vote":5}]')" --bypass-reviewers)" \
     || { echo "$out"; fail "an allowed bypass refused"; }
@@ -1896,8 +1906,10 @@ no_patch "a non-archive PR titled Archive"
 ado_scenario "$ahead"
 printf 'git -C %s checkout -q archive/c-one && echo late > %s/openspec/late.md && git -C %s add -A && git -C %s commit -q -m late && git -C %s checkout -q main\n' "$ao" "$ao" "$ao" "$ao" "$ao" > "$AZ_FIX/policies.2.hook"
 expect_exit 1 apr merge --default main --pr 7
+late="$(git -C "$ao" rev-parse archive/c-one)"
 git -C "$ao" branch -q -f archive/c-one "$ahead"
-grep -q "the PR's branch refs/heads/archive/c-one is [0-9a-f]* on origin, not the verified $ahead" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a push the PR doesn't name yet not caught"; }
+[ "$late" != "$ahead" ] || fail "the late push didn't land"
+grep -qF "the PR's branch refs/heads/archive/c-one is $late on origin, not the verified $ahead" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a push the PR doesn't name yet not caught"; }
 ends refused "a push after the verify, not yet the PR's head"
 no_patch "a push after the verify, not yet the PR's head"
 # The target: Azure DevOps computed the PR's merge against another commit than the verified tip

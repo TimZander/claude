@@ -528,28 +528,32 @@ export function reviewerObjections(pr) {
   // Read strictly: az always prints the list (empty when nobody reviews), and every vote is a
   // number. Neither missing may read as "no objection". A vote is one of the five Azure DevOps
   // defines: any other number (a 1, a 0.5) would otherwise count as a required reviewer's
-  // approval. isRequired is a boolean, or absent: a string "true" never reads as not required.
+  // approval. isRequired is a boolean, absent, or null, and only true is required (null reads
+  // as absent, as it always has); any other value (a string "true") is bad input, never "not
+  // required".
+  // A vote against still refuses when another reviewer's entry is bad input, so the owner hears
+  // about it: refusing never completes, so it needs no other entry to be readable.
   if (!Array.isArray(pr.reviewers)) {
     throw new InputError('the PR\'s reviewers must be an array')
   }
   const out = []
+  let bad
   for (const x of pr.reviewers) {
     const who = oneLine(x?.displayName ?? x?.uniqueName ?? 'a reviewer')
     if (typeof x?.vote !== 'number') {
-      throw new InputError(`a reviewer's vote must be a number (${who})`)
-    }
-    if (!VOTES.has(x.vote)) {
-      throw new InputError(`a reviewer's vote must be 10, 5, 0, -5 or -10 (${who}: ${oneLine(x.vote)})`)
-    }
-    if (x.isRequired !== undefined && x.isRequired !== null && typeof x.isRequired !== 'boolean') {
-      throw new InputError(`a reviewer's isRequired must be a boolean (${who})`)
-    }
-    const vote = x.vote
-    if (vote < 0) {
-      out.push(`${who} voted ${vote <= -10 ? 'Reject' : 'Waiting for author'}`)
-    } else if (x?.isRequired === true && vote <= 0) {
+      bad ??= `a reviewer's vote must be a number (${who})`
+    } else if (!VOTES.has(x.vote)) {
+      bad ??= `a reviewer's vote must be 10, 5, 0, -5 or -10 (${who}: ${oneLine(x.vote)})`
+    } else if (x.vote < 0) {
+      out.push(`${who} voted ${x.vote === -10 ? 'Reject' : 'Waiting for author'}`)
+    } else if (x.isRequired !== undefined && x.isRequired !== null && typeof x.isRequired !== 'boolean') {
+      bad ??= `a reviewer's isRequired must be a boolean (${who}: ${oneLine(JSON.stringify(x.isRequired))})`
+    } else if (x.isRequired === true && x.vote === 0) {
       out.push(`${who} is a required reviewer and hasn't approved`)
     }
+  }
+  if (out.length === 0 && bad !== undefined) {
+    throw new InputError(bad)
   }
   return out
 }

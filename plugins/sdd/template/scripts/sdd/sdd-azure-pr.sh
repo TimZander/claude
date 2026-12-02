@@ -41,8 +41,8 @@
 #       7. Right before completing, reads the PR, its policies, the branch's policy
 #          configurations, the default branch's tip and the PR's branch on origin again (a
 #          push since the verify, which Azure DevOps may not name as the PR's head yet, ends
-#          `refused`), and builds the body with
-#          sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
+#          `refused`, unless origin is a mirror that hasn't copied it yet), and builds the body
+#          with sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
 #          strategy the branch's policies allow, deleting the source branch
 #          (`deleteSourceBranch`), and a bypass only as complete-body allows one. A build queued
 #          again since step 6 ends `timeout`: run again once it finishes.
@@ -387,15 +387,21 @@ policies_failed() {
     finish failed
 }
 
-# The default branch's tip on origin, by its exact ref.
-tip() {
+# The commit a ref names on origin, by its exact name (ls-remote matches by the name's tail, so
+# refs/heads/x/<ref> would match too); empty when it is gone. git's error is in $TMP/git.err.
+remote_sha() { # ref
     local out
-    out="$(git -C "$ROOT" ls-remote origin "refs/heads/$DEFAULT")" || return 1
-    printf '%s\n' "$out" | awk -v ref="refs/heads/$DEFAULT" '$2 == ref { print $1 }'
+    out="$(git -C "$ROOT" ls-remote origin "$1" 2> "$TMP/git.err")" || return 1
+    printf '%s\n' "$out" | awk -v ref="$1" '$2 == ref { print $1 }'
+}
+
+# The default branch's tip on origin.
+tip() {
+    remote_sha "refs/heads/$DEFAULT"
 }
 
 # 1. A clean checkout of the default branch's tip.
-TIP="$(tip)" || { say "cannot read origin's $DEFAULT"; finish failed; }
+TIP="$(tip)" || { say "cannot read origin's $DEFAULT:"; quoted "$TMP/git.err"; finish failed; }
 [ -n "$TIP" ] || { say "origin has no branch $DEFAULT"; finish failed; }
 if [ "$(git -C "$ROOT" rev-parse HEAD)" != "$TIP" ] || [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
     say "run this from a clean checkout of $DEFAULT's tip ($TIP): its scripts and settings judge the PR"
@@ -557,15 +563,16 @@ fi
 azj repos policy list --org "$ORG" --project "$PROJECT_ID" --repository-id "$REPO_ID" --branch "$DEFAULT" \
     > "$TMP/merge-policies.json" 2> "$TMP/az.err" \
     || { say "az repos policy list failed:"; quoted "$TMP/az.err"; finish failed; }
-now="$(tip)" || { say "cannot read origin's $DEFAULT"; finish failed; }
+now="$(tip)" || { say "cannot read origin's $DEFAULT:"; quoted "$TMP/git.err"; finish failed; }
 if [ "$now" != "$TIP" ]; then
     say "$DEFAULT moved since the verify ($TIP, now ${now:-gone}): run again"
     finish behind
 fi
 # The PR's branch, read from git too: Azure DevOps names a push as the PR's head a little after
-# it lands, so a push since the verify can still read as the verified head above.
-source_now="$(git -C "$ROOT" ls-remote origin "$SOURCE_REF")" || { say "cannot read origin's $SOURCE_REF"; finish failed; }
-source_now="$(printf '%s\n' "$source_now" | awk -v ref="$SOURCE_REF" '$2 == ref { print $1 }')"
+# it lands, so a push since the verify can still read as the verified head above. Only as fresh
+# as origin: where origin is a mirror that lags Azure DevOps, a push it hasn't copied yet still
+# reads as the verified head, and only the API's pin on the source commit stands in the way.
+source_now="$(remote_sha "$SOURCE_REF")" || { say "cannot read origin's $SOURCE_REF:"; quoted "$TMP/git.err"; finish failed; }
 if [ "$source_now" != "$VERIFIED" ]; then
     say "the PR's branch $SOURCE_REF is ${source_now:-gone} on origin, not the verified $VERIFIED: someone pushed after it was verified. Leave the PR to its owner"
     finish refused

@@ -35,6 +35,12 @@ The installer script does the work; you run it, then report.
    - no `package-lock.json`: CI's `npm ci` needs one, so run `npm install` and commit the lock.
    - `removed the sdd opt-out from CLAUDE.md`: not a warning, but name it, since the repository
      had opted out of sdd before.
+   - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
+     already in the repository (sdd's own pre-0.4.7 `bash scripts/sdd/...`, now run through
+     `scripts/sdd/bash.mjs` so it works from cmd.exe on Windows);
+   - a different `openspec`, `spec:validate` or `spec:check` script: kept as is, but say that a
+     value calling `bash` directly fails from cmd.exe (how npm runs scripts on Windows) or runs
+     WSL's bash, so the owner may want sdd's `node scripts/sdd/bash.mjs ...` value.
    - the other host's `sdd-checks` file: it no longer runs; offer to delete it in the same PR.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);

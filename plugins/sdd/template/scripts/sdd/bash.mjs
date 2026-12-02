@@ -33,7 +33,8 @@ function envGet(env, name) {
  */
 function isWsl(file, env) {
   const path = win32.normalize(file).toLowerCase()
-  const windows = win32.normalize(envGet(env, 'SystemRoot') ?? envGet(env, 'windir') ?? 'C:\\Windows').toLowerCase()
+  // Without its trailing separators, so a SystemRoot set to C:\Windows\ still matches.
+  const windows = win32.normalize(envGet(env, 'SystemRoot') ?? envGet(env, 'windir') ?? 'C:\\Windows').toLowerCase().replace(/\\+$/, '')
   return path.startsWith(`${windows}\\`) || path.includes('\\windowsapps\\')
 }
 
@@ -50,7 +51,9 @@ export function findBash({ platform, env, exists }) {
   if (platform !== 'win32') {
     return 'bash'
   }
-  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => x !== '')
+  // Absolute entries only: a relative one (`.`) resolves against the repository npm runs in, so
+  // a bash.exe or git.exe committed there would be chosen.
+  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => win32.isAbsolute(x))
   const candidates = []
   // Git for Windows puts git.exe in Git\cmd (the default), Git\bin or Git\mingw64\bin; its
   // bash is Git\bin\bash.exe, which sets up PATH for the tools the scripts use.
@@ -60,12 +63,12 @@ export function findBash({ platform, env, exists }) {
     }
   }
   for (const root of [envGet(env, 'ProgramFiles'), envGet(env, 'ProgramW6432'), envGet(env, 'ProgramFiles(x86)')]) {
-    if (root !== undefined && root !== '') {
+    if (root !== undefined && win32.isAbsolute(root)) {
       candidates.push(win32.join(root, 'Git', 'bin', 'bash.exe'))
     }
   }
   const local = envGet(env, 'LOCALAPPDATA')
-  if (local !== undefined && local !== '') {
+  if (local !== undefined && win32.isAbsolute(local)) {
     candidates.push(win32.join(local, 'Programs', 'Git', 'bin', 'bash.exe'))
   }
   for (const dir of dirs) {

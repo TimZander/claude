@@ -279,13 +279,18 @@ Update the plugin, then re-run `/sdd:init` in each repository. Two changes:
   Bash on `PATH`, and runs WSL's bash where `C:\Windows\System32\bash.exe` comes first. They
   now run `node scripts/sdd/bash.mjs scripts/sdd/...`, which finds Git Bash on Windows and runs
   `bash` as before on macOS and Linux. `/sdd:init` updates each of the three still set to sdd's
-  old value; one the repository changed is kept, with a warning. Set `SDD_BASH` to a bash.exe if
-  Git for Windows is somewhere `bash.mjs` doesn't look.
+  old value; one the repository changed is kept, with a warning. Set `SDD_BASH` to the full path
+  of a bash.exe if Git for Windows is somewhere `bash.mjs` doesn't look (a bare `bash` would be
+  looked up on `PATH`, and may be WSL's). This covers `npm run` only: CI and the agents run the
+  scripts with `bash` directly, as before.
 - **The Azure DevOps archive merge reads more strictly** (from a `/security-review` of the merge
-  path). A reviewer vote other than 10, 5, 0, -5 or -10, or an `isRequired` that isn't a boolean,
-  ends `failed` instead of counting as an approval. Right before completing, `sdd-azure-pr.sh
-  merge` reads the PR's branch from git too, so a push Azure DevOps doesn't yet name as the PR's
-  head ends `refused`. verify's success counts only when it also exits 0.
+  path). A reviewer vote other than 10, 5, 0, -5 or -10, or an `isRequired` other than true,
+  false or null, ends `failed` instead of counting as an approval (a vote against still ends
+  `refused`, naming the reviewer). Right before completing, `sdd-azure-pr.sh merge` reads the
+  PR's branch on `origin` too, so a push Azure DevOps doesn't yet name as the PR's head ends
+  `refused`. Where `origin` is a mirror that lags Azure DevOps, a push it hasn't copied yet
+  isn't seen there, and only the completion's pin on the verified commit stands in the way.
+  verify's success counts only when it also exits 0.
 
 ## Upgrading to 0.4.5
 
