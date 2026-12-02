@@ -1396,7 +1396,9 @@ for reviewer in '{"displayName":"Ann","vote":1,"isRequired":true}' '{"displayNam
     grep -q "a reviewer's vote must be 10, 5, 0, -5 or -10" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unknown vote accepted: $reviewer"; }
 done
 for required in '"true"' 1 '{}'; do
-    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[{\"displayName\":\"Cy\",\"vote\":0,\"isRequired\":$required}]")"
+    # Built apart: bash 3.2 (macOS) brace-expands \"-escaped JSON nested in "$(...)".
+    reviewer='{"displayName":"Cy","vote":0,"isRequired":'"$required"'}'
+    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
     grep -q "isRequired must be a boolean" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a non-boolean isRequired read as not required: $required"; }
 done
 echo '{"sdd":{"host":"azure-devops","archiveBypassReviewers":true}}' > "$rc/package.json"
