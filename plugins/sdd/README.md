@@ -267,6 +267,18 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.4.6
+
+Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
+repository needs re-running: 0.4.6 changes only how `/sdd:archive-pr` and
+`/sdd:conformance-review` find the default branch. Both now run the plugin's
+`scripts/sdd-default-branch.sh`, the rule `/start-work` uses: what origin reports now
+(`git ls-remote --symref origin HEAD`), else the clone's `origin/HEAD`, else `main`. Before, they
+trusted the clone's `origin/HEAD`, which a fetch never updates, so after a default-branch rename
+`/start-work` and `/sdd:archive-pr` disagreed on which branch to archive from. Azure DevOps
+answers `ls-remote --symref` too, so `/sdd:archive-pr` no longer cross-checks with
+`az repos show`.
+
 ## Upgrading to 0.4.5
 
 Update the plugin, then re-run `/sdd:init` in each repository to install 0.4.5's

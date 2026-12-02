@@ -40,11 +40,25 @@ that matter here:
 
 If the command fails, the settings are invalid: report its message and don't merge.
 
+## Finding the default branch
+
+The plugin's `scripts/sdd-default-branch.sh` decides it, so every sdd skill agrees with
+`/start-work`: what origin reports now (`git ls-remote --symref origin HEAD`; GitHub and Azure
+DevOps both answer), else the clone's `origin/HEAD`, else `main`. A clone's `origin/HEAD` is set
+when it was cloned and goes stale when the default branch is renamed, so it is never trusted
+over origin. The script is the plugin's, not the repository's: it is
+`${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh`. If that path still reads literally
+`${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
+`**/sdd/**/scripts/sdd-default-branch.sh` under `~/.claude/plugins` (resolve `~` first), skip
+any candidate whose plugin folder contains a `.orphaned_at` marker, and take the first that
+remains; if none remains, tell the user to reinstall the plugin and stop. It prints
+`default=<branch>` and `source=origin|clone|fallback`. Anything but `source=origin` means origin
+didn't answer: say which source you used in the report.
+
 ## Step 1: Is there anything to archive?
 
-1. Find the default branch (`git symbolic-ref refs/remotes/origin/HEAD`, else `main`; on Azure
-   DevOps, where a clone's `origin/HEAD` can be stale, check it against `az repos show --org <org>
-   --project <project> --repository <repository> --query defaultBranch`), fetch it,
+1. Find the default branch: run `bash <plugin-scripts>/sdd-default-branch.sh` (see
+   [Finding the default branch](#finding-the-default-branch)) and take `default=`. Fetch it,
    and check whether an archive PR is already open: a PR **from a branch of this repository**
    (not a fork) whose branch starts with `archive/` or whose title starts with "Archive". If one
    is open, go to Step 3 (3A on Azure DevOps) with it; never open a second. Never adopt a PR

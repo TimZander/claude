@@ -32,8 +32,14 @@ about the change in conversation.
 
 - `<change>`: the argument; if empty, the only active folder in `openspec/changes/` other than
   `archive/`.
-- `<base>`: `--base`, else the default branch (`git symbolic-ref refs/remotes/origin/HEAD`,
-  else `main`).
+- `<base>`: `--base`, else the default branch: the `default=` line of
+  `bash ${CLAUDE_PLUGIN_ROOT}/scripts/sdd-default-branch.sh` (what origin reports now, else the
+  clone's `origin/HEAD`, which goes stale when the default branch is renamed, else `main`). If
+  that path still reads literally `${CLAUDE_PLUGIN_ROOT}` or the file doesn't exist, Glob for
+  `**/sdd/**/scripts/sdd-default-branch.sh` under `~/.claude/plugins` (resolve `~` first),
+  skipping any whose plugin folder contains a `.orphaned_at` marker; if none remains, tell the
+  user to reinstall the plugin and stop. If it prints anything but `source=origin`, say in the
+  report which base you used and why.
 - The change's `proposal.md`, `design.md`, `tasks.md` and deltas; the main spec of every
   capability a delta touches; `openspec/conventions.md`; the repo's `CLAUDE.md`.
 - The code diff: `git diff <base>...HEAD -- . ':!openspec/'`.

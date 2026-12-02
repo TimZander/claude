@@ -2310,4 +2310,32 @@ printf '%s\n' "$cs_out" | grep -q 'WARNING: the sdd plugin did not update' || fa
 grep -qx 'plugin update ci@tzander-skills' "$FAKE_LOG" || fail "a failed sdd update stopped the ci update"
 pass "cloud-setup reports a failed update, still updates the rest, and exits 0"
 
+# --- sdd-default-branch.sh: origin's answer, else the clone's origin/HEAD, else main ---------
+DB="$SCRIPT_DIR/sdd-default-branch.sh"
+db() { (cd "$1" && bash "$DB"); }
+db_origin="$TMP_ROOT/db-origin.git"
+git clone -q --bare "$(fresh_repo)" "$db_origin"
+db_clone="$TMP_ROOT/db-clone"
+git clone -q "$db_origin" "$db_clone"
+[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=origin')" ] || fail "default branch not read from origin: $(db "$db_clone")"
+# The default branch is renamed on origin; the clone's origin/HEAD still names main.
+git -C "$db_origin" branch -q -m main trunk
+git -C "$db_origin" symbolic-ref HEAD refs/heads/trunk
+[ "$(git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] || fail "test setup: clone's origin/HEAD moved"
+[ "$(db "$db_clone")" = "$(printf 'default=trunk\nsource=origin')" ] || fail "a stale origin/HEAD won over origin: $(db "$db_clone")"
+pass "sdd-default-branch reads origin's HEAD, not the clone's stale origin/HEAD"
+
+git -C "$db_clone" remote set-url origin "$TMP_ROOT/no-such-origin.git"
+[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=clone')" ] || fail "unreachable origin did not fall back to origin/HEAD: $(db "$db_clone")"
+git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/-x
+[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=fallback')" ] || fail "an option-like origin/HEAD was used: $(db "$db_clone")"
+git -C "$db_clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+[ "$(db "$db_clone")" = "$(printf 'default=dev\nsource=clone')" ] || fail "origin/HEAD not used: $(db "$db_clone")"
+git -C "$db_clone" symbolic-ref --delete refs/remotes/origin/HEAD
+[ "$(db "$db_clone")" = "$(printf 'default=main\nsource=fallback')" ] || fail "no origin/HEAD did not fall back to main: $(db "$db_clone")"
+db_none="$(fresh_repo)"
+[ "$(db "$db_none")" = "$(printf 'default=main\nsource=fallback')" ] || fail "a repo with no origin did not fall back to main: $(db "$db_none")"
+expect_exit 2 bash "$DB" --bogus
+pass "sdd-default-branch falls back to the clone's origin/HEAD, then main, and skips names that aren't plain branches"
+
 echo "all sdd tests passed"
