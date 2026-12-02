@@ -401,7 +401,7 @@ for t in '**A UAT costs the owner as little time and attention as possible.**' '
 done
 pass "sdd-workflow.md keeps the UAT rule"
 
-# Open tasks without CI (0.4.6): the rule doesn't promise a tasks-open list nothing produces.
+# Open tasks without CI (0.4.8): the rule doesn't promise a tasks-open list nothing produces.
 grep -qF -- "where nothing runs it (an Azure DevOps repository whose \`sdd-checks\` pipeline isn't wired up)," "$WF" \
     || fail "sdd-workflow.md lost the open-tasks-without-CI case"
 grep -qF -- "CI lists a change PR's open tasks" "$WF" && fail "sdd-workflow.md says CI always lists open tasks"

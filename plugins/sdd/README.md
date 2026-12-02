@@ -267,9 +267,9 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.4.6
+## Upgrading to 0.4.8
 
-Update the plugin, then re-run `/sdd:init` in each repository to install 0.4.6's
+Update the plugin, then re-run `/sdd:init` in each repository to install 0.4.8's
 `.claude/sdd-workflow.md`. Its "Unticked tasks don't block" rule no longer says CI always lists a
 change PR's open tasks: where nothing runs `sdd-checks` (an Azure DevOps repository whose
 pipeline isn't wired up), the agent reads the change's `tasks.md` itself before opening the PR.
