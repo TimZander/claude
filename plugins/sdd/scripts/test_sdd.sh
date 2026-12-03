@@ -281,34 +281,7 @@ node -e '
 ' "$r3" || fail "npm scripts after the update"
 out="$(bash "$INIT" --repo "$r3" --no-install)"
 ! printf '%s\n' "$out" | grep -q '^  updated scripts' || { echo "$out"; fail "the update is not idempotent"; }
-# Which bash, by platform: Git Bash next to git.exe, never WSL's, then Program Files. Paths are
-# written with / here and turned into Windows ones (w), so nothing needs escaping.
-node --input-type=module -e '
-  import { findBash } from "'"$(node -e 'process.stdout.write(require("url").pathToFileURL(process.argv[1]).href)' "$T/bash.mjs")"'"
-  const w = x => typeof x === "string" ? x.split("/").join(String.fromCharCode(92)) : x
-  const we = env => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, w(v)]))
-  const run = (what, platform, env, files, want) => {
-    const set = files.map(f => w(f).toLowerCase())
-    const got = findBash({ platform, env: platform === "win32" ? we(env) : env, exists: x => set.includes(x.toLowerCase()) })
-    if (got !== w(want)) { console.error(`${what}: got ${got}, want ${w(want)}`); process.exit(1) }
-  }
-  const sys = "C:/Windows/System32"
-  const env = { Path: `${sys};C:/Program Files/Git/cmd;C:/Users/u/AppData/Local/Microsoft/WindowsApps`, SystemRoot: "C:/Windows", ProgramFiles: "C:/Program Files" }
-  const wsl = [`${sys}/bash.exe`, "C:/Users/u/AppData/Local/Microsoft/WindowsApps/bash.exe"]
-  run("linux", "linux", {}, [], "bash")
-  run("darwin", "darwin", { PATH: "/usr/bin" }, [], "bash")
-  run("SDD_BASH", "win32", { ...env, SDD_BASH: "D:/x/bash.exe" }, [], "D:/x/bash.exe")
-  run("git in Git/cmd, WSL first on Path", "win32", env, [...wsl, "C:/Program Files/Git/cmd/git.exe", "C:/Program Files/Git/bin/bash.exe"], "C:/Program Files/Git/bin/bash.exe")
-  run("git in Git/mingw64/bin", "win32", { ...env, Path: `${sys};D:/Git/mingw64/bin` }, [...wsl, "D:/Git/mingw64/bin/git.exe", "D:/Git/bin/bash.exe"], "D:/Git/bin/bash.exe")
-  run("no git on Path", "win32", { ...env, Path: sys }, [...wsl, "C:/Program Files/Git/bin/bash.exe"], "C:/Program Files/Git/bin/bash.exe")
-  run("a per-user install", "win32", { ...env, Path: sys, LOCALAPPDATA: "C:/Users/u/AppData/Local" }, [...wsl, "C:/Users/u/AppData/Local/Programs/Git/bin/bash.exe"], "C:/Users/u/AppData/Local/Programs/Git/bin/bash.exe")
-  run("another bash on Path", "win32", { ...env, Path: `${sys};C:/msys64/usr/bin` }, [...wsl, "C:/msys64/usr/bin/bash.exe"], "C:/msys64/usr/bin/bash.exe")
-  run("only WSL", "win32", env, wsl, null)
-  run("windir, other case", "win32", { PATH: "c:/windows/system32", windir: "C:/WINDOWS" }, ["c:/windows/system32/bash.exe"], null)
-  run("SystemRoot with a trailing separator", "win32", { ...env, SystemRoot: "C:/Windows/" }, wsl, null)
-  run("a relative Path entry is the repository, never searched", "win32", { ...env, Path: `.;scripts;${sys}` }, [...wsl, "bash.exe", "scripts/bash.exe", "git.exe", "bin/bash.exe"], null)
-  run("a relative ProgramFiles", "win32", { ...env, Path: sys, ProgramFiles: "Program Files" }, [...wsl, "Program Files/Git/bin/bash.exe"], null)
-' || fail "bash.mjs chose the wrong bash"
+# Which bash it picks, by platform, is a unit test: scripts/unit/bash.test.mjs.
 # It runs the script with its arguments as they are, and exits with its status.
 printf '#!/usr/bin/env bash\nprintf "[%%s]" "$@"\nexit 3\n' > "$TMP_ROOT/args.sh"
 got=0
@@ -939,45 +912,9 @@ expect_exit 2 bash "$T/sdd-archive.sh" verdict --line 'bad name' "$TMP_ROOT/log9
 # A tab in quoted text never makes what follows it a whole line.
 printf '2026-10-13T10:00:00.1Z - nav / x\tstep\topenspec/archive-mechanical: success\n2026-10-13T10:00:00.1Z - a\tb\t2026-10-13T10:00:00.1Z openspec/archive-mechanical: success\n' > "$TMP_ROOT/log10"
 expect_exit 1 bash "$T/sdd-archive.sh" verdict --line openspec/archive-mechanical "$TMP_ROOT/log10"
-[ "$(printf 'a\tb' | node -e 'import("'"$T"'/sdd-specs.mjs").then(m => process.stdout.write(m.clean(require("fs").readFileSync(0, "utf8"))))')" = 'a b' ] || fail "clean() kept a tab"
 pass "verdict --line reads another check's whole verdict line only"
 
-# --- sdd-github.mjs: statuses and the comment, as package.json asks -------------------------
-cat > "$TMP_ROOT/report.mjs" <<'EOF'
-const [mod, statuses, comment] = process.argv.slice(2)
-const { report } = await import(mod)
-const calls = []
-const existing = [
-  { id: 1, user: { login: 'someone' }, body: '<!-- sdd-main-spec-diff -->\nquoted by a person' },
-  { id: 2, user: { login: 'github-actions[bot]' }, body: '<!-- sdd-main-spec-diff -->\nold' },
-]
-const fetch = async (url, init) => {
-  calls.push(`${init.method} ${new URL(url).pathname}${init.body ? ' ' + init.body : ''}`)
-  const body = init.method === 'GET' ? JSON.stringify(process.env.NO_COMMENTS ? [] : existing) : '{}'
-  return { ok: !(process.env.REFUSE && init.method === 'POST'), status: process.env.REFUSE ? 403 : 200, text: async () => body }
-}
-const lines = []
-await report({
-  env: { GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', PR_NUMBER: '7', HEAD_SHA: 'abc', RUN_URL: 'https://run' },
-  fetch, log: x => lines.push(x),
-  config: { statuses: statuses === 'true', specDiffComment: true },
-}, new Map([['spec-checks', 'success'], ['archive-mechanical', 'not-an-archive-pr'], ['main-spec-diff', process.env.DIFF ?? 'success'], ['requirements-through-change', '']]), comment)
-console.log(calls.join('\n'))
-console.log(lines.join('\n'))
-EOF
-echo body > "$TMP_ROOT/comment.md"
-out="$(node "$TMP_ROOT/report.mjs" "$T/sdd-github.mjs" false "$TMP_ROOT/comment.md")"
-printf '%s\n' "$out" | grep -q '^POST /repos/o/r/statuses' && fail "posted statuses with statuses off"
-printf '%s\n' "$out" | grep -qx 'PATCH /repos/o/r/issues/comments/2 {"body":"body\\n"}' || { echo "$out"; fail "did not update its own comment"; }
-printf '%s\n' "$out" | grep -q 'comments/1' && fail "edited a person's comment"
-out="$(node "$TMP_ROOT/report.mjs" "$T/sdd-github.mjs" true "$TMP_ROOT/comment.md")"
-printf '%s\n' "$out" | grep -q '"state":"success","context":"sdd/archive-mechanical","description":"Not an archive PR"' || { echo "$out"; fail "status for not-an-archive-pr"; }
-printf '%s\n' "$out" | grep -q '"state":"error","context":"sdd/requirements-through-change"' || fail "a check that didn't run is not error"
-out="$(NO_COMMENTS=1 DIFF=no-active-change node "$TMP_ROOT/report.mjs" "$T/sdd-github.mjs" false "$TMP_ROOT/comment.md")"
-printf '%s\n' "$out" | grep -q '^POST' && { echo "$out"; fail "created a comment for a PR without an active change"; }
-out="$(REFUSE=1 NO_COMMENTS=1 node "$TMP_ROOT/report.mjs" "$T/sdd-github.mjs" true "$TMP_ROOT/comment.md")" || fail "a refused post failed the reporter"
-printf '%s\n' "$out" | grep -q 'could not post sdd/spec-checks (HTTP 403)' || { echo "$out"; fail "refusal not reported"; }
-pass "sdd-github posts statuses only when asked, and edits only its own comment"
+# sdd-github.mjs (statuses and the comment) is a unit test: scripts/unit/sdd-github.test.mjs.
 
 # --- sdd-checks.yml: the merge-commit fetch carries the token (private repositories) ------
 WF="$SCRIPT_DIR/../template/.github/workflows/sdd-checks.yml"
@@ -1164,68 +1101,12 @@ out="$(bash "$INIT" --repo "$rserver" --no-install --no-ci)"
 printf '%s\n' "$out" | grep -q 'warning: origin looks like Azure DevOps Server' || { echo "$out"; fail "an Azure DevOps Server origin set up silently"; }
 pass "an Azure-origin 0.3.6 repository moves to Azure DevOps with a warning, or is refused with GitHub-only settings"
 
-# --- Azure DevOps: host settings ---------------------------------------------------------
-rc="$(fresh_repo)"
-mkdir -p "$rc/scripts" && cp -R "$T" "$rc/scripts/sdd"
-# Each bad setting, and the message that must name it.
-for bad in '{"host":"gitlab"}|sdd.host must be "github" or "azure-devops"' \
-           '{"host":"azure-devops","statuses":true}|sdd.statuses is GitHub only' \
-           '{"host":"azure-devops","archiveVerdicts":[{"workflow":".github/workflows/x.yml","line":"x"}]}|sdd.archiveVerdicts is GitHub only' \
-           '{"archiveBypassReviewers":true}|sdd.archiveBypassReviewers is Azure DevOps only' \
-           '{"host":"azure-devops","archiveBypassReviewers":"yes"}|archiveBypassReviewers must be true or false' \
-           '{"host":"azure-devops","specDiffComment":false}|sdd.specDiffComment false is GitHub only'; do
-    echo "{\"sdd\":${bad%%|*}}" > "$rc/package.json"
-    expect_exit 3 node "$rc/scripts/sdd/sdd-config.mjs" --json
-    grep -qF -- "${bad#*|}" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "not reported: ${bad#*|}"; }
-done
-echo '{"sdd":{"host":"azure-devops","specDiffComment":false,"statuses":false,"archiveVerdicts":[]}}' > "$rc/package.json"
-expect_exit 3 node "$rc/scripts/sdd/sdd-config.mjs" --json
-# A host-only setting at its default says nothing the other host can't honor: accepted, the
-# same rule for every one of them.
-echo '{"sdd":{"host":"azure-devops","statuses":false,"archiveVerdicts":[],"archiveBypassReviewers":false,"specDiffComment":true}}' > "$rc/package.json"
-node "$rc/scripts/sdd/sdd-config.mjs" --json >/dev/null || fail "a valid Azure DevOps config refused"
-echo '{"sdd":{"host":"github","archiveBypassReviewers":false}}' > "$rc/package.json"
-node "$rc/scripts/sdd/sdd-config.mjs" --json >/dev/null || fail "archiveBypassReviewers at its default refused on GitHub"
-echo '{"sdd":{"host":"azure-devops","archiveBypassReviewers":true}}' > "$rc/package.json"
-[ "$(node "$rc/scripts/sdd/sdd-config.mjs" archiveBypassReviewers)" = true ] || fail "archiveBypassReviewers not read"
-pass "settings: host, and host-only settings on the wrong host are errors"
-
-# --- Azure DevOps: sdd-azure.mjs -----------------------------------------------------------
-AZ="$rc/scripts/sdd/sdd-azure.mjs"
-node_in() { (cd "$1" && shift && node "$@"); }
-for pair in \
-    'https://dev.azure.com/org/My%20Project/_git/My%20Repo|{"organization":"https://dev.azure.com/org","project":"My Project","repository":"My Repo"}' \
-    'https://org@dev.azure.com/org/Proj/_git/repo|{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' \
-    'https://org.visualstudio.com/DefaultCollection/Proj/_git/repo|{"organization":"https://org.visualstudio.com","project":"Proj","repository":"repo"}' \
-    'git@ssh.dev.azure.com:v3/org/Proj/repo|{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' \
-    'org@vs-ssh.visualstudio.com:v3/org/Proj/repo|{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' \
-    'ssh://git@ssh.dev.azure.com:22/v3/org/Proj/repo|{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' \
-    'https://dev.azure.com/org/_git/repo|{"organization":"https://dev.azure.com/org","project":"repo","repository":"repo"}' \
-    'https://org.visualstudio.com/DefaultCollection/_git/repo|{"organization":"https://org.visualstudio.com","project":"repo","repository":"repo"}' \
-    'https://org.visualstudio.com/_git/repo|{"organization":"https://org.visualstudio.com","project":"repo","repository":"repo"}' \
-    'https://ORG.VisualStudio.com/Proj/_git/repo.git|{"organization":"https://org.visualstudio.com","project":"Proj","repository":"repo"}'; do
-    got="$(node "$AZ" remote "${pair%%|*}")" || fail "remote: ${pair%%|*}"
-    [ "$got" = "${pair#*|}" ] || fail "remote ${pair%%|*}: $got"
-done
-# Hosts anywhere but the host, and names that could break an argument, are refused.
-for url in 'https://evil/x@ssh.dev.azure.com:v3/a/b/c' https://foodev.azure.com/org/p/_git/r \
-           https://git.example.com/dev.azure.com/org/p/_git/r 'https://dev.azure.com/org/a%2Fb/_git/r' \
-           'https://dev.azure.com/org/p/_git/r?x=1' 'https://dev.azure.com/org/p/_git/%0Ar' http://dev.azure.com/org/p/_git/r \
-           https://org.visualstudio.com/Coll/Proj/_git/r; do
-    expect_exit 1 node "$AZ" remote "$url"
-done
-# With no argument: origin as git uses it, then as configured.
-rr="$(fresh_repo)"
-expect_exit 1 node_in "$rr" "$AZ" remote
-grep -q 'no origin remote' "$TMP_ROOT/out" || fail "remote without an origin"
-git -C "$rr" remote add origin https://dev.azure.com/org/Proj/_git/repo
-[ "$(node_in "$rr" "$AZ" remote)" = '{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' ] || fail "remote from origin"
-git -C "$rr" config "url.$rr.insteadOf" https://dev.azure.com/org/Proj/_git/repo
-[ "$(node_in "$rr" "$AZ" remote)" = '{"organization":"https://dev.azure.com/org","project":"Proj","repository":"repo"}' ] || fail "remote from a rewritten origin"
-expect_exit 2 node "$AZ" remote a b
-expect_exit 1 node "$AZ" remote https://github.com/o/r.git
-expect_exit 2 node "$AZ" bogus
+# --- Azure DevOps: the JSON the stub az below serves ---------------------------------------
+# sdd-azure.mjs's own rules (remote, pr, policies, complete-body, installed) and sdd-config.mjs's
+# host settings are unit tests: scripts/unit/sdd-azure.test.mjs and sdd-config.test.mjs.
+AZ="$T/sdd-azure.mjs"
 sha_a=1111111111111111111111111111111111111111
+sha_b=2222222222222222222222222222222222222222
 # The target commit a PR's merge was computed against (lastMergeTargetCommit).
 tgt_a=3333333333333333333333333333333333333333
 REPO_ID=aaaaaaaa-0000-0000-0000-000000000001 PROJ_ID=bbbbbbbb-0000-0000-0000-000000000002
@@ -1245,45 +1126,6 @@ pr_json() {
     ' "$@"
 }
 export REPO_ID PROJ_ID sha_a tgt_a
-pr_check() { pr_json "$@" | node "$AZ" pr --default main --project 'my project' --repository REPO; }
-out="$(pr_check)" || { echo "$out"; fail "a good archive PR refused"; }
-[ "$out" = "$(printf 'head=%s\ntarget=%s\nsource=refs/heads/archive/x\nrepository_id=%s\nproject_id=%s\npr=ok' "$sha_a" "$tgt_a" "$REPO_ID" "$PROJ_ID")" ] || fail "pr output: $out"
-refused() { # problem text, field/value pairs
-    local want="$1"; shift
-    expect_exit 1 pr_check "$@"
-    grep -qF -- "$want" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "pr did not say: $want"; }
-    grep -qx 'pr=refused' "$TMP_ROOT/out" || fail "pr did not end with pr=refused"
-}
-refused 'from a fork' forkSource '{"repository":{}}'
-refused 'not refs/heads/main' targetRefName '"refs/heads/release"'
-refused '(a conflict, or a failed merge)' mergeStatus '"conflicts"'
-refused 'not active' status '"completed"'
-refused 'is a draft' isDraft true
-refused 'auto-complete is set (by Ann)' autoCompleteSetBy '{"displayName":"Ann"}'
-refused 'belongs to Other/repo, not my project/REPO' repository "{\"id\":\"$REPO_ID\",\"name\":\"repo\",\"project\":{\"id\":\"$PROJ_ID\",\"name\":\"Other\"}}"
-refused 'no last merge source commit' lastMergeSourceCommit '{"commitId":"abc"}'
-refused 'no last merge target commit' lastMergeTargetCommit null
-refused 'no last merge target commit' lastMergeTargetCommit '{"commitId":"abc\narchive-pr: completed"}'
-# A branch name git allows but a shell would expand is never passed on.
-for ref in 'refs/heads/archive/$(id)' 'refs/heads/archive/`id`' 'refs/heads/a..b' 'refs/pull/1/head' 'refs/heads/-x'; do
-    refused 'named in safe characters' sourceRefName "\"$ref\""
-done
-# A merge still being computed is a wait, not a refusal.
-expect_exit 4 pr_check mergeStatus '"queued"'
-grep -qx 'pr=wait' "$TMP_ROOT/out" || fail "a queued merge is not a wait"
-expect_exit 4 pr_check mergeStatus '"notSet"'
-expect_exit 2 node "$AZ" pr --default main
-expect_exit 2 node "$AZ" pr --default main --project p --repository r --default main
-# Untrusted text never forms a pipeline logging command: ##vso[, ##[ and :: are broken, as the
-# other scripts break them.
-refused 'not active' status '"##vso[task.setvariable variable=x]1 ##VSO[x] ##[group]y ::error::z"'
-! grep -qiE '##vso\[|##\[|::' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a logging command reached the output"; }
-grep -qF 'the PR is #\u0023vso[task.setvariable variable=x]1 #\u0023VSO[x] #\u0023[group]y :\u003aerror:\u003az, not active' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the status not shown, escaped"; }
-# The default branch is held to the source branch's rule: no .., //, trailing / or .lock.
-for name in 'a..b' 'a//b' 'main/' 'main.lock'; do
-    expect_exit 2 node "$AZ" pr --default "$name" --project p --repository r
-done
-pass "sdd-azure pr: this repository, no fork, no auto-complete, safe source, queued is a wait"
 pol() { # type id, status[, blocking[, settings JSON[, context JSON]]]: an evaluation as az prints it
     # The settings default is set apart: bash 3.2 (macOS) keeps the backslash in "${4:-{\}}".
     local settings="${4:-}" context="${5:-}"
@@ -1299,201 +1141,9 @@ mpol() { # settings JSON[, enabled]: a "Require a merge strategy" configuration 
 }
 MR=fa4e907d-c16b-4a4c-9dfa-4906e5d171dd BUILD=0609b952-1397-4640-95ec-e00a01b2c241 MS=fa4e907d-c16b-4a4c-9dfa-4916e5d171ab
 RR=fd2167ab-b0be-447a-8ec8-39368250530e STATUS_POLICY=cbdc66da-9728-4af8-aada-9a5a32e4a226
-policies_state() { printf '%s' "$1" | node "$AZ" policies | tail -n 1; }
-[ "$(policies_state "[$(pol $MR approved),$(pol $BUILD approved)]")" = policies=approved ] || fail "approved policies"
-# An unmet Minimum reviewers reads queued (no votes yet) or rejected (a vote against). Only
-# queued is the reviewer count alone: rejected, or any other status, blocks, so it is never
-# the state a bypass can apply to.
-[ "$(policies_state "[$(pol $MR queued),$(pol $BUILD approved),$(pol other rejected false)]")" = policies=reviewers ] || fail "reviewers only, queued"
-[ "$(policies_state "[$(pol $MR rejected),$(pol $BUILD approved)]")" = policies=blocked ] || fail "a rejected reviewer policy is not blocked"
-[ "$(policies_state "[$(pol $MR broken)]")" = policies=blocked ] || fail "a broken reviewer policy is not blocked"
-# A build's expiry is read strictly: an approved build that doesn't say whether it expired is
-# bad input, never approved. A build not yet run may carry no context.
-printf '[%s]' "$(pol $BUILD approved true '{}' null)" > "$TMP_ROOT/pol-noexpiry"
-expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-noexpiry"
-grep -q 'no boolean context.isExpired' "$TMP_ROOT/out" || fail "an approved build without isExpired not refused"
-[ "$(policies_state "[$(pol $BUILD queued true '{}' null)]")" = policies=pending ] || fail "a queued build without a context"
-[ "$(policies_state "[$(pol $MR queued),$(pol $BUILD running)]")" = policies=pending ] || fail "a running build is pending"
-[ "$(policies_state "[$(pol $BUILD queued)]")" = policies=pending ] || fail "a queued build is pending"
-[ "$(policies_state "[$(pol $MR approved),$(pol $BUILD rejected)]")" = policies=blocked ] || fail "a failed build blocks"
-# Waiting changes nothing for any policy but a build.
-[ "$(policies_state "[$(pol $RR queued)]")" = policies=blocked ] || fail "a queued Required reviewers policy is not blocked"
-[ "$(policies_state "[$(pol $STATUS_POLICY running)]")" = policies=blocked ] || fail "a running status policy is not blocked"
-[ "$(policies_state "[$(pol $BUILD approved true '{}' '{"isExpired":true}')]")" = policies=blocked ] || fail "an expired build is not blocked"
-[ "$(policies_state "{\"value\":[$(pol $BUILD notApplicable)]}")" = policies=approved ] || fail "the REST shape"
-[ "$(policies_state '[]')" = policies=none ] || fail "no evaluations is not none"
-printf 'not json' > "$TMP_ROOT/pol-bad"
-expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-bad"
-# A missing isBlocking never reads as non-blocking.
-printf '[{"configuration":{"isEnabled":true,"type":{"id":"%s"}},"status":"rejected"}]' "$BUILD" > "$TMP_ROOT/pol-noblock"
-expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-noblock"
-grep -q 'no boolean configuration.isBlocking' "$TMP_ROOT/out" || fail "a missing isBlocking not refused"
-# Attack: nor one that only looks like a boolean, or null.
-for blocking in '"true"' '"false"' 0 null; do
-    printf '[{"configuration":{"isBlocking":%s,"isEnabled":true,"type":{"id":"%s"}},"status":"rejected"}]' "$blocking" "$BUILD" > "$TMP_ROOT/pol-noblock"
-    expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-noblock"
-    grep -q 'no boolean configuration.isBlocking' "$TMP_ROOT/out" || fail "isBlocking $blocking not refused"
-done
-# A list as long as the page az was asked for may be cut short. BOM-prefixed input reads.
-printf '[%s,%s]' "$(pol $BUILD approved)" "$(pol $MR approved)" > "$TMP_ROOT/pol-two"
-expect_exit 3 node "$AZ" policies --page-size 2 "$TMP_ROOT/pol-two"
-grep -q 'too many to read as one complete list' "$TMP_ROOT/out" || fail "a full page read as complete"
-{ printf '\357\273\277'; cat "$TMP_ROOT/pol-two"; } > "$TMP_ROOT/pol-bom"
-[ "$(node "$AZ" policies --page-size 3 "$TMP_ROOT/pol-bom" | tail -n 1)" = policies=approved ] || fail "BOM-prefixed policies"
-pass "sdd-azure: policy states, strictly read; pending only for a build"
-
-# complete-body: the PR's head and reviewers, the policies, the branch's merge policies and the
-# settings decide.
-pr_votes() { # head, reviewers JSON, target (default $tgt_a)
-    printf '{"status":"active","lastMergeSourceCommit":{"commitId":"%s"},"lastMergeTargetCommit":{"commitId":"%s"},"reviewers":%s}' "$1" "${3:-$tgt_a}" "${2:-[]}"
-}
-sdd_complete() { # policies JSON, PR JSON, more args (merge policies from $CB_MP, default none)
-    printf '%s' "$2" > "$TMP_ROOT/cb-pr.json"
-    printf '%s' "${CB_MP:-[]}" > "$TMP_ROOT/cb-mp.json"
-    printf '%s' "$1" | node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --pr "$TMP_ROOT/cb-pr.json" --policies - --merge-policies "$TMP_ROOT/cb-mp.json" "${@:3}"
-}
 body_check() { # body, JS condition on b (the body)
     printf '%s' "$1" | node -e 'const b = JSON.parse(require("fs").readFileSync(0, "utf8")); if (!(eval(process.argv[1]))) { process.exit(1) }' "$2"
 }
-echo '{"sdd":{"host":"azure-devops"}}' > "$rc/package.json"
-out="$(sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)" --message 'Archive x')" || { echo "$out"; fail "complete-body refused approved policies"; }
-body_check "$out" "b.status === 'completed' && b.lastMergeSourceCommit.commitId === '$sha_a'" || fail "not pinned: $out"
-body_check "$out" "b.completionOptions.bypassPolicy === undefined && b.completionOptions.mergeCommitMessage === 'Archive x'" || fail "options: $out"
-body_check "$out" "b.completionOptions.mergeStrategy === 'squash' && b.completionOptions.deleteSourceBranch === true && b.completionOptions.transitionWorkItems === false" || fail "defaults: $out"
-out="$(sdd_complete '[]' "$(pr_votes $sha_a)")" || { echo "$out"; fail "a branch without policies refused"; }
-body_check "$out" "b.completionOptions.bypassPolicy === undefined && b.completionOptions.mergeCommitMessage === undefined" || fail "no policies: $out"
-sha_b=2222222222222222222222222222222222222222
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_b)"
-grep -q "head is no longer $sha_a" "$TMP_ROOT/out" || fail "a moved head not refused"
-# The target too: a PR whose merge Azure DevOps computed against another commit of the default
-# branch than the verified one never completes.
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a '[]' $sha_b)"
-grep -q "merge was computed against $sha_b, not $tgt_a" "$TMP_ROOT/out" || fail "a moved target not refused"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" '{"status":"active","lastMergeSourceCommit":{"commitId":"'"$sha_a"'"}}'
-grep -q "merge was computed against nothing, not $tgt_a" "$TMP_ROOT/out" || fail "a PR without a target commit not refused"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" '{"status":"active","lastMergeSourceCommit":{"commitId":"'"$sha_a"'"},"lastMergeTargetCommit":{"commitId":"x\n- forged"}}'
-[ "$(grep -c '^- ' "$TMP_ROOT/out")" = 1 ] || { cat "$TMP_ROOT/out"; fail "a target commit id with a line break forged a line"; }
-# A vote against, or a required reviewer who hasn't approved, refuses in every policy state.
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a '[{"displayName":"Ann","vote":-10}]')"
-grep -q 'Ann voted Reject' "$TMP_ROOT/out" || fail "a Reject vote with approved policies completed"
-expect_exit 1 sdd_complete '[]' "$(pr_votes $sha_a '[{"displayName":"Bo","vote":-5}]')"
-grep -q 'Bo voted Waiting for author' "$TMP_ROOT/out" || fail "a Waiting-for-author vote with no policies completed"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a '[{"displayName":"Cy","vote":0,"isRequired":true}]')"
-grep -q "Cy is a required reviewer and hasn't approved" "$TMP_ROOT/out" || fail "an unapproved required reviewer not refused"
-sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a '[{"displayName":"Cy","vote":10,"isRequired":true},{"displayName":"Di","vote":0,"isRequired":null}]')" >/dev/null \
-    || fail "an approving required reviewer refused"
-expect_exit 1 sdd_complete "[$(pol $MR queued)]" "$(pr_votes $sha_a)"
-grep -q 'needs a review' "$TMP_ROOT/out" || fail "reviewers without --bypass-reviewers"
-expect_exit 1 sdd_complete "[$(pol $MR queued)]" "$(pr_votes $sha_a)" --bypass-reviewers
-grep -q 'archiveBypassReviewers is not true' "$TMP_ROOT/out" || fail "a bypass without the setting"
-expect_exit 1 sdd_complete "[$(pol $MR queued),$(pol $BUILD rejected)]" "$(pr_votes $sha_a)" --bypass-reviewers
-grep -q "policies are blocked" "$TMP_ROOT/out" || fail "a blocked PR not refused as blocked"
-expect_exit 1 sdd_complete "[$(pol $BUILD running)]" "$(pr_votes $sha_a)"
-grep -q "policies are pending" "$TMP_ROOT/out" || fail "a pending PR not refused as pending"
-# Reviewers are read strictly: no reviewers list, or a vote that isn't a number, is bad input,
-# never "no objection".
-expect_exit 3 sdd_complete "[$(pol $MR approved)]" '{"status":"active","lastMergeSourceCommit":{"commitId":"'"$sha_a"'"},"lastMergeTargetCommit":{"commitId":"'"$tgt_a"'"}}'
-grep -q "reviewers must be an array" "$TMP_ROOT/out" || fail "a PR without reviewers not refused"
-for reviewer in '{"displayName":"Ann"}' '{"displayName":"Ann","vote":"-10"}' '{"displayName":"Ann","vote":null}'; do
-    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
-    grep -q "a reviewer's vote must be a number" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a vote that isn't a number read as none: $reviewer"; }
-done
-# Attack: a vote Azure DevOps never sends (a 1, a 0.5, a huge one) is bad input, never a
-# required reviewer's approval; nor is an isRequired that isn't a boolean ever read as false.
-for reviewer in '{"displayName":"Ann","vote":1,"isRequired":true}' '{"displayName":"Ann","vote":0.5,"isRequired":true}' \
-                '{"displayName":"Ann","vote":1e308,"isRequired":true}' '{"displayName":"Ann","vote":-1}' '{"displayName":"Ann","vote":11}'; do
-    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
-    grep -q "a reviewer's vote must be 10, 5, 0, -5 or -10" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unknown vote accepted: $reviewer"; }
-done
-for required in '"true"' 1 '{}'; do
-    # Built apart: bash 3.2 (macOS) brace-expands \"-escaped JSON nested in "$(...)".
-    reviewer='{"displayName":"Cy","vote":0,"isRequired":'"$required"'}'
-    expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "[$reviewer]")"
-    grep -q "isRequired must be a boolean" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a non-boolean isRequired read as not required: $required"; }
-done
-# A vote against still refuses, naming the reviewer, when another reviewer's entry is bad
-# input, in either order; bad input alone stays bad input.
-for reviewers in '[{"displayName":"Ann","vote":-10},{"displayName":"Bo","vote":1}]' '[{"displayName":"Bo","vote":"x"},{"displayName":"Ann","vote":-10}]'; do
-    expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a "$reviewers")"
-    grep -q 'Ann voted Reject' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a Reject hidden by another reviewer's bad input: $reviewers"; }
-done
-echo '{"sdd":{"host":"azure-devops","archiveBypassReviewers":true}}' > "$rc/package.json"
-out="$(sdd_complete "[$(pol $MR queued),$(pol $BUILD approved)]" "$(pr_votes $sha_a '[{"displayName":"Ann","vote":0},{"displayName":"Bo","vote":5}]')" --bypass-reviewers)" \
-    || { echo "$out"; fail "an allowed bypass refused"; }
-body_check "$out" "b.completionOptions.bypassPolicy === true && b.lastMergeSourceCommit.commitId === '$sha_a' && b.completionOptions.bypassReason.includes('$sha_a')" || fail "allowed bypass body: $out"
-# A min-reviewer policy rejected by an explicit vote must not allow a bypass.
-expect_exit 1 sdd_complete "[$(pol $MR rejected),$(pol $BUILD approved)]" "$(pr_votes $sha_a '[{"displayName":"Ann","vote":-10}]')" --bypass-reviewers
-grep -q 'Ann voted Reject' "$TMP_ROOT/out" || fail "a Reject vote was bypassed"
-expect_exit 1 sdd_complete "[$(pol $MR rejected)]" "$(pr_votes $sha_a '[{"displayName":"Bo","vote":-5}]')" --bypass-reviewers
-grep -q 'Bo voted Waiting for author' "$TMP_ROOT/out" || fail "a Waiting-for-author vote was bypassed"
-# Nor past the target pin.
-expect_exit 1 sdd_complete "[$(pol $MR queued),$(pol $BUILD approved)]" "$(pr_votes $sha_a '[]' $sha_b)" --bypass-reviewers
-grep -q "merge was computed against $sha_b" "$TMP_ROOT/out" || fail "a bypass past a moved target"
-expect_exit 1 sdd_complete "[$(pol $MR queued)]" "$(pr_votes $sha_a '[{"displayName":"Cy","vote":0,"isRequired":true}]')" --bypass-reviewers
-grep -q 'required reviewer' "$TMP_ROOT/out" || fail "a bypass past an unapproved required reviewer"
-# --bypass-reviewers never adds a bypass that isn't needed.
-out="$(sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)" --bypass-reviewers)" || fail "approved with --bypass-reviewers refused"
-body_check "$out" "b.completionOptions.bypassPolicy === undefined" || fail "an unneeded bypass: $out"
-pass "complete-body: pinned, never past a vote against or an unapproved required reviewer, a bypass only when only the reviewer count is unmet"
-
-# The merge strategy: from the branch's policy configurations, the first that every "Require a
-# merge strategy" policy allows, squash first; named even under a bypass.
-strategy_of() { # merge-policy configurations JSON, policies JSON, more args
-    local saved="${CB_MP:-}"; CB_MP="$1"
-    sdd_complete "${2:-[]}" "$(pr_votes $sha_a)" "${@:3}" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).completionOptions.mergeStrategy)'
-    CB_MP="$saved"
-}
-[ "$(strategy_of '[]')" = squash ] || fail "no merge policy is not squash"
-# As BgvSites' policy reads: only the allowed strategy is listed.
-[ "$(strategy_of "[$(mpol '{"allowNoFastForward":true,"scope":[{"refName":"refs/heads/main","matchKind":"Exact"}]}')]")" = noFastForward ] || fail "a no-fast-forward-only policy"
-[ "$(strategy_of "[$(mpol '{"allowRebase":true,"allowSquash":true}')]")" = squash ] || fail "squash-or-rebase policy"
-[ "$(strategy_of "[$(mpol '{"allowRebaseMerge":true}')]")" = rebaseMerge ] || fail "semi-linear policy"
-[ "$(strategy_of "[$(mpol '{"useSquashMerge":true}')]")" = squash ] || fail "the policy's older squash-only form"
-[ "$(strategy_of "[$(mpol '{}')]")" = noFastForward ] || fail "a policy naming none is no-fast-forward"
-[ "$(strategy_of "[$(mpol '{"allowSquash":true,"allowRebase":true}'),$(mpol '{"allowRebase":true}')]")" = rebase ] || fail "two policies' common strategy"
-[ "$(strategy_of "[$(mpol '{"allowNoFastForward":true}' false)]")" = squash ] || fail "a disabled merge policy applied"
-# Evaluations carry their configuration: those read as configurations too.
-[ "$(strategy_of "[$(pol $MS approved true '{"allowRebase":true}')]")" = rebase ] || fail "a merge policy read from an evaluation"
-CB_MP="[$(mpol '{"allowSquash":true}'),$(mpol '{"allowRebase":true}')]"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)"
-grep -q 'no merge type in common' "$TMP_ROOT/out" || fail "disjoint merge policies not refused"
-CB_MP=''
-# A bypass under a restrictive policy still names the allowed strategy.
-[ "$(strategy_of "[$(mpol '{"allowRebase":true}')]" "[$(pol $MR queued)]" --bypass-reviewers)" = rebase ] || fail "a bypass ignored the merge policy"
-# The PR's own evaluations name every policy that applies to it, inherited or prefix-scoped
-# ones too: a merge policy there counts even when the branch's list misses it.
-[ "$(strategy_of '[]' "[$(pol $MR approved),$(pol $MS approved true '{"allowRebase":true}')]")" = rebase ] || fail "a merge policy in the PR's evaluations ignored"
-# A merge policy whose settings can't be read is bad input, never "anything goes".
-CB_MP="[$(mpol null)]"
-expect_exit 3 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)"
-grep -q 'merge-strategy policy has no settings' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "unreadable merge policy settings not refused"; }
-CB_MP=''
-pass "complete-body names the merge strategy the branch's policies allow"
-
-echo '{"sdd":{"host":"azure-devops","autoMerge":false}}' > "$rc/package.json"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)"
-grep -q 'autoMerge is false' "$TMP_ROOT/out" || fail "autoMerge false not honored"
-echo '{}' > "$rc/package.json"
-expect_exit 1 sdd_complete "[$(pol $MR approved)]" "$(pr_votes $sha_a)"
-grep -q 'not on Azure DevOps' "$TMP_ROOT/out" || fail "complete-body ran for a GitHub repo"
-echo '{"sdd":{"host":"azure-devops"}}' > "$rc/package.json"
-printf '[%s]' "$(pol $MR approved)" > "$TMP_ROOT/pol-ok"
-pr_votes $sha_a > "$TMP_ROOT/pr-ok"
-echo '[]' > "$TMP_ROOT/mp-ok"
-expect_exit 3 node "$AZ" complete-body --commit "$sha_a" --target abc --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok"
-grep -q -- '--target must be a full 40-character commit id' "$TMP_ROOT/out" || fail "a short target id not refused by name"
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok"
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --target "$tgt_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok"
-expect_exit 3 node "$AZ" complete-body --commit abc --target "$tgt_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok"
-grep -q 'full 40-character commit id' "$TMP_ROOT/out" || fail "a short commit id not refused by name"
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --commit "$sha_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok"
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok" --merge-policies "$TMP_ROOT/mp-ok" --message --bypass-reviewers
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --pr "$TMP_ROOT/pr-ok" --policies "$TMP_ROOT/pol-ok"
-expect_exit 2 node "$AZ" complete-body --commit "$sha_a" --target "$tgt_a" --pr - --policies - --merge-policies "$TMP_ROOT/mp-ok"
-pass "complete-body: settings, a bad commit id and usage errors"
-
-# installed: npm's record of the install against a lock, both ways.
-ri="$TMP_ROOT/installed" && mkdir -p "$ri/node_modules/@fission-ai/openspec"
 lock_entry() { # name, version, integrity
     printf '"node_modules/%s":{"version":"%s","resolved":"https://registry.npmjs.org/%s/-/x-%s.tgz","integrity":"%s","dev":true}' "$1" "$2" "$1" "$2" "$3"
 }
@@ -1509,68 +1159,17 @@ stamp_install() { # dir, record entries, installed OpenSpec version
     printf '{"name":"x","lockfileVersion":3,"requires":true,"packages":{%s}}\n' "$2" > "$1/node_modules/.package-lock.json"
     printf '{"name":"@fission-ai/openspec","version":"%s"}\n' "$3" > "$1/node_modules/@fission-ai/openspec/package.json"
 }
-installed_says() { # the problem line wanted (empty: ok)
-    local got=0
-    node "$AZ" installed "$ri" > "$TMP_ROOT/out" 2>&1 || got=$?
-    if [ -z "$1" ]; then
-        [ $got -eq 0 ] && [ "$(cat "$TMP_ROOT/out")" = installed=ok ] || { cat "$TMP_ROOT/out"; fail "installed: not ok"; }
-    else
-        [ $got -eq 1 ] && [ "$(tail -n 1 "$TMP_ROOT/out")" = installed=mismatch ] || { cat "$TMP_ROOT/out"; fail "installed: not a mismatch ($1)"; }
-        grep -qxF -- "- $1" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "installed did not say: $1"; }
-    fi
-}
-lock_file "$ri" "$OS_GOOD,$DEP_GOOD"
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD" 1.14.1
-installed_says ''
-[ "$(node_in "$ri" "$AZ" installed)" = installed=ok ] || fail "installed does not default to the current directory"
-stamp_install "$ri" "$OS_GOOD" 1.14.1
-installed_says "dep: the lock pins it, but it isn't installed"
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD,$(lock_entry extra 1.0.0 sha512-x)" 1.14.1
-installed_says "extra: installed, but package-lock.json doesn't name it"
-stamp_install "$ri" "$OS_GOOD,$(lock_entry dep 9.9.9 sha512-dep)" 1.14.1
-installed_says "dep: installed version 9.9.9, the lock pins 1.0.0"
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD" 1.15.0
-installed_says "@fission-ai/openspec's package.json says 1.15.0, the lock pins 1.14.1"
-rm "$ri/node_modules/@fission-ai/openspec/package.json"
-installed_says "@fission-ai/openspec's package.json says none, the lock pins 1.14.1"
-# Optional and peer packages the lock pins may be left out (another platform's binaries).
-lock_file "$ri" "$OS_GOOD,$DEP_GOOD,\"node_modules/fsevents\":{\"version\":\"2.0.0\",\"optional\":true},\"node_modules/p\":{\"version\":\"1.0.0\",\"peer\":true}"
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD" 1.14.1
-installed_says ''
-# The same tarball from another registry URL (a mirror) is the same package; another integrity
-# isn't. Where the lock pins no integrity, the URL is what identifies it.
-stamp_install "$ri" "$OS_GOOD,\"node_modules/dep\":{\"version\":\"1.0.0\",\"resolved\":\"https://feed.example/dep-1.0.0.tgz\",\"integrity\":\"sha512-dep\"}" 1.14.1
-installed_says ''
-lock_file "$ri" "$OS_GOOD,\"node_modules/dep\":{\"version\":\"1.0.0\",\"resolved\":\"https://registry.npmjs.org/dep/-/x-1.0.0.tgz\"}"
-installed_says "dep: installed resolved https://feed.example/dep-1.0.0.tgz, the lock pins https://registry.npmjs.org/dep/-/x-1.0.0.tgz"
-lock_file "$ri" "$OS_GOOD,$DEP_GOOD"
-stamp_install "$ri" "$OS_GOOD,\"node_modules/dep\":{\"version\":\"1.0.0\",\"integrity\":\"sha512-dep\",\"link\":true}" 1.14.1
-installed_says "dep: installed link true, the lock pins none"
-lock_file "$ri" "\"node_modules/dep\":{\"version\":\"1.0.0\",\"integrity\":\"sha512-dep\"}"
-stamp_install "$ri" "\"node_modules/dep\":{\"version\":\"1.0.0\",\"integrity\":\"sha512-dep\"}" 1.14.1
-installed_says "package-lock.json pins no @fission-ai/openspec"
-# Untrusted text from the record stays on one line; an inherited property is never a pin.
-lock_file "$ri" "$OS_GOOD,$DEP_GOOD"
-stamp_install "$ri" "$OS_GOOD,$(lock_entry dep '1.0.0\ninstalled=ok' sha512-dep)" 1.14.1
-[ "$(node "$AZ" installed "$ri" | grep -c '^installed=')" = 1 ] || fail "a version with a line break forged a line"
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD,\"__proto__\":{\"version\":\"1.0.0\"}" 1.14.1
-installed_says "__proto__: installed, but package-lock.json doesn't name it"
-# --lock reads another file; a missing lock or record is a mismatch, a lock without packages bad input.
-stamp_install "$ri" "$OS_GOOD,$DEP_GOOD" 1.14.1
-cp "$ri/package-lock.json" "$TMP_ROOT/other-lock.json" && rm "$ri/package-lock.json"
-installed_says "there is no lock file ($ri/package-lock.json)"
-node "$AZ" installed --lock "$TMP_ROOT/other-lock.json" "$ri" >/dev/null || fail "installed --lock"
-mv "$TMP_ROOT/other-lock.json" "$ri/package-lock.json"
-mv "$ri/node_modules/.package-lock.json" "$TMP_ROOT/record.json"
-installed_says "node_modules has no record of an npm install (node_modules/.package-lock.json)"
-mv "$TMP_ROOT/record.json" "$ri/node_modules/.package-lock.json"
-echo '{"lockfileVersion":1,"dependencies":{}}' > "$TMP_ROOT/v1-lock.json"
-expect_exit 3 node "$AZ" installed --lock "$TMP_ROOT/v1-lock.json" "$ri"
-grep -q 'has no packages object (lockfileVersion 2 or later)' "$TMP_ROOT/out" || fail "a lockfileVersion 1 lock not explained"
-expect_exit 2 node "$AZ" installed a b
-expect_exit 2 node "$AZ" installed --x
-expect_exit 2 node "$AZ" installed --lock
-pass "sdd-azure installed: npm's record against the lock, both ways, by integrity, and its usage"
+# The unit tests drive run() in-process; once here, the real process: standard input, the
+# printed lines and the exit status.
+[ "$(printf '[%s]' "$(pol $BUILD approved)" | node "$AZ" policies -)" = policies=approved ] || fail "policies from standard input"
+printf '[%s]' "$(pol $BUILD rejected)" > "$TMP_ROOT/pol-rejected"
+expect_exit 1 node "$AZ" policies "$TMP_ROOT/pol-rejected"
+[ "$(tail -n 1 "$TMP_ROOT/out")" = policies=blocked ] || { cat "$TMP_ROOT/out"; fail "a failed build not blocked"; }
+printf 'not json' > "$TMP_ROOT/pol-bad"
+expect_exit 3 node "$AZ" policies "$TMP_ROOT/pol-bad"
+grep -q '^sdd-azure: .* is not valid JSON' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "bad input not reported"; }
+expect_exit 2 node "$AZ" bogus
+pass "sdd-azure.mjs and sdd-config.mjs run as commands: standard input, the lines printed, the exit status"
 
 # --- Azure DevOps: sdd-azure-pr.sh, against a stub az and a real origin ----------------------
 # An origin holds the default branch with one active change, and its archive branch. A clean

@@ -195,8 +195,15 @@ function isMain() {
   }
 }
 
-if (isMain()) {
-  const args = process.argv.slice(2)
+/**
+ * The command line: its exit status, its lines written with io.out and io.err (default: the
+ * process's own streams).
+ * @param {string[]} argv
+ * @param {{ out: (line: string) => void, err: (line: string) => void }} [io]
+ * @returns {number}
+ */
+export function run(argv, io = { out: x => console.log(x), err: x => console.error(x) }) {
+  const args = [...argv]
   let root = TRUSTED_ROOT
   if (args[0] === '--root') {
     if (args.length < 2) {
@@ -207,26 +214,31 @@ if (isMain()) {
     }
   }
   if (args.length !== 1 || !(args[0] === '--json' || args[0] in DEFAULTS)) {
-    console.error(`usage: sdd-config.mjs [--root <dir>] <${Object.keys(DEFAULTS).join('|')}|--json>`)
-    process.exit(2)
+    io.err(`usage: sdd-config.mjs [--root <dir>] <${Object.keys(DEFAULTS).join('|')}|--json>`)
+    return 2
   }
   let config
   try {
     config = readConfig(root)
   } catch (error) {
-    console.error(`sdd-config: ${error instanceof Error ? error.message : error}`)
-    process.exit(3)
+    io.err(`sdd-config: ${error instanceof Error ? error.message : error}`)
+    return 3
   }
   const key = args[0]
   if (key === '--json') {
-    console.log(JSON.stringify(config, null, 2))
+    io.out(JSON.stringify(config, null, 2))
   } else if (key === 'tools') {
-    console.log(config.tools.join(','))
+    io.out(config.tools.join(','))
   } else if (key === 'archiveVerdicts') {
     for (const x of config.archiveVerdicts) {
-      console.log(`${x.workflow}\t${x.line}`)
+      io.out(`${x.workflow}\t${x.line}`)
     }
   } else {
-    console.log(String(config[/** @type {keyof typeof DEFAULTS} */ (key)]))
+    io.out(String(config[/** @type {keyof typeof DEFAULTS} */ (key)]))
   }
+  return 0
+}
+
+if (isMain()) {
+  process.exitCode = run(process.argv.slice(2))
 }

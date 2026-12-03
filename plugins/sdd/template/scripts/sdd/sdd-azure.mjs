@@ -656,11 +656,14 @@ function fullPage(input, pageSize, what) {
   }
 }
 
-/** @param {string} source */
-function readJson(source) {
+/**
+ * @param {string} source a file, or - for standard input
+ * @param {Io} io
+ */
+function readJson(source, io) {
   let text
   try {
-    text = readFileSync(source === '-' ? 0 : source, 'utf8')
+    text = source === '-' ? io.stdin() : readFileSync(source, 'utf8')
   } catch (error) {
     throw new InputError(`cannot read ${source}: ${error instanceof Error ? error.message : error}`)
   }
@@ -689,10 +692,23 @@ const USAGE = `usage: sdd-azure.mjs remote [<url>]
        sdd-azure.mjs complete-body --commit <sha> --target <sha> --pr <file> --policies <file>
                                    --merge-policies <file> [--bypass-reviewers] [--message <text>]`
 
-/** @param {string[]} args */
-function main(args) {
+/**
+ * Where main reads and writes: the process's own streams, or a test's.
+ * @typedef {{ out: (line: string) => void, err: (line: string) => void, stdin: () => string, cwd?: string, root?: string }} Io
+ */
+
+/** @returns {Io} */
+function processIo() {
+  return { out: x => console.log(x), err: x => console.error(x), stdin: () => readFileSync(0, 'utf8') }
+}
+
+/**
+ * @param {string[]} args
+ * @param {Io} io
+ */
+function main(args, io) {
   const usage = () => {
-    console.error(USAGE)
+    io.err(USAGE)
     return 2
   }
   const [cmd, ...rest] = args
@@ -707,22 +723,22 @@ function main(args) {
       // Azure Repos URL when an alias or a mirror rewrites it.
       for (const args of [['remote', 'get-url', 'origin'], ['config', '--get', 'remote.origin.url']]) {
         try {
-          urls.push(execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))
+          urls.push(execFileSync('git', args, { cwd: io.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))
         } catch {
           // no such remote, or no such setting
         }
       }
       if (urls.length === 0) {
-        console.log('- this repository has no origin remote')
+        io.out('- this repository has no origin remote')
         return 1
       }
     }
     const remote = urls.map(parseRemote).find(x => x !== null)
     if (remote === undefined) {
-      console.log('- origin is not an Azure Repos remote')
+      io.out('- origin is not an Azure Repos remote')
       return 1
     }
-    console.log(JSON.stringify(remote))
+    io.out(JSON.stringify(remote))
     return 0
   }
   if (cmd === 'find-archive') {
@@ -734,10 +750,10 @@ function main(args) {
     if (!ok || args.includes('--after') || (after !== null && (after === undefined || after === '-' || after.startsWith('--')))) {
       return usage()
     }
-    const list = readJson(file)
+    const list = readJson(file, io)
     fullPage(list, pageSize, 'open PRs')
     if (after !== null) {
-      const more = readJson(after)
+      const more = readJson(after, io)
       const past = Array.isArray(more) ? more : /** @type {any} */ (more)?.value
       if (!Array.isArray(past)) {
         throw new InputError('the list past the first page must be a JSON array')
@@ -748,10 +764,10 @@ function main(args) {
     }
     const ids = findArchivePrs(list)
     for (const id of ids) {
-      console.log(`pr=${id}`)
+      io.out(`pr=${id}`)
     }
     if (ids.length === 0) {
-      console.log('pr=none')
+      io.out('pr=none')
     }
     return 0
   }
@@ -774,20 +790,20 @@ function main(args) {
     if (!opts['--default'] || !opts['--project'] || !opts['--repository'] || !isSafeBranch(opts['--default'])) {
       return usage()
     }
-    const result = checkPr(readJson(file), { defaultBranch: opts['--default'], project: opts['--project'], repository: opts['--repository'] })
+    const result = checkPr(readJson(file, io), { defaultBranch: opts['--default'], project: opts['--project'], repository: opts['--repository'] })
     for (const x of result.problems) {
-      console.log(`- ${x}`)
+      io.out(`- ${x}`)
     }
     if (result.state === 'ok') {
-      console.log(`head=${result.head}`)
-      console.log(`target=${result.target}`)
-      console.log(`source=${result.source}`)
-      console.log(`repository_id=${result.repositoryId}`)
-      console.log(`project_id=${result.projectId}`)
+      io.out(`head=${result.head}`)
+      io.out(`target=${result.target}`)
+      io.out(`source=${result.source}`)
+      io.out(`repository_id=${result.repositoryId}`)
+      io.out(`project_id=${result.projectId}`)
     } else if (result.state === 'wait') {
-      console.log('- the PR\'s merge is still being computed: read it again shortly')
+      io.out('- the PR\'s merge is still being computed: read it again shortly')
     }
-    console.log(`pr=${result.state}`)
+    io.out(`pr=${result.state}`)
     return result.state === 'ok' ? 0 : result.state === 'wait' ? 4 : 1
   }
   if (cmd === 'policies') {
@@ -795,13 +811,13 @@ function main(args) {
     if (!ok) {
       return usage()
     }
-    const list = readJson(file)
+    const list = readJson(file, io)
     fullPage(list, pageSize, 'policy evaluations')
     const { state, unmet } = judgePolicies(list)
     for (const x of unmet) {
-      console.log(x)
+      io.out(x)
     }
-    console.log(`policies=${state}`)
+    io.out(`policies=${state}`)
     return state === 'approved' || state === 'none' ? 0 : 1
   }
   if (cmd === 'installed') {
@@ -817,7 +833,7 @@ function main(args) {
     if (args.length > 1 || (args.length === 1 && args[0].startsWith('--'))) {
       return usage()
     }
-    const dir = args[0] ?? '.'
+    const dir = args[0] ?? io.cwd ?? '.'
     lockFile = lockFile ?? join(dir, 'package-lock.json')
     const recordFile = join(dir, 'node_modules', '.package-lock.json')
     const packageFile = join(dir, OPENSPEC, 'package.json')
@@ -829,15 +845,15 @@ function main(args) {
       problems = ['node_modules has no record of an npm install (node_modules/.package-lock.json)']
     } else {
       problems = installProblems({
-        lock: readJson(lockFile),
-        installed: readJson(recordFile),
-        openspecVersion: existsSync(packageFile) ? readJson(packageFile)?.version : undefined,
+        lock: readJson(lockFile, io),
+        installed: readJson(recordFile, io),
+        openspecVersion: existsSync(packageFile) ? readJson(packageFile, io)?.version : undefined,
       })
     }
     for (const x of problems) {
-      console.log(`- ${x}`)
+      io.out(`- ${x}`)
     }
-    console.log(`installed=${problems.length === 0 ? 'ok' : 'mismatch'}`)
+    io.out(`installed=${problems.length === 0 ? 'ok' : 'mismatch'}`)
     return problems.length === 0 ? 0 : 1
   }
   if (cmd === 'complete-body') {
@@ -863,34 +879,44 @@ function main(args) {
     if (!opts['--commit'] || !opts['--target'] || !opts['--pr'] || !opts['--policies'] || !opts['--merge-policies'] || stdin > 1) {
       return usage()
     }
-    const config = readConfig()
+    const config = readConfig(io.root)
     const result = completeBody({
       commit: opts['--commit'],
       target: opts['--target'],
-      pr: readJson(opts['--pr']),
-      policies: readJson(opts['--policies']),
-      mergePolicies: readJson(opts['--merge-policies']),
+      pr: readJson(opts['--pr'], io),
+      policies: readJson(opts['--policies'], io),
+      mergePolicies: readJson(opts['--merge-policies'], io),
       bypassReviewers,
       message: opts['--message'] ?? null,
       config,
     })
     if ('refused' in result) {
-      console.log(`- not completing: ${result.refused}`)
+      io.out(`- not completing: ${result.refused}`)
       return 1
     }
-    console.log(JSON.stringify(result.body, null, 2))
+    io.out(JSON.stringify(result.body, null, 2))
     return 0
   }
   return usage()
 }
 
-if (isMain()) {
-  let code
+/**
+ * The command line: its exit status, with bad input (exit 3) reported on io.err. io.cwd is where
+ * `remote` asks git for origin, io.root the checkout whose package.json `complete-body` reads
+ * (both default to this process's).
+ * @param {string[]} args
+ * @param {Io} [io]
+ * @returns {number}
+ */
+export function run(args, io = processIo()) {
   try {
-    code = main(process.argv.slice(2))
+    return main(args, io)
   } catch (error) {
-    console.error(`sdd-azure: ${error instanceof Error ? error.message : error}`)
-    code = 3
+    io.err(`sdd-azure: ${error instanceof Error ? error.message : error}`)
+    return 3
   }
-  process.exit(code)
+}
+
+if (isMain()) {
+  process.exit(run(process.argv.slice(2)))
 }
