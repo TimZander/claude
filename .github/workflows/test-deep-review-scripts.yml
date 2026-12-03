@@ -43,8 +43,12 @@ jobs:
           else
             echo "workitem-read.sh not on this branch yet - skipping"
           fi
+      - name: sdd-mode.sh syntax check
+        run: bash -n plugins/deep-review/scripts/sdd-mode.sh
       - name: resolve-pr smoke test
         run: bash plugins/deep-review/scripts/test_resolve-pr.sh
+      - name: sdd-mode smoke test
+        run: bash plugins/deep-review/scripts/test_sdd-mode.sh
       - name: workitem-read smoke test
         run: |
           if [ -f plugins/deep-review/scripts/test_workitem-read.sh ]; then
