@@ -45,9 +45,6 @@ test('clean_plainText_isUnchanged', () => {
   assert.equal(got, text)
 })
 
-/** The git variables that would let git find a repository from a directory outside one. */
-const GIT_LOCATORS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_CEILING_DIRECTORIES']
-
 /**
  * Runs main() from a fresh temp directory that git can't place in any checkout, even when the
  * temp folder sits inside one or the tests run from a git hook: GIT_DIR and GIT_WORK_TREE are
@@ -63,7 +60,8 @@ const GIT_LOCATORS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_CEILING_DIRECTORIES']
  */
 async function mainOutsideGit(t, argv) {
   const dir = tempDir(t)
-  const saved = GIT_LOCATORS.map(x => [x, process.env[x]])
+  // The git variables that would let git find a repository from a directory outside one.
+  const saved = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_CEILING_DIRECTORIES'].map(x => [x, process.env[x]])
   delete process.env.GIT_DIR
   delete process.env.GIT_WORK_TREE
   process.env.GIT_CEILING_DIRECTORIES = dirname(dir)
@@ -74,8 +72,7 @@ async function mainOutsideGit(t, argv) {
     const errors = t.mock.method(console, 'error', () => {})
     process.chdir(dir)
     const code = await main(typeof argv === 'function' ? argv(dir) : argv)
-    const lines = (/** @type {typeof out} */ m) => m.mock.calls.map(x => String(x.arguments[0]))
-    return { code, out: lines(out), errors: lines(errors), dir }
+    return { code, out: printed(out), errors: printed(errors), dir }
   } finally {
     process.chdir(before)
     for (const [name, value] of saved) {
@@ -88,33 +85,28 @@ async function mainOutsideGit(t, argv) {
   }
 }
 
-// Each is a bad command line for one reason. All of them exit 2 with the usage text and no verdict
-// line, without looking for the repository.
-const BAD_COMMAND_LINES = [
-  ['noCommand', []],
-  ['unknownCommand', ['bogus']],
-  ['inheritedPropertyName', ['toString']],
-  ['pinWithoutChange', ['pin']],
-  ['pinWithTwoChanges', ['pin', 'a', 'b']],
-  ['checkWithoutRev', ['check']],
-  ['checkWithEmptyRev', ['check', '--rev', '']],
-  ['checkWithExtraArgument', ['check', '--rev', 'HEAD', 'extra']],
-  ['checkWithUnknownOption', ['check', '--rev', 'HEAD', '--bogus']],
-  ['gateWithoutDir', ['gate', '--change', 'add-x']],
-  ['gateWithoutChange', ['gate', '--dir', '.']],
-  ['requirementsWithoutBase', ['requirements', '--result', 'HEAD']],
-  ['requirementsWithoutResult', ['requirements', '--base', 'HEAD']],
-  ['specDiffWithoutOut', ['spec-diff', '--base', 'HEAD', '--result', 'HEAD']],
-  ['specDiffWithoutBase', ['spec-diff', '--result', 'HEAD', '--out', 'diff.md']],
-]
+/**
+ * The first argument of each call to a mocked console method, as text.
+ * @param {{ mock: { calls: { arguments: unknown[] }[] } }} method
+ * @returns {string[]}
+ */
+function printed(method) {
+  return method.mock.calls.map(x => String(x.arguments[0]))
+}
 
-for (const [name, argv] of BAD_COMMAND_LINES) {
-  test(`main_${name}OutsideGit_exitsWithUsage`, async t => {
+/**
+ * Declares main_<scenario>OutsideGit_exitsWithUsage: the command line given is bad for one reason,
+ * so main() exits 2 with the usage text and no verdict line, without looking for the repository.
+ * @param {string} scenario
+ * @param {string[]} argv
+ */
+function usageTest(scenario, argv) {
+  test(`main_${scenario}OutsideGit_exitsWithUsage`, async t => {
     // Arrange
     const USAGE_EXIT = 2
 
     // Act
-    const got = await mainOutsideGit(t, /** @type {string[]} */ (argv))
+    const got = await mainOutsideGit(t, argv)
 
     // Assert
     assert.equal(got.code, USAGE_EXIT)
@@ -122,6 +114,38 @@ for (const [name, argv] of BAD_COMMAND_LINES) {
     assert.deepEqual(got.out, [])
   })
 }
+
+usageTest('noCommand', [])
+usageTest('unknownCommand', ['bogus'])
+usageTest('inheritedPropertyName', ['toString'])
+usageTest('pinWithoutChange', ['pin'])
+usageTest('pinWithEmptyChange', ['pin', ''])
+usageTest('pinWithTwoChanges', ['pin', 'a', 'b'])
+usageTest('pinWithOptionItDoesNotTake', ['pin', '--rev', 'HEAD', 'add-x'])
+usageTest('checkWithoutRev', ['check'])
+usageTest('checkWithEmptyRev', ['check', '--rev', ''])
+usageTest('checkWithExtraArgument', ['check', '--rev', 'HEAD', 'extra'])
+usageTest('checkWithUnknownOption', ['check', '--rev', 'HEAD', '--bogus'])
+usageTest('checkWithOptionItDoesNotTake', ['check', '--rev', 'HEAD', '--out', 'diff.md'])
+usageTest('gateWithoutDir', ['gate', '--change', 'add-x'])
+usageTest('gateWithoutChange', ['gate', '--dir', '.'])
+usageTest('gateWithRepoOption', ['gate', '-C', '.', '--dir', '.', '--change', 'add-x'])
+usageTest('requirementsWithoutBase', ['requirements', '--result', 'HEAD'])
+usageTest('requirementsWithoutResult', ['requirements', '--base', 'HEAD'])
+usageTest('specDiffWithoutOut', ['spec-diff', '--base', 'HEAD', '--result', 'HEAD'])
+usageTest('specDiffWithoutBase', ['spec-diff', '--result', 'HEAD', '--out', 'diff.md'])
+
+test('main_validGateWithCliRootOutsideGit_getsPastUsage', async t => {
+  // Arrange
+  const USAGE_EXIT = 2
+
+  // Act
+  const got = await mainOutsideGit(t, dir => ['gate', '--cli-root', dir, '--dir', dir, '--change', 'add-x'])
+
+  // Assert
+  assert.notEqual(got.code, USAGE_EXIT)
+  assert.doesNotMatch(got.errors.join(' '), /^usage:/)
+})
 
 test('main_validPinOutsideGit_exitsInternalError', async t => {
   // Arrange

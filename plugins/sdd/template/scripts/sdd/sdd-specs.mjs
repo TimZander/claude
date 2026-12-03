@@ -1107,6 +1107,8 @@ export async function main(argv) {
  * @typedef {object} Command
  * @property {number} positional how many positional arguments it takes
  * @property {string[]} required the options it can't run without
+ * @property {string[]} optional the other options it takes, besides --cli-root, which every
+ *   command takes
  * @property {boolean} findsRepo whether it resolves -C (default: the current directory) to its
  *   repository's root before it runs
  * @property {string | null} verdict the name on its last line, `<verdict>: success|failure|...`
@@ -1119,12 +1121,27 @@ export async function main(argv) {
  * @type {Readonly<Record<string, Command>>}
  */
 const COMMANDS = Object.freeze({
-  pin: { positional: 1, required: [], findsRepo: true, verdict: null, run: (env, p) => cmdPin(env, p[0]) },
-  check: { positional: 0, required: ['--rev'], findsRepo: true, verdict: 'base-pins', run: (env, _, o) => cmdCheck(env, o['--rev']) },
-  gate: { positional: 0, required: ['--dir', '--change'], findsRepo: false, verdict: null, run: (env, _, o) => cmdGate(env, o['--dir'], o['--change']) },
+  pin: { positional: 1, required: [], optional: ['-C'], findsRepo: true, verdict: null, run: (env, p) => cmdPin(env, p[0]) },
+  check: {
+    positional: 0,
+    required: ['--rev'],
+    optional: ['-C'],
+    findsRepo: true,
+    verdict: 'base-pins',
+    run: (env, _, o) => cmdCheck(env, o['--rev']),
+  },
+  gate: {
+    positional: 0,
+    required: ['--dir', '--change'],
+    optional: [],
+    findsRepo: false,
+    verdict: null,
+    run: (env, _, o) => cmdGate(env, o['--dir'], o['--change']),
+  },
   requirements: {
     positional: 0,
     required: ['--base', '--result'],
+    optional: ['-C'],
     findsRepo: true,
     verdict: 'requirements-through-change',
     run: (env, _, o) => cmdRequirements(env, o['--base'], o['--result']),
@@ -1132,6 +1149,7 @@ const COMMANDS = Object.freeze({
   'spec-diff': {
     positional: 0,
     required: ['--base', '--result', '--out'],
+    optional: ['-C'],
     findsRepo: true,
     verdict: 'main-spec-diff',
     run: (env, _, o) => cmdSpecDiff(env, o['--base'], o['--result'], o['--out']),
@@ -1139,8 +1157,8 @@ const COMMANDS = Object.freeze({
 })
 
 /**
- * The command a command line names, if it is a known one with every argument it needs (a
- * required option given as an empty string doesn't count); otherwise null.
+ * The command a command line names, if it is a known one with every argument it needs and no
+ * option it doesn't take; otherwise null. An empty string doesn't count as an argument.
  * @param {string | undefined} command
  * @param {string[]} positional
  * @param {Record<string, string>} opts
@@ -1151,7 +1169,12 @@ function commandFor(command, positional, opts) {
     return null
   }
   const spec = COMMANDS[command]
-  return positional.length === spec.positional && spec.required.every(x => Boolean(opts[x])) ? spec : null
+  const takes = [...spec.required, ...spec.optional, '--cli-root']
+  const valid = positional.length === spec.positional
+    && positional.every(x => x !== '')
+    && spec.required.every(x => Boolean(opts[x]))
+    && Object.keys(opts).every(x => takes.includes(x))
+  return valid ? spec : null
 }
 
 function usage() {
