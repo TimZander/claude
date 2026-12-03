@@ -440,11 +440,17 @@ Re-run `/sdd:init`. Then:
 ```
 node --test "plugins/sdd/scripts/unit/*.test.mjs"
 bash plugins/sdd/scripts/test_sdd.sh
+bash plugins/sdd/scripts/test_sdd.sh init optout
 ```
 
-The unit tests run the scripts' pure rules in-process, in seconds on any platform: the Azure
-DevOps PR, policy, completion and install checks (`sdd-azure.mjs`), the settings
-(`sdd-config.mjs`), which bash npm scripts run through (`bash.mjs`) and the GitHub reporter
-(`sdd-github.mjs`). The smoke test runs the installer and the installed scripts against real
-git repos and a stub OpenSpec CLI, offline. CI runs both on Linux and macOS
-(`test-sdd-scripts.yml`).
+The unit tests (Node 22, for `--test` with a glob) run the scripts' pure rules in-process, in
+seconds: the Azure DevOps remote, PR, policy, completion, archive-PR and install checks
+(`sdd-azure.mjs`), the settings (`sdd-config.mjs`), which bash npm scripts run through
+(`bash.mjs`), the GitHub reporter (`sdd-github.mjs`) and the log-text cleaning (`sdd-specs.mjs`).
+
+The smoke test runs the installer and the installed scripts against real git repos and a stub
+OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharing `lib.sh`):
+`test_sdd.sh` runs every area, or the ones named, prints each one's `ok:` lines and how long it
+took, and `--list` names them. On Windows, Git Bash starts processes slowly, so run the area
+you changed rather than all of them; the `symlinks` area prints `skip:` there unless `ln -s`
+makes real links. CI runs both on Linux and macOS (`test-sdd-scripts.yml`).

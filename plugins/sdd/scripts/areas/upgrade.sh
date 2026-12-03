@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# sdd smoke test, area upgrade: a repository set up by 0.3.6 upgrades.
+# Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh upgrade
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+# --- GitHub: a repository set up by 0.3.6 upgrades with nothing but plugin files changed ------
+# Set up by the real 0.3.6 installer when this checkout has its commit (CI fetches full
+# history), else by a stand-in: this installer, minus the files 0.3.6 didn't have.
+ru="$(fresh_repo)" && git -C "$ru" remote add origin https://github.com/o/r.git
+V036=de0c05a
+if git -C "$SCRIPT_DIR" cat-file -e "$V036^{commit}" 2>/dev/null; then
+    mkdir -p "$TMP_ROOT/sdd-0.3.6" && git -C "$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)" archive "$V036" plugins/sdd | tar -x -C "$TMP_ROOT/sdd-0.3.6"
+    bash "$TMP_ROOT/sdd-0.3.6/plugins/sdd/scripts/sdd-init.sh" --repo "$ru" --no-install >/dev/null
+    grep -qx 0.3.6 "$ru/.claude/sdd-version" || fail "the 0.3.6 installer didn't install 0.3.6"
+else
+    echo "note: $V036 isn't in this checkout; the 0.3.6 upgrade test uses a stand-in"
+    bash "$INIT" --repo "$ru" --no-install >/dev/null
+    rm "$ru/scripts/sdd/sdd-azure.mjs" "$ru/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$ru/.claude/sdd-version"
+fi
+echo '{}' > "$ru/package-lock.json"
+git -C "$ru" add -A && git -C "$ru" commit -q -m "sdd 0.3.6"
+out="$(bash "$INIT" --repo "$ru" --no-install)"
+printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' || { echo "$out"; fail "the upgrade's host"; }
+[ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
+printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
+printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
+# Only plugin-owned files change: settings, CLAUDE.md, .gitignore and the workflow don't, and
+# package.json only where 0.4.7 moves sdd's own npm scripts to bash.mjs.
+# (The stand-in above is this installer, so its package.json has nothing to move.)
+if ! git -C "$ru" diff --quiet -- package.json; then
+    git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
+node -e '
+  const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
+  const moved = { openspec: "scripts/sdd/openspec.sh", "spec:validate": "scripts/sdd/openspec.sh validate --all --strict", "spec:check": "scripts/sdd/check-specs.sh" }
+  for (const [key, value] of Object.entries(moved)) {
+    if (before.scripts[key] !== `bash ${value}` || after.scripts[key] !== `node scripts/sdd/bash.mjs ${value}`) { throw new Error(`scripts["${key}"]: ${before.scripts[key]} -> ${after.scripts[key]}`) }
+    delete before.scripts[key]; delete after.scripts[key]
+  }
+  if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
+    ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts to bash.mjs"
+fi
+changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|package\.json$)' || true)"
+[ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
+[ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"
+pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed"
+
+# A repository set up by 0.3.6 whose origin is Azure Repos moves to Azure DevOps, with a warning;
+# with GitHub-only settings, it is refused rather than left with settings every script rejects.
+setup_036() { # repo
+    if [ -d "$TMP_ROOT/sdd-0.3.6/plugins/sdd" ]; then
+        bash "$TMP_ROOT/sdd-0.3.6/plugins/sdd/scripts/sdd-init.sh" --repo "$1" --no-install --host github >/dev/null 2>&1 \
+            || bash "$TMP_ROOT/sdd-0.3.6/plugins/sdd/scripts/sdd-init.sh" --repo "$1" --no-install >/dev/null
+    else
+        bash "$INIT" --repo "$1" --no-install --host github >/dev/null
+        rm "$1/scripts/sdd/sdd-azure.mjs" "$1/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$1/.claude/sdd-version"
+        node -e 'const f = process.argv[1], p = JSON.parse(require("fs").readFileSync(f, "utf8")); delete p.sdd; require("fs").writeFileSync(f, JSON.stringify(p, null, 2) + "\n")' "$1/package.json"
+    fi
+    echo '{}' > "$1/package-lock.json"
+}
+ra36="$(fresh_repo)" && setup_036 "$ra36"
+git -C "$ra36" remote add origin https://dev.azure.com/org/Proj/_git/repo
+out="$(bash "$INIT" --repo "$ra36" --no-install)" || { echo "$out"; fail "an Azure-origin 0.3.6 repository did not upgrade"; }
+printf '%s\n' "$out" | grep -q 'warning: this repository was set up for GitHub, and its origin is Azure Repos: moving it to Azure DevOps' || { echo "$out"; fail "the move to Azure DevOps was silent"; }
+grep -q '"host": "azure-devops"' "$ra36/package.json" || fail "the moved repository records no host"
+[ -f "$ra36/.azure-pipelines/sdd-checks.yml" ] || fail "the moved repository has no pipeline"
+rb36="$(fresh_repo)" && setup_036 "$rb36"
+git -C "$rb36" remote add origin https://dev.azure.com/org/Proj/_git/repo
+node -e 'const f = process.argv[1], p = JSON.parse(require("fs").readFileSync(f, "utf8")); p.sdd = { statuses: true }; require("fs").writeFileSync(f, JSON.stringify(p, null, 2) + "\n")' "$rb36/package.json"
+expect_exit 1 bash "$INIT" --repo "$rb36" --no-install
+grep -q 'sets GitHub-only sdd settings (statuses)' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "GitHub-only settings not refused on the move"; }
+grep -q '"host"' "$rb36/package.json" && fail "a refused move still recorded a host"
+bash "$INIT" --repo "$rb36" --no-install --host github >/dev/null || fail "--host github did not keep a GitHub repository with an Azure origin"
+# A GitHub-only setting written at its default moves with the repository: Azure DevOps honors it.
+rd36="$(fresh_repo)" && setup_036 "$rd36"
+git -C "$rd36" remote add origin https://dev.azure.com/org/Proj/_git/repo
+node -e 'const f = process.argv[1], p = JSON.parse(require("fs").readFileSync(f, "utf8")); p.sdd = { specDiffComment: true, statuses: false }; require("fs").writeFileSync(f, JSON.stringify(p, null, 2) + "\n")' "$rd36/package.json"
+out="$(bash "$INIT" --repo "$rd36" --no-install)" || { echo "$out"; fail "settings at their defaults refused on the move"; }
+node "$rd36/scripts/sdd/sdd-config.mjs" host >/dev/null || fail "the moved repository's settings are invalid"
+node -e 'const f = process.argv[1], p = JSON.parse(require("fs").readFileSync(f, "utf8")); p.sdd = { specDiffComment: false }; delete p.sdd.host; require("fs").writeFileSync(f, JSON.stringify(p, null, 2) + "\n")' "$rb36/package.json"
+expect_exit 1 bash "$INIT" --repo "$rb36" --no-install
+grep -q 'sets GitHub-only sdd settings (specDiffComment)' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "specDiffComment false not refused on the move"; }
+# An Azure DevOps Server origin stays GitHub, and says so.
+rserver="$(fresh_repo)" && git -C "$rserver" remote add origin https://tfs.example.com/tfs/Coll/Proj/_git/repo
+out="$(bash "$INIT" --repo "$rserver" --no-install --no-ci)"
+printf '%s\n' "$out" | grep -q 'warning: origin looks like Azure DevOps Server' || { echo "$out"; fail "an Azure DevOps Server origin set up silently"; }
+pass "an Azure-origin 0.3.6 repository moves to Azure DevOps with a warning, or is refused with GitHub-only settings"
