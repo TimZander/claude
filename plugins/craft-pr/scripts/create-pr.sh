@@ -153,7 +153,7 @@ else
         for r in "${SDD_REASONS[@]}"; do
             case "$r" in
                 archive-only)           echo "  - It only archives OpenSpec changes. Run /sdd:archive-pr instead: it checks the archive is mechanical and merges it." >&2 ;;
-                archive-not-mechanical) echo "  - It looks like an archive but failed a check ($(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_ARCHIVE_NOTE=//p')). Archives never tick tasks; redo it with /sdd:archive-pr." >&2 ;;
+                archive-not-mechanical) echo "  - It looks like an archive but failed a check ($(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_ARCHIVE_NOTE=//p')). An archive only moves a change, unedited; redo it with /sdd:archive-pr." >&2 ;;
                 archive-in-change)      echo "  - It carries an OpenSpec change AND archives one. Never archive inside a change's own PR: remove the archive move, and archive after merge with /sdd:archive-pr." >&2 ;;
                 specs-edited)           echo "  - It edits openspec/specs/ directly. Requirements change only through a change: revert those edits and put them in the change's delta." >&2 ;;
                 *)                      echo "  - $r" >&2 ;;

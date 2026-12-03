@@ -70,7 +70,7 @@ It prints `KEY=value` lines; its header documents them. Act on them in this orde
 3. **`SDD_BLOCK` has any other reason:** the branch breaks a rule of the spec-driven workflow. Show each reason with its fix:
    - `archive-in-change` — a change PR also archives a change. Never archive inside a change's own PR: remove the archive move, and archive after merge with /sdd:archive-pr.
    - `specs-edited` — `openspec/specs/` is edited directly. Requirements change only through a change: revert those edits and put them in the change's delta.
-   - `archive-not-mechanical` — an archive failed a check (`SDD_ARCHIVE_NOTE`); archives never tick tasks. Redo it with /sdd:archive-pr.
+   - `archive-not-mechanical` — an archive failed a mechanical check (`SDD_ARCHIVE_NOTE` says which); an archive only moves a change, unedited. Redo it with /sdd:archive-pr.
 
    **With `--create`:** stop here — `create-pr.sh` would refuse anyway (exit 3), and nothing has been pushed. **Without `--create`:** put the warning at the top of your reply, then continue crafting; the user opens the PR themselves.
 4. **`SDD_MODE=sdd`:** a spec-driven change. Continue, and apply the SDD additions in Steps 4 and 6. Keep the `SDD_REQ`, `SDD_SCENARIO`, `SDD_OPEN_TASK` and `SDD_ADR` lines; those steps use them. Read the change's `proposal.md` (`openspec/changes/<SDD_CHANGES>/proposal.md`) for its motivation.
