@@ -453,4 +453,5 @@ OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharin
 `test_sdd.sh` runs every area, or the ones named, prints each one's `ok:` lines and how long it
 took, and `--list` names them. On Windows, Git Bash starts processes slowly, so run the area
 you changed rather than all of them; the `symlinks` area prints `skip:` there unless `ln -s`
-makes real links. CI runs both on Linux and macOS (`test-sdd-scripts.yml`).
+makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
+each area as its own job on Linux and macOS, and on Windows the `npm-scripts` area.
