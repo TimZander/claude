@@ -53,6 +53,28 @@ If there are no commits ahead of `origin/<base>`, stop immediately and tell the 
 
 If the `--stat` output lists any file under `docs/handoffs/`, the branch still adds a handoff note (the handoff plugin's disposable resume notes, which must not merge into `<base>`). Stop and tell the user: "This branch still adds a handoff note: <paths>. Resume it with /pickup (which deletes it), or remove it with `git rm` and commit, then run /craft-pr again."
 
+## Step 1b: Spec-driven (SDD) check
+
+After Step 1's fetch has finished, find and run the plugin's `sdd-pr.sh` in one Bash call (substitute the resolved `<base>`):
+
+```bash
+SDD=$(find ~/.claude -name sdd-pr.sh -path "*/craft-pr/*" -type f 2>/dev/null | head -1)
+echo "SDD_SCRIPT=$SDD"
+[ -n "$SDD" ] && bash "$SDD" --base 'origin/<base>'
+```
+
+It prints `KEY=value` lines; its header documents them. Act on them in this order:
+
+1. **No script, a non-zero exit, or `SDD_REPO=false` (or absent):** not a spec-driven branch, or the check could not run. Carry on exactly as below, with no SDD changes. If the check failed, say so in one line.
+2. **`SDD_BLOCK` contains `archive-only`:** the branch only archives OpenSpec changes. Stop and tell the user: "This branch only archives OpenSpec changes. Run /sdd:archive-pr instead — it checks the archive is mechanical and merges it." Craft nothing.
+3. **`SDD_BLOCK` has any other reason:** the branch breaks a rule of the spec-driven workflow. Show each reason with its fix:
+   - `archive-in-change` — a change PR also archives a change. Never archive inside a change's own PR: remove the archive move, and archive after merge with /sdd:archive-pr.
+   - `specs-edited` — `openspec/specs/` is edited directly. Requirements change only through a change: revert those edits and put them in the change's delta.
+   - `archive-not-mechanical` — an archive failed a check (`SDD_ARCHIVE_NOTE`); archives never tick tasks. Redo it with /sdd:archive-pr.
+
+   **With `--create`:** stop here — `create-pr.sh` would refuse anyway (exit 3), and nothing has been pushed. **Without `--create`:** put the warning at the top of your reply, then continue crafting; the user opens the PR themselves.
+4. **`SDD_MODE=sdd`:** a spec-driven change. Continue, and apply the SDD additions in Steps 4 and 6. Keep the `SDD_REQ`, `SDD_SCENARIO`, `SDD_OPEN_TASK` and `SDD_ADR` lines; those steps use them. Read the change's `proposal.md` (`openspec/changes/<SDD_CHANGES>/proposal.md`) for its motivation.
+
 ## Step 2: Analyze the Changes
 
 Read every line of the diff carefully.
@@ -97,6 +119,19 @@ Write the description in markdown using exactly this structure:
 
 Bulleted list of the key changes, grouped logically. Each bullet should describe a meaningful change, not just list files. Keep it concise — a reviewer reads this to orient themselves before looking at the diff.
 
+## Spec change
+
+**Present only on a spec-driven change (Step 1b, `SDD_MODE=sdd`).** Otherwise omit this section entirely.
+
+**OpenSpec change:** `<SDD_CHANGES>`
+
+- **Added:** requirement names from `SDD_REQ` lines marked ADDED (capability in parentheses)
+- **Modified:** … MODIFIED
+- **Removed:** … REMOVED
+- **Renamed:** … RENAMED (new name)
+
+Omit a line whose list is empty. Then, if there are `SDD_ADR` lines, one line: **Decisions:** each ADR path as a link. If there are `SDD_OPEN_TASK` lines, one line: **Open tasks:** count and the task numbers.
+
 ## Breaking Changes
 
 **Present only if there are breaking changes.** If there are none, omit this section entirely.
@@ -139,6 +174,8 @@ Key scenarios to verify. Use checkboxes. Focus on cases that a reviewer should t
 - [ ] Regression check for related behavior
 
 Include at least one negative test case (verifying something is correctly rejected or handled on failure).
+
+On a spec-driven change, start with one checkbox per `SDD_SCENARIO` line (`Requirement — scenario`), then add any edge or negative cases the scenarios don't cover.
 ```
 
 ## Step 5: SQL Changeset (Interactive)
@@ -178,6 +215,15 @@ Output the full markdown description in a code block:
 ```
 
 **Verify the description is 4000 characters or fewer.** Count the characters in the description (not including the code fence). If it exceeds 4000, tighten the wording — shorten bullets, drop low-value test cases, and condense the summary — until it fits. State the final character count after the output.
+
+**On a spec-driven change (`SDD_MODE=sdd`), print these reminders after the description**, one line each, whether or not `--create` was passed. They never block.
+
+- **Code review:** run `/sdd:conformance-review <change>` — in a spec-driven repository it *is* the code review, in place of `/deep-review`.
+- **Spec review:** `/sdd:spec-review <change>` should have run on the change before any code was written.
+- **High-risk changes:** if this change decides what merges, handles secrets, or runs untrusted input, it also needs a full security review of its diff and an attack test (the inputs an attacker would use, each shown to be refused) before it merges.
+- **Archive after merge:** once this PR merges, archive the change in its own PR with `/sdd:archive-pr` — never in this one.
+
+If there are `SDD_OPEN_TASK` lines, also list them here: each needs ticking or `— not done: <reason>` on its line, and `--create` will ask before going ahead.
 
 **If the user did NOT pass `--create`**:
 1. Run `echo "OS=$(uname -s)"` to detect the user's operating system.
@@ -243,4 +289,6 @@ Always pass `--base "<base>"` with the resolved value from Step 0 (even when it 
   ```bash
   bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --skip-dirty-check --base "<base>" [--draft]
   ```
+- **Exit code 3** — The branch breaks a rule of the spec-driven workflow (the script's output says which, and how to fix it). Nothing was pushed. Report the message and stop; there is no override.
+- **Exit code 4** — The OpenSpec change has unticked tasks that give no reason. The body file was preserved. Show the tasks and use AskUserQuestion to ask whether to create the PR anyway or stop and fix `tasks.md` first. If they go ahead, re-run with `--accept-open-tasks` and the **same `--body-file` path**, keeping every flag from the previous run (`--base`, `--draft`, and `--skip-dirty-check` if it was already accepted). Exits 2 and 4 can each happen once; carry each accepted flag forward into the next re-run.
 - **Any other exit code** — An error occurred. Report the error message from the script output.
