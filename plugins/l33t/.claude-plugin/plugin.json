@@ -1,0 +1,7 @@
+{
+  "name": "l33t",
+  "description": "Render all assistant prose in l337 speak (h4x0r register) while preserving code, paths, command output, and safety warnings verbatim — three intensity levels",
+  "author": {
+    "name": "Tim Zander"
+  }
+}
