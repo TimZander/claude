@@ -65,8 +65,10 @@ doesn't carry over.
   wrong, with what to do differently.
 - **Never archive inside a change's own PR.** Archive after merge, in its own PR.
 - **Unticked tasks don't block.** A task may be left undone on purpose; say why on its line
-  (`- [ ] 4.1 … — not done: <reason>`). Nothing enforces that. CI lists a change PR's open tasks
-  (`tasks-open`) so a forgotten tick is fixed on the branch; the change archives as it merged,
+  (`- [ ] 4.1 … — not done: <reason>`). Nothing enforces that. Where CI runs `sdd-checks`, it
+  lists a change PR's open tasks (`tasks-open`) so a forgotten tick is fixed on the branch;
+  where nothing runs it (an Azure DevOps repository whose `sdd-checks` pipeline isn't wired up),
+  read the change's `tasks.md` yourself before opening the PR. The change archives as it merged,
   and the archive PR notes them. Never tick a task in an archive PR, and never tick one for work
   that wasn't done.
 - **Requirements change only through a change.** Never edit `openspec/specs/` by hand: CI's

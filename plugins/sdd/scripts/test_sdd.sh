@@ -434,6 +434,12 @@ for t in '**A UAT costs the owner as little time and attention as possible.**' '
 done
 pass "sdd-workflow.md keeps the UAT rule"
 
+# Open tasks without CI (0.4.9): the rule doesn't promise a tasks-open list nothing produces.
+grep -qF -- "where nothing runs it (an Azure DevOps repository whose \`sdd-checks\` pipeline isn't wired up)," "$WF" \
+    || fail "sdd-workflow.md lost the open-tasks-without-CI case"
+grep -qF -- "CI lists a change PR's open tasks" "$WF" && fail "sdd-workflow.md says CI always lists open tasks"
+pass "sdd-workflow.md covers open tasks where no CI runs sdd-checks"
+
 # Every plugin.json version has its README upgrade note.
 V=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../.claude-plugin/plugin.json")
 grep -qF -- "## Upgrading to $V" "$SCRIPT_DIR/../README.md" || fail "README has no '## Upgrading to $V' section"
@@ -2172,14 +2178,19 @@ db_ssh_with_config ssh.variant ssh
 pass "sdd-default-branch asks an ssh origin in batch mode, and leaves the user's own ssh settings alone"
 
 # start-work finds the default branch with the same two functions; a fix to one copy must
-# reach the other. Skipped until that plugin carries them. awk, not a sed range: macOS's sed
-# rejects /^name() {/,/^}/p.
-db_function() { awk -v head="$1() {" '$0 == head { p = 1 } p { print } p && $0 == "}" { exit }' "$2"; }
+# reach the other. Skipped until that plugin carries them.
 db_sw="$SCRIPT_DIR/../../start-work/scripts/start-work.sh"
+# db_function <name> <file>: prints that function's definition, from "<name>() {" to the
+# first line that starts with "}". Built without quotes nested inside "$(...)", which macOS's
+# bash 3.2 misreads.
+db_function() {
+    awk -v head="$1() {" '$0 == head { p = 1 } p { print } p && /^}/ { exit }' "$2"
+}
 if [ -f "$db_sw" ] && grep -q '^reported_branch_name() {' "$db_sw"; then
     for fn in reported_branch_name ask_origin_head; do
-        db_mine="$(db_function "$fn" "$DB")"
-        [ -n "$db_mine" ] && [ "$db_mine" = "$(db_function "$fn" "$db_sw")" ] \
+        db_mine=$(db_function "$fn" "$DB")
+        db_theirs=$(db_function "$fn" "$db_sw")
+        [ -n "$db_mine" ] && [ "$db_mine" = "$db_theirs" ] \
             || fail "$fn differs from plugins/start-work/scripts/start-work.sh"
     done
     pass "sdd-default-branch's functions match start-work's"

@@ -278,14 +278,21 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.4.9
+## Upgrading to 0.4.10
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
-repository needs re-running, and nothing sdd does changes: 0.4.9 gives `sdd-azure.mjs` and
+repository needs re-running, and nothing sdd does changes: 0.4.10 gives `sdd-azure.mjs` and
 `sdd-config.mjs` a `run(args, io)` function so the plugin's own unit tests can drive them
 in-process. They take the same arguments, print the same lines and exit with the same codes.
 `/sdd:init` copies the new versions into `scripts/sdd/` the next time it runs; the old ones keep
 working until then.
+
+## Upgrading to 0.4.9
+
+Update the plugin, then re-run `/sdd:init` in each repository to install 0.4.9's
+`.claude/sdd-workflow.md`. Its "Unticked tasks don't block" rule no longer says CI always lists a
+change PR's open tasks: where nothing runs `sdd-checks` (an Azure DevOps repository whose
+pipeline isn't wired up), the agent reads the change's `tasks.md` itself before opening the PR.
 
 ## Upgrading to 0.4.8
 
