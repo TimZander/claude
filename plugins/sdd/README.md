@@ -281,9 +281,12 @@ it, so sdd doesn't ship one.
 ## Upgrading to 0.4.11
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
-repository needs re-running: 0.4.11 makes `sdd-specs.mjs` check its command line before it looks
-for the repository, so an unknown command or missing argument exits 2 with the usage text even
-outside a git checkout, where it used to exit 3. A valid command line behaves as before.
+repository needs re-running: 0.4.11 makes `sdd-specs.mjs` check its command line before it reads
+`package.json` or looks for the repository. An unknown command, a missing required option or the
+wrong number of arguments now exits 2 with only the usage text wherever it runs. Before, outside a
+git checkout (or with `-C` naming a directory outside one), or with an invalid `sdd` setting in
+`package.json`, it exited 3, and `check`, `requirements` and `spec-diff` printed a
+`<verdict>: failure` line. A valid command line behaves as before.
 `/sdd:init` copies the new version into `scripts/sdd/` the next time it runs; the old one keeps
 working until then.
 
