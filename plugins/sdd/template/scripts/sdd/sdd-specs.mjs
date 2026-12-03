@@ -41,7 +41,8 @@
 // (default: the checkout this script is in). Every line that holds text from the specs starts
 // with `- ` and has workflow-command syntax broken, so it can't pass for a verdict.
 //
-// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error.
+// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error. A usage error is found
+// before anything is read, so it prints only the usage text: no verdict line.
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -1071,14 +1072,14 @@ export async function main(argv) {
     }
   }
   // Checked before anything reads the repository, so a bad command line exits 2 wherever it runs.
-  if (!isValidCall(command, positional, opts)) {
+  const spec = commandFor(command, positional, opts)
+  if (spec === null) {
     return usage()
   }
-  const verdictName = { check: 'base-pins', requirements: 'requirements-through-change', 'spec-diff': 'main-spec-diff' }[command]
   try {
     const config = readConfig()
     let repo = opts['-C'] ?? '.'
-    if (command !== 'gate') {
+    if (spec.findsRepo) {
       try {
         repo = git(repo, ['rev-parse', '--show-toplevel']).trim()
       } catch {
@@ -1090,52 +1091,67 @@ export async function main(argv) {
     const cliRoot = opts['--cli-root'] ?? TRUSTED_ROOT
     /** @type {Env} */
     const env = { repo, cliRoot, config, parser: () => (loaded ??= loadParser(cliRoot)) }
-    switch (command) {
-      case 'pin':
-        return await cmdPin(env, positional[0])
-      case 'check':
-        return await cmdCheck(env, opts['--rev'])
-      case 'gate':
-        return await cmdGate(env, opts['--dir'], opts['--change'])
-      case 'requirements':
-        return await cmdRequirements(env, opts['--base'], opts['--result'])
-      case 'spec-diff':
-        return await cmdSpecDiff(env, opts['--base'], opts['--result'], opts['--out'])
-      default:
-        return usage()
-    }
+    return await spec.run(env, positional, opts)
   } catch (error) {
     const message = error instanceof Error ? error.message.split('\n')[0] : String(error)
     console.error(`sdd-specs: ${message}`)
-    if (verdictName) {
+    if (spec.verdict) {
       item(`reason: ${message}`)
-      console.log(`${verdictName}: failure`)
+      console.log(`${spec.verdict}: failure`)
     }
     return 3
   }
 }
 
 /**
- * Whether a command line names a known command with the arguments it needs.
+ * @typedef {object} Command
+ * @property {number} positional how many positional arguments it takes
+ * @property {string[]} required the options it can't run without
+ * @property {boolean} findsRepo whether it resolves -C (default: the current directory) to its
+ *   repository's root before it runs
+ * @property {string | null} verdict the name on its last line, `<verdict>: success|failure|...`
+ * @property {(env: Env, positional: string[], opts: Record<string, string>) => Promise<number>} run
+ */
+
+/**
+ * Every command, with what its command line must hold. run() is only called with a command line
+ * commandFor() accepted, so the positional arguments and required options it reads are there.
+ * @type {Readonly<Record<string, Command>>}
+ */
+const COMMANDS = Object.freeze({
+  pin: { positional: 1, required: [], findsRepo: true, verdict: null, run: (env, p) => cmdPin(env, p[0]) },
+  check: { positional: 0, required: ['--rev'], findsRepo: true, verdict: 'base-pins', run: (env, _, o) => cmdCheck(env, o['--rev']) },
+  gate: { positional: 0, required: ['--dir', '--change'], findsRepo: false, verdict: null, run: (env, _, o) => cmdGate(env, o['--dir'], o['--change']) },
+  requirements: {
+    positional: 0,
+    required: ['--base', '--result'],
+    findsRepo: true,
+    verdict: 'requirements-through-change',
+    run: (env, _, o) => cmdRequirements(env, o['--base'], o['--result']),
+  },
+  'spec-diff': {
+    positional: 0,
+    required: ['--base', '--result', '--out'],
+    findsRepo: true,
+    verdict: 'main-spec-diff',
+    run: (env, _, o) => cmdSpecDiff(env, o['--base'], o['--result'], o['--out']),
+  },
+})
+
+/**
+ * The command a command line names, if it is a known one with every argument it needs (a
+ * required option given as an empty string doesn't count); otherwise null.
  * @param {string | undefined} command
  * @param {string[]} positional
  * @param {Record<string, string>} opts
+ * @returns {Command | null}
  */
-function isValidCall(command, positional, opts) {
-  switch (command) {
-    case 'pin':
-      return positional.length === 1
-    case 'check':
-      return positional.length === 0 && Boolean(opts['--rev'])
-    case 'gate':
-      return positional.length === 0 && Boolean(opts['--dir'] && opts['--change'])
-    case 'requirements':
-      return positional.length === 0 && Boolean(opts['--base'] && opts['--result'])
-    case 'spec-diff':
-      return positional.length === 0 && Boolean(opts['--base'] && opts['--result'] && opts['--out'])
-    default:
-      return false
+function commandFor(command, positional, opts) {
+  if (command === undefined || !Object.hasOwn(COMMANDS, command)) {
+    return null
   }
+  const spec = COMMANDS[command]
+  return positional.length === spec.positional && spec.required.every(x => Boolean(opts[x])) ? spec : null
 }
 
 function usage() {
