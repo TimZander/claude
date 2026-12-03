@@ -55,25 +55,22 @@ If the `--stat` output lists any file under `docs/handoffs/`, the branch still a
 
 ## Step 1b: Spec-driven (SDD) check
 
-After Step 1's fetch has finished, find and run the plugin's `sdd-pr.sh` in one Bash call (substitute the resolved `<base>`):
+After Step 1's fetch has finished, find and run the plugin's `sdd-pr.sh` in one Bash call (substitute the resolved `<base>`). When several installs exist, take the most recently modified, so it matches the `create-pr.sh` that Step 7a picks the same way:
 
 ```bash
-SDD=$(find ~/.claude -name sdd-pr.sh -path "*/craft-pr/*" -type f 2>/dev/null | head -1)
+SDD=$(find ~/.claude -name sdd-pr.sh -path "*/craft-pr/*" -type f -exec ls -t {} + 2>/dev/null | head -1)
 echo "SDD_SCRIPT=$SDD"
-[ -n "$SDD" ] && bash "$SDD" --base 'origin/<base>'
+[ -n "$SDD" ] && bash "$SDD" --base 'refs/remotes/origin/<base>'; echo "SDD_EXIT=$?"
 ```
 
-It prints `KEY=value` lines; its header documents them. Act on them in this order:
+It prints `KEY=value` lines; its header documents them. It judges **committed** content only (what a push sends), never uncommitted edits. Act on the **first** rule that matches:
 
-1. **No script, a non-zero exit, or `SDD_REPO=false` (or absent):** not a spec-driven branch, or the check could not run. Carry on exactly as below, with no SDD changes. If the check failed, say so in one line.
-2. **`SDD_BLOCK` contains `archive-only`:** the branch only archives OpenSpec changes. Stop and tell the user: "This branch only archives OpenSpec changes. Run /sdd:archive-pr instead — it checks the archive is mechanical and merges it." Craft nothing.
-3. **`SDD_BLOCK` has any other reason:** the branch breaks a rule of the spec-driven workflow. Show each reason with its fix:
-   - `archive-in-change` — a change PR also archives a change. Never archive inside a change's own PR: remove the archive move, and archive after merge with /sdd:archive-pr.
-   - `specs-edited` — `openspec/specs/` is edited directly. Requirements change only through a change: revert those edits and put them in the change's delta.
-   - `archive-not-mechanical` — an archive failed a mechanical check (`SDD_ARCHIVE_NOTE` says which); an archive only moves a change, unedited. Redo it with /sdd:archive-pr.
-
+1. **`SDD_BLOCK` contains `archive-only`** (whatever the exit code): the branch only archives OpenSpec changes. Stop and tell the user: "This branch only archives OpenSpec changes. Run /sdd:archive-pr instead — it checks the archive is mechanical and merges it." Craft nothing.
+2. **`SDD_BLOCK` has any other reason** (whatever the exit code): the branch breaks a rule of the spec-driven workflow. Show each `SDD_BLOCK_MSG` line as a bullet, verbatim; each says what is wrong and how to fix it.
    **With `--create`:** stop here — `create-pr.sh` would refuse anyway (exit 3), and nothing has been pushed. **Without `--create`:** put the warning at the top of your reply, then continue crafting; the user opens the PR themselves.
-4. **`SDD_MODE=sdd`:** a spec-driven change. Continue, and apply the SDD additions in Steps 4 and 6. Keep the `SDD_REQ`, `SDD_SCENARIO`, `SDD_OPEN_TASK` and `SDD_ADR` lines; those steps use them. Read the change's `proposal.md` (`openspec/changes/<SDD_CHANGES>/proposal.md`) for its motivation.
+3. **No script, a non-zero `SDD_EXIT`, or `SDD_REPO` not `true`:** not a spec-driven branch, or the check could not run. Carry on exactly as below, with no SDD changes. If the check could not run, say so in one line.
+4. **`SDD_MODE=sdd`:** a spec-driven change. Continue, and apply the SDD additions in Steps 4 and 6. Keep the `SDD_REQ`, `SDD_SCENARIO`, `SDD_OPEN_TASK` and `SDD_ADR` lines; those steps use them. `SDD_CHANGES` is a comma-separated list, usually of one name; it can be empty when the branch only edits change folders that were already open on the base. Read each listed change's `openspec/changes/<name>/proposal.md` for its motivation.
+5. **Anything else:** carry on with no SDD changes.
 
 ## Step 2: Analyze the Changes
 
@@ -123,14 +120,16 @@ Bulleted list of the key changes, grouped logically. Each bullet should describe
 
 **Present only on a spec-driven change (Step 1b, `SDD_MODE=sdd`).** Otherwise omit this section entirely.
 
-**OpenSpec change:** `<SDD_CHANGES>`
+**OpenSpec change:** each name in `SDD_CHANGES`, in backticks (several: one per line, and group the lines below by change)
 
 - **Added:** requirement names from `SDD_REQ` lines marked ADDED (capability in parentheses)
 - **Modified:** … MODIFIED
 - **Removed:** … REMOVED
 - **Renamed:** … RENAMED (new name)
 
-Omit a line whose list is empty. Then, if there are `SDD_ADR` lines, one line: **Decisions:** each ADR path as a link. If there are `SDD_OPEN_TASK` lines, one line: **Open tasks:** count and the task numbers.
+Omit a line whose list is empty. Then, if there are `SDD_ADR` lines, one line: **Decisions:** each ADR path as a link. If there are `SDD_OPEN_TASK` lines (`<change>|<task>`), one line: **Open tasks:** count and the task numbers.
+
+This section is never cut to meet the 4000-character limit; trim Test Cases and Changes first.
 
 ## Breaking Changes
 
@@ -223,7 +222,7 @@ Output the full markdown description in a code block:
 - **High-risk changes:** if this change decides what merges, handles secrets, or runs untrusted input, it also needs a full security review of its diff and an attack test (the inputs an attacker would use, each shown to be refused) before it merges.
 - **Archive after merge:** once this PR merges, archive the change in its own PR with `/sdd:archive-pr` — never in this one.
 
-If there are `SDD_OPEN_TASK` lines, also list them here: each needs ticking or `— not done: <reason>` on its line, and `--create` will ask before going ahead.
+If there are `SDD_OPEN_TASK` lines, also list them here as `<change>: <task>`: each needs ticking, or `- not done: <reason>` at the end of its line, committed; `--create` will ask before going ahead.
 
 **If the user did NOT pass `--create`**:
 1. Run `echo "OS=$(uname -s)"` to detect the user's operating system.
@@ -263,7 +262,7 @@ Combine the temp file write and script lookup in a single Bash call to avoid a s
 BODY_FILE=$(mktemp) && cat > "$BODY_FILE" << 'ENDOFBODY'
 <full PR description from Step 4 — nothing else>
 ENDOFBODY
-SCRIPT=$(find ~/.claude -name create-pr.sh -path "*/craft-pr/*" -type f 2>/dev/null | head -1)
+SCRIPT=$(find ~/.claude -name create-pr.sh -path "*/craft-pr/*" -type f -exec ls -t {} + 2>/dev/null | head -1)
 echo "BODY_FILE=$BODY_FILE"
 echo "SCRIPT=$SCRIPT"
 ```
@@ -289,6 +288,6 @@ Always pass `--base "<base>"` with the resolved value from Step 0 (even when it 
   ```bash
   bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --skip-dirty-check --base "<base>" [--draft]
   ```
-- **Exit code 3** — The branch breaks a rule of the spec-driven workflow (the script's output says which, and how to fix it). Nothing was pushed. Report the message and stop; there is no override.
+- **Exit code 3** — The branch breaks a rule of the spec-driven workflow (the script's output says which, and how to fix it). Nothing was pushed, and the body file was preserved. Report the message and stop; there is no override. Once the user has fixed and committed, the same `--body-file` path can be reused.
 - **Exit code 4** — The OpenSpec change has unticked tasks that give no reason. The body file was preserved. Show the tasks and use AskUserQuestion to ask whether to create the PR anyway or stop and fix `tasks.md` first. If they go ahead, re-run with `--accept-open-tasks` and the **same `--body-file` path**, keeping every flag from the previous run (`--base`, `--draft`, and `--skip-dirty-check` if it was already accepted). Exits 2 and 4 can each happen once; carry each accepted flag forward into the next re-run.
 - **Any other exit code** — An error occurred. Report the error message from the script output.

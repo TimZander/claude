@@ -16,10 +16,12 @@ set -euo pipefail
 #   4 — The OpenSpec change has unticked tasks with no "not done: <reason>"
 #       (re-run with --accept-open-tasks to proceed)
 #
-# On a spec-driven branch (see sdd-pr.sh) the PR is checked against the
-# workflow's rules before anything is pushed. If the check itself cannot run
-# (base not fetchable, script missing), a warning is printed and the PR is
-# created as before: a detection failure never blocks.
+# On a spec-driven branch (see sdd-pr.sh) the PR's committed content is
+# checked against the workflow's rules before anything is pushed. If the
+# check itself cannot run (base not fetchable, script missing or failing
+# before it found a broken rule), a warning is printed and the PR is created
+# as before: a detection failure never blocks. Exits 2, 3 and 4 keep the
+# body file.
 
 # ── Arguments ────────────────────────────────────────────────────────
 
@@ -58,9 +60,9 @@ if [[ ! -f "$BODY_FILE" ]]; then
 fi
 
 # ── Cleanup ──────────────────────────────────────────────────────────
-# Always clean up temp files on exit, EXCEPT when exiting with code 2
-# (dirty worktree) — the caller may re-invoke with --skip-dirty-check
-# and needs the body file preserved.
+# Always clean up temp files on exit, EXCEPT when exiting with code 2, 3
+# or 4 — the caller may fix the branch or re-invoke with a flag, and needs
+# the body file preserved.
 
 KEEP_BODY=false
 LS_REMOTE_ERR=""
@@ -139,36 +141,43 @@ esac
 # the base fetch. Nothing has been pushed yet, so a block costs nothing.
 
 SDD_SCRIPT="$(cd "$(dirname "$0")" && pwd)/sdd-pr.sh"
+SDD_OUT=""
+SDD_RC=0
+SDD_FETCH_ERR=""
 if [[ ! -f "$SDD_SCRIPT" ]]; then
     echo "Warning: sdd-pr.sh not found next to create-pr.sh; spec-driven checks skipped." >&2
-elif ! git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>/dev/null; then
-    echo "Warning: could not fetch '$BASE' from origin; spec-driven checks skipped." >&2
-elif ! SDD_OUT=$(bash "$SDD_SCRIPT" --base "refs/remotes/origin/$BASE"); then
-    echo "Warning: spec-driven checks could not run; skipped." >&2
+elif ! SDD_FETCH_ERR=$(git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>&1); then
+    echo "Warning: could not fetch '$BASE' from origin; spec-driven checks skipped:" >&2
+    printf '%s\n' "$SDD_FETCH_ERR" | sed 's/^/  /' >&2
 else
+    # sdd-pr.sh judges HEAD's commits only, which is what gets pushed.
+    # Its SDD_BLOCK is honoured even when it later fails: a rule already
+    # found broken is not "could not check".
+    set +e
+    SDD_OUT=$(bash "$SDD_SCRIPT" --base "refs/remotes/origin/$BASE")
+    SDD_RC=$?
+    set -e
     SDD_BLOCK=$(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_BLOCK=//p')
     if [[ -n "$SDD_BLOCK" ]]; then
-        echo "Error: this branch breaks the spec-driven workflow's rules; no PR was created." >&2
-        IFS=',' read -r -a SDD_REASONS <<< "$SDD_BLOCK"
-        for r in "${SDD_REASONS[@]}"; do
-            case "$r" in
-                archive-only)           echo "  - It only archives OpenSpec changes. Run /sdd:archive-pr instead: it checks the archive is mechanical and merges it." >&2 ;;
-                archive-not-mechanical) echo "  - It looks like an archive but failed a check ($(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_ARCHIVE_NOTE=//p')). An archive only moves a change, unedited; redo it with /sdd:archive-pr." >&2 ;;
-                archive-in-change)      echo "  - It carries an OpenSpec change AND archives one. Never archive inside a change's own PR: remove the archive move, and archive after merge with /sdd:archive-pr." >&2 ;;
-                specs-edited)           echo "  - It edits openspec/specs/ directly. Requirements change only through a change: revert those edits and put them in the change's delta." >&2 ;;
-                *)                      echo "  - $r" >&2 ;;
-            esac
-        done
+        KEEP_BODY=true
+        echo "Error: this branch breaks the spec-driven workflow's rules ($SDD_BLOCK); no PR was created." >&2
+        printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_BLOCK_MSG=/  - /p' >&2
+        echo "Body file preserved at: $BODY_FILE" >&2
         exit 3
     fi
-    SDD_OPEN=$(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_OPEN_TASK=//p')
-    if [[ -n "$SDD_OPEN" && "$ACCEPT_OPEN_TASKS" == false ]]; then
-        KEEP_BODY=true
-        echo "Warning: the OpenSpec change has unticked tasks that give no reason:" >&2
-        printf '%s\n' "$SDD_OPEN" | sed 's/^/  - /' >&2
-        echo "Tick each one, or say why on its line (\`- [ ] 4.1 ... — not done: <reason>\`)." >&2
-        echo "Body file preserved at: $BODY_FILE" >&2
-        exit 4
+    if [[ "$SDD_RC" -ne 0 ]]; then
+        echo "Warning: spec-driven checks could not run (sdd-pr.sh exit $SDD_RC); skipped." >&2
+    else
+        SDD_OPEN=$(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_OPEN_TASK=//p')
+        if [[ -n "$SDD_OPEN" && "$ACCEPT_OPEN_TASKS" == false ]]; then
+            KEEP_BODY=true
+            echo "Warning: the OpenSpec change has unticked tasks that give no reason:" >&2
+            printf '%s\n' "$SDD_OPEN" | sed 's/^\([^|]*\)|/  - \1: /' >&2
+            echo "Tick each one, or say why on its line (\`- [ ] 4.1 ... - not done: <reason>\`)," >&2
+            echo "then commit; or re-run with --accept-open-tasks to open the PR anyway." >&2
+            echo "Body file preserved at: $BODY_FILE" >&2
+            exit 4
+        fi
     fi
 fi
 

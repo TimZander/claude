@@ -4,14 +4,23 @@ name: test-craft-pr-scripts
 # branches they decide whether a PR may be opened at all. Their smoke tests
 # run offline against local bare repositories, with gh stubbed where a run
 # would otherwise reach the network. macOS is in the matrix for bash 3.2.
-on:
+# Windows (Git Bash) is not: forks there make the suite take far longer than
+# the job allowance, so it is checked by hand when the scripts change.
+#
+# sdd-mode.sh is a copy of deep-review's and embeds the sdd plugin's opt-out
+# line; test_sdd-pr.sh fails when either drifts, so edits to those files run
+# this workflow too.on:
   pull_request:
     paths:
       - "plugins/craft-pr/scripts/**"
       - "plugins/deep-review/scripts/sdd-mode.sh"
+      - "plugins/sdd/scripts/optout-line.txt"
       - ".github/workflows/test-craft-pr-scripts.yml"
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   craft-pr-tests:
@@ -29,7 +38,6 @@ jobs:
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
-          git config --global init.defaultBranch main
       - name: syntax checks
         run: |
           bash -n plugins/craft-pr/scripts/create-pr.sh
