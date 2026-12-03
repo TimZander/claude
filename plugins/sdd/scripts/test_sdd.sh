@@ -18,7 +18,8 @@ AREAS_DIR="$(cd "$(dirname "$0")" && pwd)/areas"
 # In this order: the cheap checks first, so a broken script shows up within seconds.
 ALL="usage texts verdict npm-scripts init symlinks spec-pin installed verify session-start pins
 settings workflow azure-init upgrade azure-commands azure-pr-merge azure-pr-refusals
-azure-pr-failures azure-pr-find pipeline real-cli optout cloud-setup default-branch"
+azure-pr-failures azure-pr-completion azure-pr-attacks azure-pr-checkout azure-pr-find
+pipeline real-cli optout cloud-setup default-branch"
 
 if [ "${1:-}" = --list ]; then
     printf '%s\n' $ALL
