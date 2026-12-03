@@ -41,7 +41,8 @@
 // (default: the checkout this script is in). Every line that holds text from the specs starts
 // with `- ` and has workflow-command syntax broken, so it can't pass for a verdict.
 //
-// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error.
+// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error. A usage error is found
+// before anything is read, so it prints only the usage text: no verdict line.
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -1070,11 +1071,15 @@ export async function main(argv) {
       positional.push(a)
     }
   }
-  const verdictName = { check: 'base-pins', requirements: 'requirements-through-change', 'spec-diff': 'main-spec-diff' }[command]
+  // Checked before anything reads the repository, so a bad command line exits 2 wherever it runs.
+  const spec = commandFor(command, positional, opts)
+  if (spec === null) {
+    return usage()
+  }
   try {
     const config = readConfig()
     let repo = opts['-C'] ?? '.'
-    if (command !== 'gate') {
+    if (spec.findsRepo) {
       try {
         repo = git(repo, ['rev-parse', '--show-toplevel']).trim()
       } catch {
@@ -1086,31 +1091,90 @@ export async function main(argv) {
     const cliRoot = opts['--cli-root'] ?? TRUSTED_ROOT
     /** @type {Env} */
     const env = { repo, cliRoot, config, parser: () => (loaded ??= loadParser(cliRoot)) }
-    switch (command) {
-      case 'pin':
-        return positional.length === 1 ? await cmdPin(env, positional[0]) : usage()
-      case 'check':
-        return positional.length === 0 && opts['--rev'] ? await cmdCheck(env, opts['--rev']) : usage()
-      case 'gate':
-        return positional.length === 0 && opts['--dir'] && opts['--change'] ? await cmdGate(env, opts['--dir'], opts['--change']) : usage()
-      case 'requirements':
-        return positional.length === 0 && opts['--base'] && opts['--result'] ? await cmdRequirements(env, opts['--base'], opts['--result']) : usage()
-      case 'spec-diff':
-        return positional.length === 0 && opts['--base'] && opts['--result'] && opts['--out']
-          ? await cmdSpecDiff(env, opts['--base'], opts['--result'], opts['--out'])
-          : usage()
-      default:
-        return usage()
-    }
+    return await spec.run(env, positional, opts)
   } catch (error) {
     const message = error instanceof Error ? error.message.split('\n')[0] : String(error)
     console.error(`sdd-specs: ${message}`)
-    if (verdictName) {
+    if (spec.verdict) {
       item(`reason: ${message}`)
-      console.log(`${verdictName}: failure`)
+      console.log(`${spec.verdict}: failure`)
     }
     return 3
   }
+}
+
+/**
+ * @typedef {object} Command
+ * @property {number} positional how many positional arguments it takes
+ * @property {string[]} required the options it can't run without
+ * @property {string[]} optional the other options it takes, besides --cli-root, which every
+ *   command takes
+ * @property {boolean} findsRepo whether it resolves -C (default: the current directory) to its
+ *   repository's root before it runs
+ * @property {string | null} verdict the name on its last line, `<verdict>: success|failure|...`
+ * @property {(env: Env, positional: string[], opts: Record<string, string>) => Promise<number>} run
+ */
+
+/**
+ * Every command, with what its command line must hold. run() is only called with a command line
+ * commandFor() accepted, so the positional arguments and required options it reads are there.
+ * @type {Readonly<Record<string, Command>>}
+ */
+const COMMANDS = Object.freeze({
+  pin: { positional: 1, required: [], optional: ['-C'], findsRepo: true, verdict: null, run: (env, p) => cmdPin(env, p[0]) },
+  check: {
+    positional: 0,
+    required: ['--rev'],
+    optional: ['-C'],
+    findsRepo: true,
+    verdict: 'base-pins',
+    run: (env, _, o) => cmdCheck(env, o['--rev']),
+  },
+  gate: {
+    positional: 0,
+    required: ['--dir', '--change'],
+    optional: [],
+    findsRepo: false,
+    verdict: null,
+    run: (env, _, o) => cmdGate(env, o['--dir'], o['--change']),
+  },
+  requirements: {
+    positional: 0,
+    required: ['--base', '--result'],
+    optional: ['-C'],
+    findsRepo: true,
+    verdict: 'requirements-through-change',
+    run: (env, _, o) => cmdRequirements(env, o['--base'], o['--result']),
+  },
+  'spec-diff': {
+    positional: 0,
+    required: ['--base', '--result', '--out'],
+    optional: ['-C'],
+    findsRepo: true,
+    verdict: 'main-spec-diff',
+    run: (env, _, o) => cmdSpecDiff(env, o['--base'], o['--result'], o['--out']),
+  },
+})
+
+/**
+ * The command a command line names, if it is a known one with every argument it needs and no
+ * option it doesn't take; otherwise null. An empty string doesn't count as an argument.
+ * @param {string | undefined} command
+ * @param {string[]} positional
+ * @param {Record<string, string>} opts
+ * @returns {Command | null}
+ */
+function commandFor(command, positional, opts) {
+  if (command === undefined || !Object.hasOwn(COMMANDS, command)) {
+    return null
+  }
+  const spec = COMMANDS[command]
+  const takes = [...spec.required, ...spec.optional, '--cli-root']
+  const valid = positional.length === spec.positional
+    && positional.every(x => x !== '')
+    && spec.required.every(x => Boolean(opts[x]))
+    && Object.keys(opts).every(x => takes.includes(x))
+  return valid ? spec : null
 }
 
 function usage() {

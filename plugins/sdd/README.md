@@ -278,6 +278,27 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.4.11
+
+Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
+repository needs re-running: 0.4.11 makes `sdd-specs.mjs` check its whole command line before it
+reads `package.json` or looks for the repository, and exit 2 with only the usage text when it is
+wrong, wherever it runs. What changes:
+
+- An unknown command, a missing or empty required option, or the wrong number of arguments to
+  `pin`, `check`, `requirements` or `spec-diff`, run outside a git checkout (or with `-C` naming a
+  directory outside one), used to exit 3, and `check`, `requirements` and `spec-diff` printed a
+  `<verdict>: failure` line. `gate` never looked for the repository, so it already exited 2.
+- The same mistakes, for any command, with an invalid `sdd` setting in `package.json`, used to
+  exit 3 with the setting's error.
+- `pin ''` (an empty change name) used to fail later, with exit 1 or 3.
+- An option the command doesn't take, such as `-C` on `gate` (which ignored it) or `--rev` on
+  `pin`, used to be ignored.
+
+A valid command line behaves as before.
+`/sdd:init` copies the new version into `scripts/sdd/` the next time it runs; the old one keeps
+working until then.
+
 ## Upgrading to 0.4.10
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
