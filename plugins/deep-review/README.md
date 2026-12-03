@@ -100,18 +100,18 @@ All argument types can be combined freely:
 
 ### Spec-driven (SDD) changes
 
-In a repository set up for spec-driven development (`openspec/` and `.claude/sdd-workflow.md` present, and no sdd opt-out line in `CLAUDE.md`), a branch that carries an OpenSpec change has already had a spec review and a conformance review. On such a branch the review switches to an **SDD-aware mode** by itself:
+In a repository set up for spec-driven development (`openspec/` and `.claude/sdd-workflow.md` present on the **base branch**, and no sdd opt-out line in its `CLAUDE.md`; a PR cannot switch modes by adding or removing these itself), a branch that carries an OpenSpec change has already had a spec review and a conformance review. On such a branch the review switches to an **SDD-aware mode** by itself:
 
 - **In scope:** security first (even where the spec is silent), then code that contradicts the change's scenarios or does something no requirement covers, then plain correctness bugs and breaking changes, then the SDD process rules: hand-edited main specs, an archive inside a change PR, a fix committed together with its own delta, and an answered `design.md` question with no ADR.
 - **Out of scope:** style, naming, design, simplification, logging and performance. The design was settled at spec review.
 - **Acceptance criteria** are the change's ADDED/MODIFIED scenarios. A linked work item is used only to flag drift between the story and the spec.
-- **Every finding is routed** — `(route: spec|test|code)` — so `/sdd:spec-fix` can take it.
+- **Every finding is routed** — `(route: spec|test|code|none|owner)`, using `/sdd:spec-fix`'s route names so its triage can start from them.
 - **High-risk changes** (ones that decide what merges, handle secrets, or run untrusted input) are named as such. A 🔴 finding is added when the diff has no attack test.
 - **Two subagents instead of four:** Security & Correctness on Opus, Spec Conformance on Sonnet.
 
-An **archive-only PR** (it only moves changes into `openspec/changes/archive/` and updates main specs, and ticks no task that was open) gets a short APPROVE with no fan-out.
+An **archive-only PR** gets a short review with no fan-out. The script checks its shape: everything is committed and under `openspec/`, each archive folder is an unchanged move of a change that was active on the base, and no earlier archive was touched. The reviewer then checks that every main-spec edit traces to an archived delta. It is approved only when both hold; anything else is reviewed as an SDD change, with a 🔴 for each failed check.
 
-Override the mode with `mode:general` (today's full review) or `mode:sdd`, e.g. to compare the two on the same PR:
+Override the mode with `mode:general` (the general review), `mode:sdd` or `mode:auto` (the default), e.g. to compare the two on the same PR:
 
 ```
 /deep-review pr 4506 mode:general

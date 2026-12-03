@@ -10,10 +10,15 @@ name: test-deep-review-scripts
 # minutes. macOS is in the matrix deliberately: it ships bash 3.2, which is the
 # floor resolve-pr.sh targets and the reason the file avoids `${var,,}`,
 # `mapfile` and associative arrays. Nothing else in CI proves that claim.
+#
+# sdd-mode.sh (the review-mode selector) holds the same bash 3.2 floor. Its
+# test also checks that its copy of the sdd plugin's opt-out line still matches
+# plugins/sdd/scripts/optout-line.txt, so an edit to that file runs it too.
 on:
   pull_request:
     paths:
       - "plugins/deep-review/scripts/**"
+      - "plugins/sdd/scripts/optout-line.txt"
       - ".github/workflows/test-deep-review-scripts.yml"
   push:
     branches: [main]
