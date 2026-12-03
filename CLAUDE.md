@@ -72,6 +72,8 @@ Inline bash in markdown is re-interpreted by the agent on every run, can't be te
 
 Ship a minimal smoke test (even ~20 lines) alongside any script that encodes non-trivial logic — verify the usage error and the happy path at minimum. The first time the script is edited, the test pays for itself.
 
+Add every new test file to `scripts/all-tests.txt`; `scripts/test_run-all-tests.sh` fails when one is missing. `bash scripts/run-all-tests.sh` runs them all. On Windows, run `scripts/Test-InWsl.ps1` instead: it runs the list in WSL, because Git Bash's slow process starts make the suites take many times longer there.
+
 ## Python Plugin Dependencies
 
 Plugins with Python runtime dependencies should resolve them via a cascade: (1) check if the current system interpreter already satisfies the deps; (2) install via `uv pip install --python <PY> --system` if `uv` is available, retrying with `--break-system-packages` on failure; (3) fall back to a user-local disposable venv at `${TMPDIR:-/tmp}/<plugin-name>-venv-$(id -u)`, probing for the interpreter at `bin/python` (Unix) or `Scripts/python.exe` (Windows); (4) verify the imports before proceeding.

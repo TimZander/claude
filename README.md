@@ -67,6 +67,24 @@ touch .allow-push-main
 
 Add it to `.gitignore` so it stays local. Team repos should **not** include this file.
 
+## Running the Tests
+
+`scripts/all-tests.txt` lists every test in the repository, the ones CI runs and the ones it doesn't. `scripts/run-all-tests.sh` runs them all, or the ones you name, with git kept away from your own config and hooks. It prints a summary and the tail of each failure.
+
+```bash
+bash scripts/run-all-tests.sh             # every test
+bash scripts/run-all-tests.sh sdd-smoke   # only these; --list prints the names
+```
+
+**On Windows, run them in WSL.** Git Bash starts processes slowly, and endpoint-security software can make each start take most of a second, so suites that take 2 minutes in CI can take 20 or more in Git Bash. `scripts/Test-InWsl.ps1` copies your working copy, including uncommitted and untracked changes, into a clone on WSL's own filesystem, runs the list there, and then runs the Windows PowerShell 5.1 tests natively:
+
+```powershell
+.\scripts\Test-InWsl.ps1                      # everything
+.\scripts\Test-InWsl.ps1 -Tests sdd-smoke     # only these (skips the 5.1 tests)
+```
+
+WSL needs git, bash and python3. A test whose requirement is missing (node 22, pwsh, Python's Pillow, `python3-venv`) is skipped and named in the summary. Install them in WSL to run those tests too.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to submit a plugin.
