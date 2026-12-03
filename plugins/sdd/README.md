@@ -278,6 +278,15 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.4.11
+
+Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a
+repository needs re-running: 0.4.11 makes `sdd-specs.mjs` check its command line before it looks
+for the repository, so an unknown command or missing argument exits 2 with the usage text even
+outside a git checkout, where it used to exit 3. A valid command line behaves as before.
+`/sdd:init` copies the new version into `scripts/sdd/` the next time it runs; the old one keeps
+working until then.
+
 ## Upgrading to 0.4.10
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you). Nothing in a

@@ -1070,6 +1070,10 @@ export async function main(argv) {
       positional.push(a)
     }
   }
+  // Checked before anything reads the repository, so a bad command line exits 2 wherever it runs.
+  if (!isValidCall(command, positional, opts)) {
+    return usage()
+  }
   const verdictName = { check: 'base-pins', requirements: 'requirements-through-change', 'spec-diff': 'main-spec-diff' }[command]
   try {
     const config = readConfig()
@@ -1088,17 +1092,15 @@ export async function main(argv) {
     const env = { repo, cliRoot, config, parser: () => (loaded ??= loadParser(cliRoot)) }
     switch (command) {
       case 'pin':
-        return positional.length === 1 ? await cmdPin(env, positional[0]) : usage()
+        return await cmdPin(env, positional[0])
       case 'check':
-        return positional.length === 0 && opts['--rev'] ? await cmdCheck(env, opts['--rev']) : usage()
+        return await cmdCheck(env, opts['--rev'])
       case 'gate':
-        return positional.length === 0 && opts['--dir'] && opts['--change'] ? await cmdGate(env, opts['--dir'], opts['--change']) : usage()
+        return await cmdGate(env, opts['--dir'], opts['--change'])
       case 'requirements':
-        return positional.length === 0 && opts['--base'] && opts['--result'] ? await cmdRequirements(env, opts['--base'], opts['--result']) : usage()
+        return await cmdRequirements(env, opts['--base'], opts['--result'])
       case 'spec-diff':
-        return positional.length === 0 && opts['--base'] && opts['--result'] && opts['--out']
-          ? await cmdSpecDiff(env, opts['--base'], opts['--result'], opts['--out'])
-          : usage()
+        return await cmdSpecDiff(env, opts['--base'], opts['--result'], opts['--out'])
       default:
         return usage()
     }
@@ -1110,6 +1112,29 @@ export async function main(argv) {
       console.log(`${verdictName}: failure`)
     }
     return 3
+  }
+}
+
+/**
+ * Whether a command line names a known command with the arguments it needs.
+ * @param {string | undefined} command
+ * @param {string[]} positional
+ * @param {Record<string, string>} opts
+ */
+function isValidCall(command, positional, opts) {
+  switch (command) {
+    case 'pin':
+      return positional.length === 1
+    case 'check':
+      return positional.length === 0 && Boolean(opts['--rev'])
+    case 'gate':
+      return positional.length === 0 && Boolean(opts['--dir'] && opts['--change'])
+    case 'requirements':
+      return positional.length === 0 && Boolean(opts['--base'] && opts['--result'])
+    case 'spec-diff':
+      return positional.length === 0 && Boolean(opts['--base'] && opts['--result'] && opts['--out'])
+    default:
+      return false
   }
 }
 
