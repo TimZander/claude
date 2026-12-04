@@ -67,6 +67,26 @@ touch .allow-push-main
 
 Add it to `.gitignore` so it stays local. Team repos should **not** include this file.
 
+## Running the Tests
+
+`scripts/all-tests.txt` lists every test in the repository, the ones CI runs and the ones it doesn't. `scripts/run-all-tests.sh` runs them all, or the ones you name, with git kept away from your own config and hooks. It prints a summary and the tail of each failure.
+
+```bash
+bash scripts/run-all-tests.sh             # every test
+bash scripts/run-all-tests.sh sdd-smoke   # only these; --list prints the names
+```
+
+**On Windows, run them in WSL.** Git Bash starts processes slowly, and endpoint-security software can make each start take most of a second, so suites that take 2 minutes in CI can take 20 or more in Git Bash. `scripts/Invoke-TestsInWsl.ps1` copies your working copy, including uncommitted and untracked changes, into a clone on WSL's own filesystem, runs the list there, and then runs the Windows PowerShell 5.1 tests natively:
+
+```powershell
+.\scripts\Invoke-TestsInWsl.ps1                # everything
+.\scripts\Invoke-TestsInWsl.ps1 sdd-smoke      # only these (skips the 5.1 tests)
+```
+
+WSL needs bash and git 2.32 or later (the runner checks). A test whose requirement is missing (python3, node 22, pwsh, Python's Pillow, `python3-venv`) is skipped and named in the summary; install them in WSL to run those tests too. A linked worktree works: the clone is made from the repository's shared git directory, at the worktree's commit.
+
+When you add a test, add it to `scripts/all-tests.txt`. A CI step that runs under Windows PowerShell 5.1 (`shell: powershell`) also goes in the `$WindowsPowerShellTests` list in `scripts/Invoke-TestsInWsl.ps1`. `scripts/test_run-all-tests.sh` fails when either list falls behind.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to submit a plugin.

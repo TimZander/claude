@@ -1,0 +1,76 @@
+# Every test in this repository, for scripts/run-all-tests.sh. One test per line:
+#
+#   name | requires | command
+#
+# name      unique; what `run-all-tests.sh <name>...` selects and `--list` prints
+# requires  comma-separated, or -; a test whose requirement is missing is skipped, with the reason:
+#             python3  pwsh  node (any version)  node22 (CI's version; node --test globs need it)
+#             pil (Python's Pillow)  venv (python3 -m venv works: ensurepip present)
+# command   run by bash from the repository root
+#
+# scripts/test_run-all-tests.sh fails when a test file in the repository is missing from here.
+# Tests that check Windows PowerShell 5.1 itself are not here: scripts/Invoke-TestsInWsl.ps1 runs
+# them natively on Windows after this list. A new CI step goes here, and, when it runs under
+# `shell: powershell`, into the $WindowsPowerShellTests list in that script too.
+
+# --- CI: check-plugin-allowed-tools ---
+allowed-tools-unit       | python3 | python3 scripts/test_check_allowed_tools.py
+allowed-tools-check      | python3 | python3 scripts/check-allowed-tools.py
+
+# --- CI: validate-settings ---
+validate-settings        | python3 | python3 standards/validate-settings.py
+allowlist-common         | python3 | python3 standards/test-allowlist-common.py
+validate-settings-unit   | python3 | python3 standards/test-validate-settings.py
+
+# --- CI: test-setup-env ---
+setup-env-syntax         | -       | bash -n setup-env.sh
+merge-settings           | python3 | python3 scripts/test_merge_settings.py
+sync-settings            | python3 | bash scripts/test_sync-settings.sh
+sync-standards           | -       | bash scripts/test_sync-standards.sh
+az-default-org           | -       | bash scripts/test_set-az-default-org.sh
+merge-jsonobjects-pwsh   | pwsh    | pwsh -NoProfile -File scripts/test-merge-jsonobjects.ps1
+withdrawn-grants-pwsh    | pwsh    | pwsh -NoProfile -File scripts/test-remove-withdrawngrants.ps1
+setup-env-integ-pwsh     | pwsh    | pwsh -NoProfile -File scripts/test-setup-env-integration.ps1
+sync-teamstandards-pwsh  | pwsh    | pwsh -NoProfile -File scripts/test-sync-teamstandards.ps1
+az-default-org-pwsh      | pwsh    | pwsh -NoProfile -File scripts/test-set-azdevopsdefaultorg.ps1
+
+# --- CI: test-ci-scripts, test-deep-review-scripts, test-handoff-scripts, test-start-work-scripts ---
+ci-syntax                | -       | for f in plugins/ci/scripts/*.sh; do bash -n "$f" || exit 1; done
+ci-smoke                 | -       | bash plugins/ci/scripts/test_ci.sh
+deep-review-syntax       | -       | for f in plugins/deep-review/scripts/*.sh; do bash -n "$f" || exit 1; done
+deep-review-resolve-pr   | -       | bash plugins/deep-review/scripts/test_resolve-pr.sh
+deep-review-sdd-mode     | -       | bash plugins/deep-review/scripts/test_sdd-mode.sh
+handoff-syntax           | -       | for f in plugins/handoff/scripts/*.sh; do bash -n "$f" || exit 1; done
+handoff-smoke            | -       | bash plugins/handoff/scripts/test_handoff.sh
+start-work-syntax        | -       | for f in plugins/start-work/scripts/*.sh; do bash -n "$f" || exit 1; done
+start-work-smoke         | -       | bash plugins/start-work/scripts/test_start-work.sh
+start-work-origin-info   | -       | bash plugins/start-work/scripts/test_origin-info.sh
+
+# --- CI: test-sdd-scripts ---
+sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f" || exit 1; done; for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f" || exit 1; done
+sdd-unit                 | node22  | node --test "plugins/sdd/scripts/unit/*.test.mjs"
+sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
+
+# --- This runner and the WSL sync ---
+run-all-tests            | -       | bash scripts/test_run-all-tests.sh
+wsl-sync                 | -       | bash scripts/test_wsl-sync.sh
+working-tree-patch-pwsh  | pwsh    | pwsh -NoProfile -File scripts/test-new-workingtreepatch.ps1
+invoke-testsinwsl-pwsh   | pwsh    | pwsh -NoProfile -File scripts/test-invoke-testsinwsl.ps1
+
+# --- Not run by CI ---
+setup-env-sh             | -       | bash scripts/test_setup-env.sh
+git-config-footgun       | -       | bash scripts/test_no-git-config-get-footgun.sh
+usage-report             | python3 | bash scripts/test_claude-usage-report.sh
+usage-report-unit        | python3 | python3 scripts/test_claude_usage_report_unit.py
+skill-attribution-unit   | python3 | python3 scripts/test_claude_skill_attribution_unit.py
+throttle-audit-unit      | python3 | python3 scripts/test_claude_throttle_audit_unit.py
+cc-census-report         | python3 | python3 plugins/cc-census/scripts/test_report.py
+cc-census-smoke          | python3 | python3 plugins/cc-census/scripts/test_smoke.py
+craft-pr-create-pr       | -       | bash plugins/craft-pr/scripts/test_create-pr.sh
+har-parse                | python3 | python3 plugins/har-investigate/scripts/test_har_parse.py
+appinsights-timeline     | -       | bash plugins/investigate-appinsights-logs/scripts/test_build_timeline.sh
+appinsights-queries      | -       | bash plugins/investigate-appinsights-logs/scripts/test_discover_queries.sh
+appinsights-resolve      | -       | bash plugins/investigate-appinsights-logs/scripts/test_resolve_app_insights.sh
+tfvc-search              | python3 | python3 plugins/tfvc-search/scripts/test_tfvc-search.py
+typ-glyph-deps           | venv    | bash plugins/typ-glyph/scripts/test_dependency-check.sh
+typ-glyph-tools          | pil     | python3 plugins/typ-glyph/scripts/test_typ_glyph_tools.py
