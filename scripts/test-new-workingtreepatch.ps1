@@ -86,7 +86,8 @@ try {
     git clone -q $repo $clone2
     git -C $clone2 apply $patch
     Assert ($LASTEXITCODE -eq 0) "that patch applies"
-    Remove-Item -LiteralPath (Join-Path $repo '.gitattributes')
+    # -Force: on Linux and macOS, PowerShell counts a dotfile as hidden and won't remove it without.
+    Remove-Item -LiteralPath (Join-Path $repo '.gitattributes') -Force
 
     # Case 5: -Base diffs against the commit given, not whatever HEAD has moved to.
     $base = (git -C $repo rev-parse HEAD)
