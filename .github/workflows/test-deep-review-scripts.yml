@@ -13,12 +13,19 @@ name: test-deep-review-scripts
 #
 # sdd-mode.sh (the review-mode selector) holds the same bash 3.2 floor. Its
 # test also checks that its copy of the sdd plugin's opt-out line still matches
-# plugins/sdd/scripts/optout-line.txt, so an edit to that file runs it too.
+# plugins/sdd/scripts/optout-line.txt, and that its fence rules agree with
+# plugins/sdd/scripts/sdd-optout.sh, so an edit to either file runs it too.
+#
+# A Windows job runs only the sdd-mode `refs` area: Git Bash rewrites
+# `ref:path` arguments that look like paths (MSYS path conversion), which broke
+# full-ref bases once and can only be caught on Windows. The full suite there
+# would take most of an hour, so the other areas stay on Linux and macOS.
 on:
   pull_request:
     paths:
       - "plugins/deep-review/scripts/**"
       - "plugins/sdd/scripts/optout-line.txt"
+      - "plugins/sdd/scripts/sdd-optout.sh"
       - ".github/workflows/test-deep-review-scripts.yml"
   push:
     branches: [main]
@@ -61,3 +68,14 @@ jobs:
           else
             echo "test_workitem-read.sh not on this branch yet - skipping"
           fi
+
+  sdd-mode-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: sdd-mode refs area (Git Bash path conversion)
+        run: bash plugins/deep-review/scripts/test_sdd-mode.sh refs
