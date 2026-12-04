@@ -1179,6 +1179,56 @@ out=$(ORG="https://dev.azure.com/ATTACKER" run_in "$ADO_REPO" --args "focus on t
 assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ORG is derived, not inherited from the environment"
 assert_no_line "ORG=https://dev.azure.com/ATTACKER" "$out" "an exported ORG cannot be published"
 
+# --- ORG never names a host outside Azure DevOps ----------------------
+# Every az call runs with the token in its environment and sends it to ORG.
+# The org was once found by searching the whole remote URL, so
+# `dev.azure.com/attacker.example#/x.visualstudio.com/…` produced
+# `https://attacker.example#.visualstudio.com`, whose host is attacker.example.
+# Each remote below either looks like ADO to the host check or mentions an ADO
+# host somewhere; none may yield an ORG, and the PR path must stop before az.
+crafted_remotes=(
+    "https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
+    "https://dev.azure.com/attacker.example?/x.visualstudio.com/_git/r"
+    "https://dev.azure.com/attacker.example@x.visualstudio.com/_git/r"
+    "https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
+    "https://evil.example/x@dev.azure.com/bgvone/P/_git/R"
+    "https://bgvone.visualstudio.com.evil.example/P/_git/R"
+    "git@ssh.dev.azure.com:v3/attacker.example#/P/R"
+)
+crafted_n=0
+for remote in "${crafted_remotes[@]}"; do
+    # Arrange
+    crafted_n=$((crafted_n + 1))
+    crafted_repo="$TEST_TMPDIR/crafted-remote-$crafted_n"
+    setup_repo "$crafted_repo" "$remote" || exit 1
+    crafted_log="$TEST_TMPDIR/crafted-az-args-$crafted_n"
+    : > "$crafted_log"
+    # Act / Assert: no ORG on the non-fatal path.
+    out=$(run_in "$crafted_repo" --args "focus on tests")
+    assert_ran "$out" "crafted remote '$remote' still runs"
+    assert_not_contains "ORG=" "$out" "crafted remote '$remote' yields no ORG"
+    # Act / Assert: the PR path refuses before calling az with any org.
+    out=$(STUB_ARGS_FILE="$crafted_log" run_in "$crafted_repo" --args "pr 1"); rc=$?
+    assert_exit 1 "$rc" "crafted remote '$remote' cannot resolve a PR"
+    assert_not_contains "--org" "$(cat "$crafted_log")" "crafted remote '$remote' never reaches az with an org"
+done
+
+# The parser still accepts the legitimate shapes a stricter rule might break:
+# userinfo on an https remote, an ADO host in the userinfo, and a legacy host
+# with upper-case letters.
+ADO_USERINFO_REPO="$TEST_TMPDIR/ado-userinfo-repo"
+setup_repo "$ADO_USERINFO_REPO" "https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore" || exit 1
+out=$(run_in "$ADO_USERINFO_REPO" --args "focus on tests")
+assert_line "ORG=https://dev.azure.com/bgvone" "$out" "https userinfo does not change the org"
+ADO_USERINFO_HOST_REPO="$TEST_TMPDIR/ado-userinfo-host-repo"
+setup_repo "$ADO_USERINFO_HOST_REPO" "https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/R" || exit 1
+out=$(run_in "$ADO_USERINFO_HOST_REPO" --args "focus on tests")
+assert_line "ORG=https://dev.azure.com/bgvone" "$out" "a visualstudio.com name in the userinfo does not pick the URL form"
+ADO_VS_UPPER_REPO="$TEST_TMPDIR/ado-vs-upper-repo"
+setup_repo "$ADO_VS_UPPER_REPO" "https://BGVONE.visualstudio.com/BGV/_git/BgvCore" || exit 1
+out=$(run_in "$ADO_VS_UPPER_REPO" --args "focus on tests")
+assert_line "ORG=https://bgvone.visualstudio.com" "$out" "a legacy host keeps the visualstudio.com form"
+
 # --- AB#<id> on a non-ADO host resolves nothing ----------------------
 # The old arm set WORKITEM_KIND=workitem with no ORG to fetch it, and in doing
 # so suppressed the usable branch-name story below.

@@ -421,35 +421,79 @@ equals_ignoring_case() {
     return 1
 }
 
-# The ADO organization NAME, reconciled across every remote dialect. The v3 ssh
-# forms must be matched BEFORE the generic visualstudio.com arm, or
-# vs-ssh.visualstudio.com yields the org "vs-ssh".
-ado_org_name() {
-    local url="$1"
-    # `[:/]` alone rejected an explicit port — ssh://git@ssh.dev.azure.com:22/v3/…
-    # matched no arm, and since HOST is decided on the host alone that turned a
-    # legitimate remote into a hard failure on the PR path.
-    if [[ "$url" =~ (ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com)(:[0-9]+)?[:/]v3/([^/]+) ]]; then
-        printf '%s' "${BASH_REMATCH[3]}"
-    elif [[ "$url" =~ dev\.azure\.com/([^/]+) ]]; then
-        printf '%s' "${BASH_REMATCH[1]}"
-    elif [[ "$url" =~ ([A-Za-z0-9_-]+)\.visualstudio\.com ]]; then
-        printf '%s' "${BASH_REMATCH[1]}"
+# Split a remote into its host (lowercased, no userinfo or port) and its path,
+# for https://, ssh:// and scp-style (user@host:path) forms. Sets the caller's
+# `_ado_host` and `_ado_path`.
+#
+# The org is read from THESE two parts only, never by searching the whole URL.
+# Searching is how `https://dev.azure.com/attacker.example#/x.visualstudio.com/…`
+# once produced the org URL `https://attacker.example#.visualstudio.com`: one
+# pattern took the org from the dev.azure.com part, another chose the
+# visualstudio.com form from text further along, and the result named a host
+# outside Azure DevOps that every az call then sent the token to.
+ado_split_remote() {
+    local url="$1" authority
+    if [[ "$url" == *://* ]]; then
+        url="${url#*://}"
+        authority="${url%%/*}"
+        if [[ "$url" == */* ]]; then
+            _ado_path="${url#*/}"
+        else
+            _ado_path=""
+        fi
     else
-        return 1
+        authority="${url%%:*}"
+        if [[ "$url" == *:* ]]; then
+            _ado_path="${url#*:}"
+        else
+            _ado_path=""
+        fi
     fi
+    authority="${authority##*@}"   # userinfo may itself contain ':' or '@'
+    authority="${authority%%:*}"   # port
+    _ado_host=$(printf '%s' "$authority" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+}
+
+# The ADO organization NAME, reconciled across every remote dialect, or failure.
+# The org is one path segment (or host label) of letters, digits, '_' and '-'
+# and nothing else, so it cannot carry a host, a '#', a '?' or a newline into
+# the org URL or the KEY=value output. A real ADO org name never needs more.
+ado_org_name() {
+    local _ado_host _ado_path org
+    ado_split_remote "$1"
+    case "$_ado_host" in
+        ssh.dev.azure.com|vs-ssh.visualstudio.com)
+            # v3/<org>/<project>/<repo>. A port is already stripped from the
+            # host, so ssh://git@ssh.dev.azure.com:22/v3/… reads the same.
+            [[ "$_ado_path" == v3/* ]] || return 1
+            org="${_ado_path#v3/}"
+            org="${org%%/*}" ;;
+        dev.azure.com)
+            org="${_ado_path%%/*}" ;;
+        *.visualstudio.com)
+            org="${_ado_host%.visualstudio.com}" ;;
+        *)
+            return 1 ;;
+    esac
+    [[ "$org" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    printf '%s' "$org"
 }
 
 # The organization URL `az --org` needs. Preserves each dialect's own form:
-# a legacy <org>.visualstudio.com remote keeps that host.
+# a legacy <org>.visualstudio.com remote keeps that host. The form is chosen
+# from the parsed host, and the result must pass ado_url_org — the strict check
+# used on server responses — before anything uses it.
 ado_org_url() {
-    local url="$1" org
-    org=$(ado_org_name "$url") || return 1
-    if [[ "$url" =~ \.visualstudio\.com ]] && [[ ! "$url" =~ vs-ssh\.visualstudio\.com ]]; then
-        printf 'https://%s.visualstudio.com' "$org"
+    local _ado_host _ado_path org out
+    org=$(ado_org_name "$1") || return 1
+    ado_split_remote "$1"
+    if [[ "$_ado_host" == *.visualstudio.com && "$_ado_host" != vs-ssh.visualstudio.com ]]; then
+        out="https://$org.visualstudio.com"
     else
-        printf 'https://dev.azure.com/%s' "$org"
+        out="https://dev.azure.com/$org"
     fi
+    ado_url_org "$out" >/dev/null || return 1
+    printf '%s' "$out"
 }
 
 # The repository name from a remote (last path segment, minus .git).
