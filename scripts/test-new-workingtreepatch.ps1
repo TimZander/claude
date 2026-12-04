@@ -56,6 +56,7 @@ try {
     Assert ($text -match 'b/untracked\.txt') "an untracked file is in the patch"
     Assert ($text -match 'deleted file mode') "a deleted file is in the patch"
     Assert ($text -notmatch 'b/ignored\.txt') "an ignored file is not in the patch"
+    Assert ($text -match 'b/crlf\.txt') "the CRLF file is in the patch"
     Assert ($text -notmatch "`r") "CRLF files come out LF under core.autocrlf=true"
 
     Assert (((git -C $repo status --porcelain) -join "`n") -eq $statusBefore) "the working copy's status is unchanged"
@@ -71,13 +72,47 @@ try {
     Assert (Test-Path -LiteralPath (Join-Path $clone 'untracked.txt')) "the clone gets the untracked file"
     Assert (-not (Test-Path -LiteralPath (Join-Path $clone 'gone.txt'))) "the clone loses the deleted file"
     Assert (-not (Test-Path -LiteralPath (Join-Path $clone 'ignored.txt'))) "the clone does not get the ignored file"
+    Assert (-not ([System.IO.File]::ReadAllText((Join-Path $clone 'crlf.txt')).Contains("`r"))) "the clone's copy of the CRLF file is LF"
 
-    # Case 4: not a repository.
+    # Case 4: the user's diff config can't make the patch unreadable to git apply.
+    Add-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value "[diff]`n`tnoprefix = true`n`tsrcPrefix = x/`n`tdstPrefix = y/`n[diff `"upper`"]`n`ttextconv = tr a-z A-Z"
+    Write-Lf (Join-Path $repo '.gitattributes') '*.txt diff=upper'
+    $patch = Join-Path $tmp 'config.patch'
+    New-WorkingTreePatch -RepoRoot $repo -OutFile $patch
+    $text = [System.IO.File]::ReadAllText($patch)
+    Assert ($text -match 'diff --git a/a\.txt b/a\.txt') "the patch keeps a/ and b/ prefixes under diff.noprefix and custom prefixes"
+    Assert ($text -cmatch '\+one, edited' -and $text -cnotmatch 'ONE, EDITED') "a textconv driver does not change the patch"
+    $clone2 = Join-Path $tmp 'clone2'
+    git clone -q $repo $clone2
+    git -C $clone2 apply $patch
+    Assert ($LASTEXITCODE -eq 0) "that patch applies"
+    Remove-Item -LiteralPath (Join-Path $repo '.gitattributes')
+
+    # Case 5: -Base diffs against the commit given, not whatever HEAD has moved to.
+    $base = (git -C $repo rev-parse HEAD)
+    git -C $repo -c core.safecrlf=false add -A
+    git -C $repo commit -q -m second
+    Write-Lf (Join-Path $repo 'after.txt') 'later'
+    $patch = Join-Path $tmp 'base.patch'
+    New-WorkingTreePatch -RepoRoot $repo -OutFile $patch -Base $base
+    $clone3 = Join-Path $tmp 'clone3'
+    git clone -q $repo $clone3
+    git -C $clone3 checkout -q --detach $base
+    git -C $clone3 apply $patch
+    Assert ($LASTEXITCODE -eq 0) "a patch made with -Base applies to that commit"
+    Assert ((Test-Path -LiteralPath (Join-Path $clone3 'after.txt')) -and (Test-Path -LiteralPath (Join-Path $clone3 'untracked.txt'))) "and carries both the later commit and the working copy"
+
+    # Case 6: refusals, with the function's own message.
     $plain = Join-Path $tmp 'plain'
     New-Item -ItemType Directory -Path $plain | Out-Null
-    $threw = $false
-    try { New-WorkingTreePatch -RepoRoot $plain -OutFile (Join-Path $tmp 'x.patch') 2>$null } catch { $threw = $_.Exception.Message -match 'not a git repository' }
-    Assert $threw "a directory that is not a repository throws, saying so"
+    $message = ''
+    try { New-WorkingTreePatch -RepoRoot $plain -OutFile (Join-Path $tmp 'x.patch') } catch { $message = $_.Exception.Message }
+    Assert ($message -like 'New-WorkingTreePatch: * is not a git repository with the commit*') "a directory that is not a repository throws, saying so"
+    $empty = Join-Path $tmp 'empty-repo'
+    git init -q $empty
+    $message = ''
+    try { New-WorkingTreePatch -RepoRoot $empty -OutFile (Join-Path $tmp 'y.patch') } catch { $message = $_.Exception.Message }
+    Assert ($message -like 'New-WorkingTreePatch: *') "a repository with no commit throws, saying so"
 }
 finally {
     $env:GIT_CONFIG_GLOBAL = $savedGlobal

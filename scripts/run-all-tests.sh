@@ -7,12 +7,15 @@
 #   bash scripts/run-all-tests.sh sdd-smoke ci-smoke   # only these
 #   bash scripts/run-all-tests.sh --list           # the names, one per line
 #
-# Git runs with a global config of its own (a CI identity, nothing else), the way a fresh CI
-# runner sees it: your user.email, aliases and core.hooksPath never reach a test.
+# Git runs with a global config of its own (a CI identity, nothing else) in place of yours, so
+# your user.email, aliases, core.hooksPath and global ignore and attributes files never reach a
+# test; inherited GIT_DIR-style variables are cleared. That needs git 2.32 or later, which is
+# checked. Git's system config is left as it is, as on a CI runner.
 # A test whose requirement (all-tests.txt explains them) is missing is skipped and named.
-# Exit: 0 when nothing failed, 1 when a test failed, 2 for bad usage.
+# Exit: 0 when nothing failed; 1 when a test failed, when a test named on the command line was
+# skipped, or when nothing passed because everything was skipped; 2 for bad usage or old git.
 # RUN_ALL_TESTS_MANIFEST replaces all-tests.txt (scripts/test_run-all-tests.sh uses it).
-# On Windows, run scripts/Test-InWsl.ps1 instead: it runs this inside WSL.
+# On Windows, run scripts/Invoke-TestsInWsl.ps1 instead: it runs this inside WSL.
 
 set -u
 
@@ -51,17 +54,21 @@ while IFS= read -r line || [ -n "$line" ]; do
     if [ -z "$name" ] || [ -z "$cmd" ]; then
         echo "run-all-tests.sh: $MANIFEST line $lineno: a test needs a name and a command" >&2; exit 2
     fi
+    # The name becomes a log file name.
+    case "$name" in
+        *[!A-Za-z0-9._-]*|.*) echo "run-all-tests.sh: $MANIFEST line $lineno: '$name' is not a plain name (letters, digits, . _ -)" >&2; exit 2 ;;
+    esac
     for n in ${NAMES[@]+"${NAMES[@]}"}; do
         [ "$n" != "$name" ] || { echo "run-all-tests.sh: $MANIFEST line $lineno: '$name' is listed twice" >&2; exit 2; }
     done
-    old_ifs="$IFS"; IFS=','
+    old_ifs="$IFS"; IFS=','; set -f
     for r in $req; do
         case "$(trim "$r")" in
             -|python3|pwsh|node|node22|pil|venv) ;;
             *) echo "run-all-tests.sh: $MANIFEST line $lineno: unknown requirement '$(trim "$r")'" >&2; exit 2 ;;
         esac
     done
-    IFS="$old_ifs"
+    IFS="$old_ifs"; set +f
     NAMES+=("$name"); REQS+=("$req"); CMDS+=("$cmd")
 done < "$MANIFEST"
 
@@ -101,32 +108,56 @@ missing() {
                 local v; v="$(node --version 2>/dev/null)"; v="${v#v}"
                 [ "${v%%.*}" -ge 22 ] 2>/dev/null || echo "needs node 22 or later, found node $v"
             fi ;;
-        pil) python3 -c 'import PIL' >/dev/null 2>&1 || echo "needs Python's Pillow (pip install pillow)" ;;
-        venv) python3 -c 'import ensurepip, venv' >/dev/null 2>&1 \
-                  || echo "needs python3 -m venv to work (on Debian/Ubuntu: apt install python3-venv)" ;;
+        pil)
+            if ! command -v python3 >/dev/null 2>&1; then echo "python3 not found"
+            else python3 -c 'import PIL' >/dev/null 2>&1 || echo "needs Python's Pillow (pip install pillow)"
+            fi ;;
+        venv)
+            if ! command -v python3 >/dev/null 2>&1; then echo "python3 not found"
+            else python3 -c 'import ensurepip, venv' >/dev/null 2>&1 \
+                     || echo "needs python3 -m venv to work (on Debian/Ubuntu: apt install python3-venv)"
+            fi ;;
     esac
 }
 
-LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run-all-tests.XXXXXX")"
+LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run-all-tests.XXXXXX")" && [ -d "$LOG_DIR" ] \
+    || { echo "run-all-tests.sh: could not make a temporary directory in ${TMPDIR:-/tmp}" >&2; exit 2; }
+trap 'echo "run-all-tests.sh: interrupted; logs in $LOG_DIR" >&2; exit 130' INT TERM
+
+# Nothing the caller's git environment points at reaches a test.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES \
+    GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+: > "$LOG_DIR/empty"
 GIT_CONFIG_GLOBAL="$LOG_DIR/gitconfig"
-printf '[user]\n\tname = CI\n\temail = ci@example.com\n' > "$GIT_CONFIG_GLOBAL"
+printf '[user]\n\tname = CI\n\temail = ci@example.com\n[core]\n\texcludesFile = %s\n\tattributesFile = %s\n' \
+    "$LOG_DIR/empty" "$LOG_DIR/empty" > "$GIT_CONFIG_GLOBAL"
 export GIT_CONFIG_GLOBAL
+# Git before 2.32 ignores GIT_CONFIG_GLOBAL and would hand your own config to every test.
+if [ "$(git config --global --get user.email 2>/dev/null)" != ci@example.com ]; then
+    echo "run-all-tests.sh: this git ($(git --version 2>/dev/null)) ignores GIT_CONFIG_GLOBAL, so tests would see your own git config; git 2.32 or later is needed" >&2
+    rm -rf "$LOG_DIR"
+    exit 2
+fi
 
 passed=(); failed=(); skipped=()
+named_skipped=""
 start=$SECONDS
 for i in ${SELECTED[@]+"${SELECTED[@]}"}; do
     name="${NAMES[$i]}"
     why=""
-    old_ifs="$IFS"; IFS=','
+    old_ifs="$IFS"; IFS=','; set -f
     for r in ${REQS[$i]}; do
         IFS="$old_ifs"
         m="$(missing "$(trim "$r")")"
         [ -z "$m" ] || { why="$m"; break; }
     done
-    IFS="$old_ifs"
+    IFS="$old_ifs"; set +f
     if [ -n "$why" ]; then
         echo "SKIP  $name: $why"
         skipped+=("$name ($why)")
+        [ $# -eq 0 ] || named_skipped=yes
         continue
     fi
     t=$SECONDS
@@ -150,4 +181,12 @@ if [ ${#failed[@]} -gt 0 ]; then
     exit 1
 fi
 rm -rf "$LOG_DIR"
+if [ -n "$named_skipped" ]; then
+    echo "run-all-tests.sh: a test named on the command line was skipped; install what it needs" >&2
+    exit 1
+fi
+if [ ${#passed[@]} -eq 0 ] && [ ${#skipped[@]} -gt 0 ]; then
+    echo "run-all-tests.sh: nothing passed: every test was skipped" >&2
+    exit 1
+fi
 exit 0

@@ -1,25 +1,31 @@
-# New-WorkingTreePatch: writes a patch that turns a repository's HEAD into its working copy:
-# staged, unstaged and untracked changes (not ignored files), as git would store them, so a
-# Windows checkout's CRLF files come out LF. It stages into a copy of the index, so the
-# repository's own index and working tree are never touched.
-# Used by scripts/Test-InWsl.ps1; tested by scripts/test-new-workingtreepatch.ps1.
+# New-WorkingTreePatch: writes a patch that turns a commit (default HEAD) into the repository's
+# working copy: staged, unstaged and untracked changes (not ignored files), as git would store
+# them. So text files are normalised the way a commit would normalise them: with
+# core.autocrlf=true or an eol attribute, a Windows checkout's CRLF files come out LF.
+# It stages into a copy of the index, so the repository's own index and working tree are never
+# touched; staging does write the changed files' blobs into its object store, as loose objects
+# that git gc later prunes.
+# The patch uses fixed a/ and b/ prefixes and no textconv, whatever the user's diff config, so
+# `git apply` reads it.
+# Used by scripts/Invoke-TestsInWsl.ps1; tested by scripts/test-new-workingtreepatch.ps1.
 
 function New-WorkingTreePatch {
     param(
         [Parameter(Mandatory)] [string] $RepoRoot,
-        [Parameter(Mandatory)] [string] $OutFile
+        [Parameter(Mandatory)] [string] $OutFile,
+        [string] $Base = 'HEAD'
     )
 
     # git -C resolves a relative --output against the repository, not this session's location.
     $OutFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
 
-    $null = git -C $RepoRoot rev-parse --verify -q HEAD
+    $null = git -C $RepoRoot rev-parse --verify -q "$Base^{commit}"
     if ($LASTEXITCODE -ne 0) {
-        throw "New-WorkingTreePatch: $RepoRoot is not a git repository with a commit"
+        throw "New-WorkingTreePatch: $RepoRoot is not a git repository with the commit '$Base'"
     }
     $index = git -C $RepoRoot rev-parse --path-format=absolute --git-path index
     if ($LASTEXITCODE -ne 0) {
-        throw "New-WorkingTreePatch: could not find the index of $RepoRoot"
+        throw "New-WorkingTreePatch: could not find the index of $RepoRoot (git 2.31 or later is needed)"
     }
 
     $tempIndex = [System.IO.Path]::GetTempFileName()
@@ -37,7 +43,8 @@ function New-WorkingTreePatch {
         if ($LASTEXITCODE -ne 0) {
             throw "New-WorkingTreePatch: staging the working copy of $RepoRoot failed"
         }
-        git -C $RepoRoot diff --cached --binary --no-color --no-ext-diff "--output=$OutFile" HEAD
+        git -C $RepoRoot diff --cached --binary --no-color --no-ext-diff --no-textconv --no-relative `
+            --src-prefix=a/ --dst-prefix=b/ "--output=$OutFile" $Base --
         if ($LASTEXITCODE -ne 0) {
             throw "New-WorkingTreePatch: writing the patch to $OutFile failed"
         }

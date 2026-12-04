@@ -9,8 +9,9 @@
 # command   run by bash from the repository root
 #
 # scripts/test_run-all-tests.sh fails when a test file in the repository is missing from here.
-# Tests that check Windows PowerShell 5.1 itself are not here: scripts/Test-InWsl.ps1 runs them
-# natively on Windows after this list.
+# Tests that check Windows PowerShell 5.1 itself are not here: scripts/Invoke-TestsInWsl.ps1 runs
+# them natively on Windows after this list. A new CI step goes here, and, when it runs under
+# `shell: powershell`, into the $WindowsPowerShellTests list in that script too.
 
 # --- CI: check-plugin-allowed-tools ---
 allowed-tools-unit       | python3 | python3 scripts/test_check_allowed_tools.py
@@ -53,6 +54,7 @@ sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
 run-all-tests            | -       | bash scripts/test_run-all-tests.sh
 wsl-sync                 | -       | bash scripts/test_wsl-sync.sh
 working-tree-patch-pwsh  | pwsh    | pwsh -NoProfile -File scripts/test-new-workingtreepatch.ps1
+invoke-testsinwsl-pwsh   | pwsh    | pwsh -NoProfile -File scripts/test-invoke-testsinwsl.ps1
 
 # --- Not run by CI ---
 setup-env-sh             | -       | bash scripts/test_setup-env.sh

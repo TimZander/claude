@@ -72,7 +72,7 @@ Inline bash in markdown is re-interpreted by the agent on every run, can't be te
 
 Ship a minimal smoke test (even ~20 lines) alongside any script that encodes non-trivial logic — verify the usage error and the happy path at minimum. The first time the script is edited, the test pays for itself.
 
-Add every new test file to `scripts/all-tests.txt`; `scripts/test_run-all-tests.sh` fails when one is missing. `bash scripts/run-all-tests.sh` runs them all. On Windows, run `scripts/Test-InWsl.ps1` instead: it runs the list in WSL, because Git Bash's slow process starts make the suites take many times longer there.
+Add every new test file to `scripts/all-tests.txt`; `scripts/test_run-all-tests.sh` fails when one is missing. `bash scripts/run-all-tests.sh` runs them all. A CI step that runs under `shell: powershell` also goes in `$WindowsPowerShellTests` in `scripts/Invoke-TestsInWsl.ps1`; the same test checks that list against the workflows. On Windows, run `scripts/Invoke-TestsInWsl.ps1` instead: it runs the list in WSL (git 2.32 or later), because Git Bash's slow process starts make the suites take many times longer there.
 
 ## Python Plugin Dependencies
 
