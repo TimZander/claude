@@ -39,6 +39,7 @@ ci-syntax                | -       | for f in plugins/ci/scripts/*.sh; do bash -
 ci-smoke                 | -       | bash plugins/ci/scripts/test_ci.sh
 deep-review-syntax       | -       | for f in plugins/deep-review/scripts/*.sh; do bash -n "$f" || exit 1; done
 deep-review-resolve-pr   | -       | bash plugins/deep-review/scripts/test_resolve-pr.sh
+deep-review-sdd-mode     | -       | bash plugins/deep-review/scripts/test_sdd-mode.sh
 handoff-syntax           | -       | for f in plugins/handoff/scripts/*.sh; do bash -n "$f" || exit 1; done
 handoff-smoke            | -       | bash plugins/handoff/scripts/test_handoff.sh
 start-work-syntax        | -       | for f in plugins/start-work/scripts/*.sh; do bash -n "$f" || exit 1; done
