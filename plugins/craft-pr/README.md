@@ -1,0 +1,49 @@
+# craft-pr
+
+Writes a pull request title and description for the current branch, compared to a base branch (default `main`). It can also push the branch and open the PR on GitHub or Azure DevOps.
+
+## Usage
+
+```
+/craft-pr                      # title and description, copied to the clipboard
+/craft-pr --base develop       # compare against another branch
+/craft-pr --create             # also push and open the PR
+/craft-pr --create --draft     # open it as a draft
+```
+
+With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed.
+
+## Spec-driven (SDD) branches
+
+A repository is spec-driven when its **base branch** has `openspec/` and `.claude/sdd-workflow.md`, and its `CLAUDE.md` has no sdd opt-out line. A branch cannot change this by adding or removing those files itself. In such a repository, `scripts/sdd-pr.sh` checks the branch's **committed** content, which is what a push sends. It reads files straight from `HEAD` and checks nothing out:
+
+- **A change branch** (it carries an OpenSpec change) gets a **Spec change** section in its description. The section lists the requirements the change adds, modifies, removes and renames, and any ADRs it adds. Test Cases start with the change's scenarios. After the description come four reminders, which never block:
+  - Run `/sdd:conformance-review`, which is the code review here.
+  - `/sdd:spec-review` should have run before any code was written.
+  - A high-risk change needs a security review and an attack test.
+  - Archive the change after merge, with `/sdd:archive-pr`.
+- **An archive-only branch** is sent to `/sdd:archive-pr`, which checks that the archive is mechanical and merges it. craft-pr writes nothing for it.
+- **Broken rules block `--create`**, with no override (`create-pr.sh` exits 3). The rules:
+  - an archive that is not a plain move;
+  - an archive inside a change PR;
+  - an archive alongside other work;
+  - an edit to, or deletion of, an already-archived change;
+  - `openspec/specs/` edited by hand.
+
+  Without `--create`, the description is still written, under a warning.
+- **A change without its proposal.md or spec delta yet** gets a normal description, with a one-line note saying why. So does a branch whose OpenSpec file names have spaces, quotes or other special characters. A branch that deletes a change without archiving it says so in Changes.
+- **A branch that touches OpenSpec files but no active change** (say, only files directly in `openspec/changes/`) gets a Spec change section that says so, with no requirement lists.
+- **Unticked tasks** that give no reason (` - not done: <reason>` after the task text, with a space before the dash) make `--create` ask before going ahead (`create-pr.sh` exits 4; `--accept-open-tasks` proceeds).
+
+If the check itself cannot run (`sdd-pr.sh` is missing, the base cannot be fetched, or the script fails before it finds a broken rule), it warns and the PR is created as before.
+
+`scripts/sdd-mode.sh` is a copy of deep-review's, so both plugins agree on what an SDD branch is. `scripts/test_sdd-pr.sh` fails when the copy drifts, or when its opt-out line no longer matches `plugins/sdd/scripts/optout-line.txt`. It also fails when either reference file is missing, so this plugin's tests need deep-review's `sdd-mode.sh` on the same branch; outside this repository, set `SDD_PR_ALLOW_NO_PEERS=1` to skip those two checks.
+
+## Tests
+
+```
+bash plugins/craft-pr/scripts/test_create-pr.sh
+bash plugins/craft-pr/scripts/test_sdd-pr.sh
+```
+
+Both suites run offline against local bare repositories, with `gh` stubbed. CI (`.github/workflows/test-craft-pr-scripts.yml`) runs them on Linux and macOS (bash 3.2). It does not run them on Windows, where Git Bash makes them slow.
