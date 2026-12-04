@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# Git hooks have no extension, so *.sh misses them; a CRLF shebang breaks them under WSL/Linux.
+hooks/* text eol=lf
