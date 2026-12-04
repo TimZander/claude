@@ -8,9 +8,11 @@
 #   bash scripts/run-all-tests.sh --list           # the names, one per line
 #
 # Git runs with a global config of its own (a CI identity, nothing else) in place of yours, so
-# your user.email, aliases, core.hooksPath and global ignore and attributes files never reach a
-# test; inherited GIT_DIR-style variables are cleared. That needs git 2.32 or later, which is
-# checked. Git's system config is left as it is, as on a CI runner.
+# your global user.email, aliases, core.hooksPath and ignore and attributes files never reach a
+# test; inherited GIT_* variables are cleared. That needs git 2.32 or later, which is checked.
+# Git's system config is left as it is, as on a CI runner. This checkout's own .git/config is
+# not replaced: a test that runs git on the checkout itself still sees it (scripts/
+# Invoke-TestsInWsl.ps1 runs the tests in a fresh clone, which has none).
 # A test whose requirement (all-tests.txt explains them) is missing is skipped and named.
 # Exit: 0 when nothing failed; 1 when a test failed, when a test named on the command line was
 # skipped, or when nothing passed because everything was skipped; 2 for bad usage or old git.
@@ -122,17 +124,22 @@ missing() {
 
 LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run-all-tests.XXXXXX")" && [ -d "$LOG_DIR" ] \
     || { echo "run-all-tests.sh: could not make a temporary directory in ${TMPDIR:-/tmp}" >&2; exit 2; }
-trap 'echo "run-all-tests.sh: interrupted; logs in $LOG_DIR" >&2; exit 130' INT TERM
+trap 'echo "run-all-tests.sh: interrupted; logs in $LOG_DIR" >&2; exit 130' INT
+trap 'echo "run-all-tests.sh: terminated; logs in $LOG_DIR" >&2; exit 143' TERM
 
-# Nothing the caller's git environment points at reaches a test.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES \
-    GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
-    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+# None of the caller's git variables (GIT_DIR, GIT_CONFIG_*, GIT_AUTHOR_*, ...) reach a test.
+for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
+if ! command -v git >/dev/null 2>&1; then
+    echo "run-all-tests.sh: git not found" >&2; rm -rf "$LOG_DIR"; exit 2
+fi
 : > "$LOG_DIR/empty"
 GIT_CONFIG_GLOBAL="$LOG_DIR/gitconfig"
-printf '[user]\n\tname = CI\n\temail = ci@example.com\n[core]\n\texcludesFile = %s\n\tattributesFile = %s\n' \
-    "$LOG_DIR/empty" "$LOG_DIR/empty" > "$GIT_CONFIG_GLOBAL"
+# git config writes the values quoted as needed, whatever TMPDIR holds.
+git config --file "$GIT_CONFIG_GLOBAL" user.name CI \
+    && git config --file "$GIT_CONFIG_GLOBAL" user.email ci@example.com \
+    && git config --file "$GIT_CONFIG_GLOBAL" core.excludesFile "$LOG_DIR/empty" \
+    && git config --file "$GIT_CONFIG_GLOBAL" core.attributesFile "$LOG_DIR/empty" \
+    || { echo "run-all-tests.sh: could not write $GIT_CONFIG_GLOBAL" >&2; rm -rf "$LOG_DIR"; exit 2; }
 export GIT_CONFIG_GLOBAL
 # Git before 2.32 ignores GIT_CONFIG_GLOBAL and would hand your own config to every test.
 if [ "$(git config --global --get user.email 2>/dev/null)" != ci@example.com ]; then

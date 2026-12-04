@@ -20,8 +20,12 @@ printf '#!/bin/sh\ntouch "$TEST_TMPDIR/hook-ran"\n' > "$TEST_TMPDIR/template/hoo
 chmod +x "$TEST_TMPDIR/template/hooks/post-checkout"
 export TEST_TMPDIR
 export GIT_CONFIG_GLOBAL="$TEST_TMPDIR/gitconfig"
-printf '[user]\n\tname = T\n\temail = t@example.com\n[core]\n\tautocrlf = true\n[init]\n\ttemplateDir = %s\n' \
+printf '[user]\n\tname = T\n\temail = t@example.com\n[core]\n\tautocrlf = true\n\tsafecrlf = false\n[init]\n\ttemplateDir = %s\n' \
     "$TEST_TMPDIR/template" > "$GIT_CONFIG_GLOBAL"
+# And an attributes file in the default place git looks for one.
+mkdir -p "$TEST_TMPDIR/xdg/git"
+echo '* text eol=crlf' > "$TEST_TMPDIR/xdg/git/attributes"
+export XDG_CONFIG_HOME="$TEST_TMPDIR/xdg"
 
 check() {
     local label="$1"; shift
@@ -50,6 +54,8 @@ run_sync "$SRC/.git" HEAD "$DEST"
 check "a commit that is not a full SHA exits 2" [ "$CODE" = 2 ]
 run_sync "$SRC/.git" --upload-pack=x "$DEST"
 check "an option in place of the commit exits 2" [ "$CODE" = 2 ]
+run_sync "$SRC/.git" "$(printf 'a%.0s' $(seq 64))" "$DEST"
+check "a SHA-256 commit exits 2" [ "$CODE" = 2 ]
 run_sync "$SRC/.git" "$HEAD1" "$DEST" a b
 check "five arguments exits 2" [ "$CODE" = 2 ]
 run_sync "$TEST_TMPDIR/nowhere" "$HEAD1" "$DEST"
@@ -69,6 +75,7 @@ check "with the full history" [ "$(git -C "$DEST" rev-list --count HEAD)" = 2 ]
 check "and the tags" git -C "$DEST" rev-parse -q --verify refs/tags/v1
 check "the clone is marked" [ -f "$DEST/.git/run-all-tests-clone" ]
 check "the user's core.autocrlf does not apply" no_cr "$DEST/a.txt"
+check "nor the user's attributes file" no_cr "$DEST/b.txt"
 check "the user's template hooks do not apply" [ ! -e "$TEST_TMPDIR/hook-ran" ]
 check "says where it is" contains "$OUT" "0 changed file(s)"
 
@@ -118,12 +125,13 @@ check "exits 0" [ "$CODE" = 0 ]
 check "syncs the clone named relative to the start" [ "$(cat "$DEST/a.txt")" = "two, edited" ]
 # Invoke-TestsInWsl.ps1 starts this from the Windows checkout, whose working copy is what the
 # patch holds: the patch must go to the clone, not be checked against the files around it.
-echo "two, edited" > "$SRC/a.txt"; echo untracked > "$SRC/new.txt"
+echo "two, edited" > "$SRC/a.txt"; echo untracked > "$SRC/new.txt"; echo mine > "$SRC/ignored.txt"
 OUT="$(cd "$SRC" && bash "$SUT" "$SRC/.git" "$HEAD2" "$DEST" "$TEST_TMPDIR/p.patch" 2>&1)"; CODE=$?
 check "started from the source's working copy, exits 0" [ "$CODE" = 0 ]
 check "and patches the clone" [ "$(cat "$DEST/new.txt" 2>/dev/null)" = untracked ]
-check "and leaves the source's working copy alone" [ -z "$(git -C "$SRC" diff --cached --name-only)" ]
-git -C "$SRC" checkout -q -- a.txt; rm -f "$SRC/new.txt"
+check "and leaves the source's index alone" [ -z "$(git -C "$SRC" diff --cached --name-only)" ]
+check "and its untracked and ignored files" [ -f "$SRC/new.txt" -a -f "$SRC/ignored.txt" ]
+git -C "$SRC" checkout -q -- a.txt; rm -f "$SRC/new.txt" "$SRC/ignored.txt"
 
 echo "6) a linked worktree's commit, from the common git directory"
 git -C "$SRC" worktree add -q --detach "$TEST_TMPDIR/wt" 2>/dev/null
@@ -149,6 +157,30 @@ check "an empty directory is taken over" [ "$CODE" = 0 ]
 : > "$TEST_TMPDIR/a-file"
 run_sync "$SRC/.git" "$HEAD1" "$TEST_TMPDIR/a-file"
 check "a regular file exits 1" [ "$CODE" = 1 ]
+mkdir -p "$TEST_TMPDIR/linked"; echo mine > "$TEST_TMPDIR/linked/work.txt"
+ln -s "$DEST/.git" "$TEST_TMPDIR/linked/.git" 2>/dev/null
+if [ -L "$TEST_TMPDIR/linked/.git" ]; then
+    run_sync "$SRC/.git" "$HEAD1" "$TEST_TMPDIR/linked"
+    check "a directory whose .git links to a clone's exits 1" [ "$CODE" = 1 ]
+    check "and is left alone" [ "$(cat "$TEST_TMPDIR/linked/work.txt")" = mine ]
+else
+    echo "  (no symlinks here; skipping the linked .git case)"
+fi
+mkdir -p "$TEST_TMPDIR/locked"; echo mine > "$TEST_TMPDIR/locked/work.txt"; chmod 000 "$TEST_TMPDIR/locked"
+if ! ls "$TEST_TMPDIR/locked" >/dev/null 2>&1; then
+    run_sync "$SRC/.git" "$HEAD1" "$TEST_TMPDIR/locked"
+    check "a directory it cannot read exits 1" [ "$CODE" = 1 ]
+else
+    echo "  (permissions are not enforced here; skipping the unreadable case)"
+fi
+chmod 755 "$TEST_TMPDIR/locked"
+mkdir -p "$TEST_TMPDIR/oldgit"
+printf '#!/bin/sh\ncase "$1" in --version) echo "git version 2.25.1" ;; config) case "$*" in *--file*) exit 0 ;; esac; echo x ;; esac\n' > "$TEST_TMPDIR/oldgit/git"
+chmod +x "$TEST_TMPDIR/oldgit/git"
+OUT="$(PATH="$TEST_TMPDIR/oldgit:$PATH" bash "$SUT" "$SRC/.git" "$HEAD1" "$TEST_TMPDIR/never" 2>&1)"; CODE=$?
+check "a git that ignores GIT_CONFIG_GLOBAL exits 2" [ "$CODE" = 2 ]
+check "and names the version needed" contains "$OUT" "git 2.32 or later"
+check "and creates nothing" [ ! -e "$TEST_TMPDIR/never" ]
 printf 'diff --git a/zzz.txt b/zzz.txt\n--- a/zzz.txt\n+++ b/zzz.txt\n@@ -1 +1 @@\n-nope\n+x\n' > "$TEST_TMPDIR/bad.patch"
 run_sync "$SRC/.git" "$HEAD1" "$DEST" "$TEST_TMPDIR/bad.patch"
 check "a patch that does not apply exits 1" [ "$CODE" = 1 ]

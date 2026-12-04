@@ -19,7 +19,10 @@
        run, from your checkout.
 
     Needs WSL with git 2.32 or later and bash; tests needing python3, node, node 22, pwsh, Pillow
-    or python3-venv are skipped, and named, when WSL lacks them. Not repeated here: the steps CI
+    or python3-venv are skipped, and named, when WSL lacks them. WSL's bash starts as a plain,
+    non-login shell, so tools that only your .profile or .bashrc puts on PATH (nvm's node, say,
+    or ~/.local/bin) are not found; install them where /usr/bin or /usr/local/bin has them, or
+    link them there. Not repeated here: the steps CI
     runs under Git Bash and PowerShell 7 on Windows (start-work, sdd's npm-scripts area, and the
     Windows job of test-setup-env.yml). CI covers those.
 
@@ -144,7 +147,7 @@ finally {
 $failed = $false
 Write-Host '== Running scripts/run-all-tests.sh in WSL'
 $code = Invoke-InWsl (@('--cd', $CloneDir, '-e', 'bash', 'scripts/run-all-tests.sh') + $Tests)
-if ($code -eq 2) { Stop-Run 'run-all-tests.sh refused its arguments (above); the Windows PowerShell 5.1 tests were not run' 2 }
+if ($code -eq 2) { Stop-Run 'run-all-tests.sh stopped before running any test (its reason is above); the Windows PowerShell 5.1 tests were not run' 2 }
 if ($code -ne 0) { $failed = $true }
 
 if ($SkipWindowsPowerShell -or $Tests.Count -gt 0) {
