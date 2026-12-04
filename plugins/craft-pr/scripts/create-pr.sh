@@ -13,8 +13,10 @@ set -euo pipefail
 #   1 — Error (pre-flight failure, push failure, PR creation failure)
 #   2 — Uncommitted changes detected (re-run with --skip-dirty-check to proceed)
 #   3 — Spec-driven workflow rule broken (SDD_BLOCK from sdd-pr.sh); no override
-#   4 — The OpenSpec change has unticked tasks with no "not done: <reason>"
-#       (re-run with --accept-open-tasks to proceed)
+#   4 — The OpenSpec change has unticked tasks that give no reason
+#       (` - not done: <reason>` after the task text); re-run with
+#       --accept-open-tasks to proceed. Checked before exit 2, so a re-run
+#       after exit 4 can still stop at exit 2.
 #
 # On a spec-driven branch (see sdd-pr.sh) the PR's committed content is
 # checked against the workflow's rules before anything is pushed. If the
@@ -148,7 +150,8 @@ if [[ ! -f "$SDD_SCRIPT" ]]; then
     echo "Warning: sdd-pr.sh not found next to create-pr.sh; spec-driven checks skipped." >&2
 elif ! SDD_FETCH_ERR=$(git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>&1); then
     echo "Warning: could not fetch '$BASE' from origin; spec-driven checks skipped:" >&2
-    printf '%s\n' "$SDD_FETCH_ERR" | sed 's/^/  /' >&2
+    # Indented, with any user:password@ in a URL masked.
+    printf '%s\n' "$SDD_FETCH_ERR" | sed -e 's#://[^/@[:space:]]*@#://***@#g' -e 's/^/  /' >&2
 else
     # sdd-pr.sh judges HEAD's commits only, which is what gets pushed.
     # Its SDD_BLOCK is honoured even when it later fails: a rule already

@@ -9,7 +9,9 @@ name: test-craft-pr-scripts
 #
 # sdd-mode.sh is a copy of deep-review's and embeds the sdd plugin's opt-out
 # line; test_sdd-pr.sh fails when either drifts, so edits to those files run
-# this workflow too.on:
+# this workflow too. The drift check fails while deep-review's sdd-mode.sh is
+# missing from the branch under test, so deep-review's copy must land first.
+on:
   pull_request:
     paths:
       - "plugins/craft-pr/scripts/**"

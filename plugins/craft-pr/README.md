@@ -15,7 +15,7 @@ With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to 
 
 ## Spec-driven (SDD) branches
 
-A repository is spec-driven when its **base branch** has `openspec/` and `.claude/sdd-workflow.md`, and its `CLAUDE.md` has no sdd opt-out line. A branch cannot change this by adding or removing those files itself. In such a repository, `scripts/sdd-pr.sh` checks the branch's **committed** content, which is what a push sends:
+A repository is spec-driven when its **base branch** has `openspec/` and `.claude/sdd-workflow.md`, and its `CLAUDE.md` has no sdd opt-out line. A branch cannot change this by adding or removing those files itself. In such a repository, `scripts/sdd-pr.sh` checks the branch's **committed** content, which is what a push sends. It reads files straight from `HEAD` and checks nothing out:
 
 - **A change branch** (it carries an OpenSpec change) gets a **Spec change** section in its description. The section lists the requirements the change adds, modifies, removes and renames, and any ADRs it adds. Test Cases start with the change's scenarios. After the description come four reminders, which never block:
   - Run `/sdd:conformance-review`, which is the code review here.
@@ -27,14 +27,17 @@ A repository is spec-driven when its **base branch** has `openspec/` and `.claud
   - an archive that is not a plain move;
   - an archive inside a change PR;
   - an archive alongside other work;
+  - an edit to, or deletion of, an already-archived change;
   - `openspec/specs/` edited by hand.
 
   Without `--create`, the description is still written, under a warning.
-- **Unticked tasks** that give no reason (`- not done: <reason>` at the end of the line) make `--create` ask before going ahead (`create-pr.sh` exits 4; `--accept-open-tasks` proceeds).
+- **A change without its proposal.md or spec delta yet** gets a normal description, with a one-line note saying why. So does a branch whose OpenSpec file names have spaces, quotes or other special characters. A branch that deletes a change without archiving it says so in Changes.
+- **A branch that touches OpenSpec files but no active change** (say, only files directly in `openspec/changes/`) gets a Spec change section that says so, with no requirement lists.
+- **Unticked tasks** that give no reason (` - not done: <reason>` after the task text, with a space before the dash) make `--create` ask before going ahead (`create-pr.sh` exits 4; `--accept-open-tasks` proceeds).
 
-If the check itself cannot run (the base cannot be fetched, or the script fails before it finds a broken rule), it warns and the PR is created as before.
+If the check itself cannot run (`sdd-pr.sh` is missing, the base cannot be fetched, or the script fails before it finds a broken rule), it warns and the PR is created as before.
 
-`scripts/sdd-mode.sh` is a copy of deep-review's, so both plugins agree on what an SDD branch is. `scripts/test_sdd-pr.sh` fails when the copy drifts, or when its opt-out line no longer matches `plugins/sdd/scripts/optout-line.txt`.
+`scripts/sdd-mode.sh` is a copy of deep-review's, so both plugins agree on what an SDD branch is. `scripts/test_sdd-pr.sh` fails when the copy drifts, or when its opt-out line no longer matches `plugins/sdd/scripts/optout-line.txt`. It also fails when either reference file is missing, so this plugin's tests need deep-review's `sdd-mode.sh` on the same branch; outside this repository, set `SDD_PR_ALLOW_NO_PEERS=1` to skip those two checks.
 
 ## Tests
 
