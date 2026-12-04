@@ -632,7 +632,7 @@ function withWorktree(repo, ref, fn) {
  */
 
 /** @param {string} repo @param {string} rev */
-function commit(repo, rev) {
+export function commit(repo, rev) {
   try {
     return git(repo, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).trim()
   } catch {
@@ -726,7 +726,7 @@ async function cmdGate(env, dir, change) {
  * @param {string} baseRev
  * @param {string} resultRev
  */
-function loadPair(env, baseRev, resultRev) {
+export function loadPair(env, baseRev, resultRev) {
   const baseSha = commit(env.repo, baseRev)
   const resultSha = commit(env.repo, resultRev)
   const base = new Tree({ repo: env.repo, ref: baseSha })
