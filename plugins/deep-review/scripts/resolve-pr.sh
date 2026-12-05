@@ -112,6 +112,10 @@ set -euo pipefail
 #                               because a fetched work item is checked against
 #                               it (--same-org), and `--org <ORG>` is the
 #                               fallback when az's default organization differs.
+#                               https://dev.azure.com/<org>, or
+#                               https://<org>.visualstudio.com for a legacy
+#                               remote; <org> is cased as the remote writes it
+#                               (az and --same-org ignore case).
 #   CURRENT_BRANCH=<name>       Checked-out branch (empty when detached)
 #   BRANCH_MATCH=true|false     SOURCE_BRANCH == CURRENT_BRANCH (KIND=pr only).
 #                               Never true on an empty branch name.
@@ -221,9 +225,10 @@ is_plain_branch() {
     git check-ref-format "refs/heads/$1" >/dev/null 2>&1
 }
 
-# The organization an Azure DevOps URL names, lowercased. Stricter than
-# ado_org_name below, which reads git remotes: here the URL comes from a server
-# response, so the scheme and host must be exactly dev.azure.com or
+# The organization an Azure DevOps URL names, lowercased. Unlike
+# ado_org_name below, which accepts every git remote dialect, this reads only
+# web URLs (a server response, or the org URL built from a remote), so the
+# scheme and host must be exactly dev.azure.com or
 # <org>.visualstudio.com. A lookalike host, an org that only starts with the
 # expected name, or a query string mentioning dev.azure.com does not count.
 ado_url_org() {
@@ -325,14 +330,50 @@ require_cli() {
 # test misclassifies e.g. https://gitlab.com/me/github.com-mirror.git. Copied
 # rather than sourced — plugins are installed independently and must stand alone.
 
-# Extract the host component from a git remote URL, handling https://,
-# ssh://, and scp-style (git@host:path) forms.
+# Split a git remote into its host and its path, for https://, ssh:// and
+# scp-style (user@host:path) forms. Sets the caller's `_remote_host` (userinfo
+# and port removed, case kept) and `_remote_path` (no leading '/'); the caller
+# declares both `local`. A remote with no host leaves `_remote_host` empty.
+#
+# This is the ONE parser for "which host does this remote name". HOST, the ADO
+# organization and reference locality all read it, so they cannot disagree; two
+# parsers once did, and `https://evil.example/x@dev.azure.com/…` was HOST=azdo
+# to one and evil.example to git.
+#
+# The authority ends at the first '/', '?', '#' or '\', as it does for git's
+# libcurl and in RFC 3986. Ending it only at '/' read
+# `https://evil.example#@dev.azure.com/<org>/…` as dev.azure.com, while git
+# fetches from evil.example.
+split_remote() {
+    local url="$1" authority
+    _remote_host=""
+    _remote_path=""
+    if [[ "$url" == *://* ]]; then
+        url="${url#*://}"
+        authority="${url%%[/?#\\]*}"
+        _remote_path="${url:${#authority}}"
+        _remote_path="${_remote_path#/}"
+        # Userinfo is everything up to the LAST '@' (a password may hold one).
+        authority="${authority##*@}"
+    elif [[ "$url" == *:* ]]; then
+        authority="${url%%:*}"
+        # git reads user@host:path as scp-style only when no '/' comes before
+        # the first ':'; otherwise it is a local path, which has no host. Any
+        # other delimiter there is no real host either.
+        [[ "$authority" != *[/?#\\]* ]] || return 0
+        _remote_path="${url#*:}"
+        authority="${authority##*@}"
+    else
+        return 0
+    fi
+    _remote_host="${authority%%:*}"   # port
+}
+
+# The host component of a git remote URL (see split_remote).
 remote_host() {
-    local url="$1"
-    url="${url#*://}"   # strip scheme
-    url="${url#*@}"     # strip userinfo
-    url="${url%%[:/]*}" # keep up to the first : or /
-    printf '%s' "$url"
+    local _remote_host _remote_path
+    split_remote "$1"
+    printf '%s' "$_remote_host"
 }
 
 # An unknown host is NOT an error here. /deep-review runs this step on EVERY
@@ -352,12 +393,15 @@ ORG=""
 
 if [[ -n "$REMOTE_URL" ]]; then
     REMOTE_HOST=$(remote_host "$REMOTE_URL")
+    # Host names are case-insensitive.
+    shopt -s nocasematch
     case "$REMOTE_HOST" in
         github.com|*.github.com)
             HOST="github" ;;
         dev.azure.com|ssh.dev.azure.com|*.visualstudio.com)
             HOST="azdo" ;;
     esac
+    shopt -u nocasematch
 fi
 
 # Called only from paths that genuinely need to reach a PR API.
@@ -421,77 +465,76 @@ equals_ignoring_case() {
     return 1
 }
 
-# Split a remote into its host (lowercased, no userinfo or port) and its path,
-# for https://, ssh:// and scp-style (user@host:path) forms. Sets the caller's
-# `_ado_host` and `_ado_path`.
+# The ADO organization a remote names. Sets the caller's `_ado_org` (cased as
+# the remote writes it) and `_ado_legacy` (true for <org>.visualstudio.com); the
+# caller declares both `local`. Returns 1, with `_ado_org` empty, when the remote
+# names no ADO organization.
 #
-# The org is read from THESE two parts only, never by searching the whole URL.
-# Searching is how `https://dev.azure.com/attacker.example#/x.visualstudio.com/…`
-# once produced the org URL `https://attacker.example#.visualstudio.com`: one
-# pattern took the org from the dev.azure.com part, another chose the
-# visualstudio.com form from text further along, and the result named a host
-# outside Azure DevOps that every az call then sent the token to.
-ado_split_remote() {
-    local url="$1" authority
-    if [[ "$url" == *://* ]]; then
-        url="${url#*://}"
-        authority="${url%%/*}"
-        if [[ "$url" == */* ]]; then
-            _ado_path="${url#*/}"
-        else
-            _ado_path=""
-        fi
-    else
-        authority="${url%%:*}"
-        if [[ "$url" == *:* ]]; then
-            _ado_path="${url#*:}"
-        else
-            _ado_path=""
-        fi
-    fi
-    authority="${authority##*@}"   # userinfo may itself contain ':' or '@'
-    authority="${authority%%:*}"   # port
-    _ado_host=$(printf '%s' "$authority" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-}
-
-# The ADO organization NAME, reconciled across every remote dialect, or failure.
+# The org is read only from where the parsed host keeps it, never by searching
+# the whole URL. Searching is how
+# `https://dev.azure.com/attacker.example#/x.visualstudio.com/…` once produced
+# the org URL `https://attacker.example#.visualstudio.com`: one pattern took the
+# org from the dev.azure.com part, another chose the visualstudio.com form from
+# text further along, and the result named a host outside Azure DevOps that
+# every az call then sent the token to.
+#
 # The org is one path segment (or host label) of letters, digits, '_' and '-'
 # and nothing else, so it cannot carry a host, a '#', a '?' or a newline into
 # the org URL or the KEY=value output. A real ADO org name never needs more.
-ado_org_name() {
-    local _ado_host _ado_path org
-    ado_split_remote "$1"
-    case "$_ado_host" in
+ado_parse_remote() {
+    # The C locale keeps [A-Za-z] to ASCII (see is_plain_branch).
+    local LC_ALL=C _remote_host _remote_path nocase=false
+    _ado_org=""
+    _ado_legacy=false
+    split_remote "$1"
+    # Host names are case-insensitive. Restored below without a fork.
+    if shopt -q nocasematch; then nocase=true; fi
+    shopt -s nocasematch
+    case "$_remote_host" in
+        # Before *.visualstudio.com: vs-ssh is the legacy SSH endpoint, not an
+        # org named "vs-ssh", and its org URL is the dev.azure.com form.
         ssh.dev.azure.com|vs-ssh.visualstudio.com)
-            # v3/<org>/<project>/<repo>. A port is already stripped from the
-            # host, so ssh://git@ssh.dev.azure.com:22/v3/… reads the same.
-            [[ "$_ado_path" == v3/* ]] || return 1
-            org="${_ado_path#v3/}"
-            org="${org%%/*}" ;;
+            # v3/<org>/<project>/<repo>. The port is already off the host, so
+            # ssh://git@ssh.dev.azure.com:22/v3/… reads the same.
+            if [[ "$_remote_path" == v3/* ]]; then
+                _ado_org="${_remote_path:3}"
+                _ado_org="${_ado_org%%/*}"
+            fi ;;
         dev.azure.com)
-            org="${_ado_path%%/*}" ;;
+            _ado_org="${_remote_path%%/*}" ;;
         *.visualstudio.com)
-            org="${_ado_host%.visualstudio.com}" ;;
-        *)
-            return 1 ;;
+            # Drops the last two labels whatever their case; a nested
+            # a.b.visualstudio.com keeps a '.' and fails the check below.
+            _ado_org="${_remote_host%.*.*}"
+            _ado_legacy=true ;;
     esac
-    [[ "$org" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-    printf '%s' "$org"
+    if [[ "$nocase" != true ]]; then shopt -u nocasematch; fi
+    if [[ ! "$_ado_org" =~ ^[A-Za-z0-9_-]+$ ]]; then
+        _ado_org=""
+        return 1
+    fi
+}
+
+# The ADO organization NAME, reconciled across every remote dialect, or failure.
+ado_org_name() {
+    local _ado_org _ado_legacy
+    ado_parse_remote "$1" || return 1
+    printf '%s' "$_ado_org"
 }
 
 # The organization URL `az --org` needs. Preserves each dialect's own form:
-# a legacy <org>.visualstudio.com remote keeps that host. The form is chosen
-# from the parsed host, and the result must pass ado_url_org — the strict check
-# used on server responses — before anything uses it.
+# a legacy <org>.visualstudio.com remote keeps that host.
 ado_org_url() {
-    local _ado_host _ado_path org out
-    org=$(ado_org_name "$1") || return 1
-    ado_split_remote "$1"
-    if [[ "$_ado_host" == *.visualstudio.com && "$_ado_host" != vs-ssh.visualstudio.com ]]; then
-        out="https://$org.visualstudio.com"
+    local _ado_org _ado_legacy out
+    ado_parse_remote "$1" || return 1
+    if [[ "$_ado_legacy" == true ]]; then
+        out="https://$_ado_org.visualstudio.com"
     else
-        out="https://dev.azure.com/$org"
+        out="https://dev.azure.com/$_ado_org"
     fi
+    # A second check, not the real gate: the org check in ado_parse_remote and
+    # the two fixed forms above already guarantee this passes. It stays so a
+    # future edit to either cannot hand az a URL outside Azure DevOps unnoticed.
     ado_url_org "$out" >/dev/null || return 1
     printf '%s' "$out"
 }

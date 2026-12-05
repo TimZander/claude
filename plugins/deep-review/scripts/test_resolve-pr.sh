@@ -1186,48 +1186,144 @@ assert_no_line "ORG=https://dev.azure.com/ATTACKER" "$out" "an exported ORG cann
 # `https://attacker.example#.visualstudio.com`, whose host is attacker.example.
 # Each remote below either looks like ADO to the host check or mentions an ADO
 # host somewhere; none may yield an ORG, and the PR path must stop before az.
+#
+# Each entry is `<expected HOST>|<remote>`: the HOST shows WHICH guard stops it.
+# An `unknown` remote is stopped by host detection, an `azdo` one by the org
+# check. `#@`, `?@` and `\@` end the authority before the '@' — git connects to
+# evil.example, so HOST must not be azdo, as it was when only '/' ended it.
 crafted_remotes=(
-    "https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
-    "https://dev.azure.com/attacker.example?/x.visualstudio.com/_git/r"
-    "https://dev.azure.com/attacker.example@x.visualstudio.com/_git/r"
-    "https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
-    "https://evil.example/x@dev.azure.com/bgvone/P/_git/R"
-    "https://bgvone.visualstudio.com.evil.example/P/_git/R"
-    "git@ssh.dev.azure.com:v3/attacker.example#/P/R"
+    "azdo|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example?/x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example@x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
+    "azdo|git@ssh.dev.azure.com:v3/attacker.example#/P/R"
+    "azdo|git@ssh.dev.azure.com:bgvone/P/BgvCore"
+    "azdo|https://dev.azure.com"
+    "azdo|https://a.b.visualstudio.com/P/_git/BgvCore"
+    "unknown|https://evil.example/x@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example#@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example?@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example\\@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://bgvone.visualstudio.com.evil.example/P/_git/BgvCore"
+    "unknown|evil/x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
 )
 crafted_n=0
-for remote in "${crafted_remotes[@]}"; do
+for entry in "${crafted_remotes[@]}"; do
     # Arrange
+    expected_host="${entry%%|*}"
+    remote="${entry#*|}"
     crafted_n=$((crafted_n + 1))
     crafted_repo="$TEST_TMPDIR/crafted-remote-$crafted_n"
     setup_repo "$crafted_repo" "$remote" || exit 1
     crafted_log="$TEST_TMPDIR/crafted-az-args-$crafted_n"
     : > "$crafted_log"
-    # Act / Assert: no ORG on the non-fatal path.
+
+    # Act
     out=$(run_in "$crafted_repo" --args "focus on tests")
+
+    # Assert: no ORG on the non-fatal path, and the expected guard applies.
     assert_ran "$out" "crafted remote '$remote' still runs"
+    assert_line "HOST=$expected_host" "$out" "crafted remote '$remote' is HOST=$expected_host"
     assert_not_contains "ORG=" "$out" "crafted remote '$remote' yields no ORG"
-    # Act / Assert: the PR path refuses before calling az with any org.
+
+    # Act
     out=$(STUB_ARGS_FILE="$crafted_log" run_in "$crafted_repo" --args "pr 1"); rc=$?
+
+    # Assert: the PR path refuses, for the expected reason, before calling az.
     assert_exit 1 "$rc" "crafted remote '$remote' cannot resolve a PR"
-    assert_not_contains "--org" "$(cat "$crafted_log")" "crafted remote '$remote' never reaches az with an org"
+    if [[ "$expected_host" == azdo ]]; then
+        assert_contains "Could not derive an Azure DevOps organization URL" "$out" \
+            "crafted remote '$remote' is stopped by the org check"
+    else
+        assert_contains "could not determine hosting platform" "$out" \
+            "crafted remote '$remote' is stopped by host detection"
+    fi
+    if [[ -s "$crafted_log" ]]; then
+        fail=$((fail + 1))
+        echo "  FAIL crafted remote '$remote' never calls az: got $(cat "$crafted_log")"
+    else
+        pass=$((pass + 1))
+        echo "  PASS crafted remote '$remote' never calls az"
+    fi
 done
 
-# The parser still accepts the legitimate shapes a stricter rule might break:
-# userinfo on an https remote, an ADO host in the userinfo, and a legacy host
-# with upper-case letters.
-ADO_USERINFO_REPO="$TEST_TMPDIR/ado-userinfo-repo"
-setup_repo "$ADO_USERINFO_REPO" "https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore" || exit 1
-out=$(run_in "$ADO_USERINFO_REPO" --args "focus on tests")
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "https userinfo does not change the org"
-ADO_USERINFO_HOST_REPO="$TEST_TMPDIR/ado-userinfo-host-repo"
-setup_repo "$ADO_USERINFO_HOST_REPO" "https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/R" || exit 1
-out=$(run_in "$ADO_USERINFO_HOST_REPO" --args "focus on tests")
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "a visualstudio.com name in the userinfo does not pick the URL form"
-ADO_VS_UPPER_REPO="$TEST_TMPDIR/ado-vs-upper-repo"
-setup_repo "$ADO_VS_UPPER_REPO" "https://BGVONE.visualstudio.com/BGV/_git/BgvCore" || exit 1
-out=$(run_in "$ADO_VS_UPPER_REPO" --args "focus on tests")
-assert_line "ORG=https://bgvone.visualstudio.com" "$out" "a legacy host keeps the visualstudio.com form"
+# A crafted origin names no organization, so a work-item URL cannot be judged
+# local: it publishes no id, and does not blame the URL either.
+# Arrange
+CRAFTED_WI_REPO="$TEST_TMPDIR/crafted-remote-1"
+# Act
+out=$(run_in "$CRAFTED_WI_REPO" --args "https://dev.azure.com/bgvone/P/_workitems/edit/7775")
+# Assert
+assert_ran "$out" "crafted origin + work-item URL still runs"
+assert_no_line "WORKITEM_ID=7775" "$out" "crafted origin: the work item is not published"
+assert_no_line "REFERENCE_REFUSED=true" "$out" "crafted origin: the work-item URL is not blamed"
+
+# The parser still accepts every legitimate remote form, and picks the org URL
+# form from the host: the dev.azure.com form for ssh, vs-ssh and dev.azure.com,
+# the visualstudio.com form for a legacy https host. Each entry is
+# `<expected ORG>|<remote>`. The org is cased as the remote writes it.
+legit_remotes=(
+    "https://dev.azure.com/bgvone|https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://a@b@dev.azure.com/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://DEV.AZURE.COM/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com:443/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|git@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|ssh://git@ssh.dev.azure.com:22/v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|git@vs-ssh.visualstudio.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|ssh://bgvone@vs-ssh.visualstudio.com:22/v3/bgvone/P/BgvCore"
+    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/BGV/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/DefaultCollection/BGV/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://u@bgvone.visualstudio.com/BGV/_git/BgvCore"
+    "https://BGVONE.visualstudio.com|https://BGVONE.VisualStudio.com/BGV/_git/BgvCore"
+)
+legit_n=0
+for entry in "${legit_remotes[@]}"; do
+    # Arrange
+    expected_org="${entry%%|*}"
+    remote="${entry#*|}"
+    legit_n=$((legit_n + 1))
+    legit_repo="$TEST_TMPDIR/legit-remote-$legit_n"
+    setup_repo "$legit_repo" "$remote" || exit 1
+    legit_log="$TEST_TMPDIR/legit-az-args-$legit_n"
+    : > "$legit_log"
+
+    # Act
+    out=$(run_in "$legit_repo" --args "focus on tests")
+
+    # Assert
+    assert_line "HOST=azdo" "$out" "remote '$remote' is HOST=azdo"
+    assert_line "ORG=$expected_org" "$out" "remote '$remote' yields ORG=$expected_org"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$legit_log" run_in "$legit_repo" --args "pr 4506"); rc=$?
+
+    # Assert: the PR lookup sends that same org to az.
+    assert_exit 0 "$rc" "remote '$remote' resolves a PR"
+    assert_contains "--org $expected_org" "$(cat "$legit_log")" "remote '$remote' passes --org $expected_org to az"
+done
+
+# Reference locality reads the same parser: a work-item URL is local when its
+# host and org match origin's, whatever the host's case, and a lookalike that
+# only mentions dev.azure.com in its path is someone else's.
+# Arrange: ADO_REPO's origin is https://dev.azure.com/bgvone/...
+# Act
+out=$(run_in "$ADO_REPO" --args "https://DEV.AZURE.COM/bgvone/P/_workitems/edit/7775")
+# Assert
+assert_line "WORKITEM_ID=7775" "$out" "an upper-case ADO host is still local"
+
+# Act
+out=$(run_in "$ADO_REPO" --args "https://evil.example/dev.azure.com/bgvone/P/_workitems/edit/7775")
+# Assert
+assert_ran "$out" "lookalike work-item URL still runs"
+assert_no_line "WORKITEM_ID=7775" "$out" "a lookalike host's work item is not published"
+assert_line "REFERENCE_REFUSED=true" "$out" "a lookalike host's work-item URL is refused"
+
+# Act
+out=$(run_in "$ADO_REPO" --args "https://evil.example#@dev.azure.com/bgvone/P/_workitems/edit/7775")
+# Assert
+assert_ran "$out" "work-item URL with '#@' still runs"
+assert_no_line "WORKITEM_ID=7775" "$out" "a '#@' work-item URL is not published"
 
 # --- AB#<id> on a non-ADO host resolves nothing ----------------------
 # The old arm set WORKITEM_KIND=workitem with no ORG to fetch it, and in doing
