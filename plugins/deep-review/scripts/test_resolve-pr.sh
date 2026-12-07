@@ -14,9 +14,12 @@
 # difference between "no story", "the PR's work-item links could not be read"
 # and "the PR body could not be read". Also: remote parsing that fails closed
 # (crafted and lookalike remotes, authority delimiters, schemes, percent and
-# bracket forms, upper-case lookalikes), case-insensitive hosts, the ORG form
-# and --org value per dialect, GitHub origins, reference locality through the
-# same parser, and nocasematch staying off.
+# bracket forms, ports, host characters, upper-case lookalikes), percent-encoded
+# https userinfo, case-insensitive hosts, the ORG form and --org value per
+# dialect, GitHub origins and the --repo value they give gh, owner/repo names gh
+# would read as a host, redaction in every error that prints the origin,
+# references that cannot be checked, reference locality through the same
+# parser, and nocasematch restored to its prior state.
 #
 #   STUB_PR_BODY=<text>      body returned by the description lookup (\n expanded)
 #   STUB_BODY_FAIL=1         fail ONLY the body call, not the branch lookup
@@ -120,6 +123,18 @@ assert_not_contains() {
         *"$needle"*) fail=$((fail + 1)); echo "  FAIL $label: output unexpectedly contains '$needle'"; echo "    got: $out" ;;
         *) pass=$((pass + 1)); echo "  PASS $label" ;;
     esac
+}
+
+# Passes when the file is empty: the stub logs one line per gh or az call.
+assert_file_empty() {
+    local file="$1" label="$2"
+    if [[ -s "$file" ]]; then
+        fail=$((fail + 1))
+        echo "  FAIL $label: got $(cat "$file")"
+    else
+        pass=$((pass + 1))
+        echo "  PASS $label"
+    fi
 }
 
 # mktemp is required: a Windows-style path (C:/...) in PATH does NOT shadow a
@@ -386,7 +401,7 @@ assert_contains "no 'origin' remote" "$out" "missing origin explains itself"
 
 out=$(run_in "$ODD_REPO" --args "pr 1"); rc=$?
 assert_exit 1 "$rc" "PR reference on an unsupported host exits 1"
-assert_contains "could not determine hosting platform" "$out" "unsupported host explains itself"
+assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" "unsupported host explains itself"
 
 # ── Unsupported/absent hosts must NOT break an ordinary review ───────
 # This step runs for ANY non-empty arguments, and most invocations carry no PR
@@ -423,7 +438,7 @@ assert_contains "HOST=azdo" "$out" "azdo remote detected"
 
 out=$(run_in "$TRAP_REPO" --args "pr 1"); rc=$?
 assert_exit 1 "$rc" "host detection matches the host component, not a substring"
-assert_contains "could not determine hosting platform" "$out" "github.com in a gitlab path is not GitHub"
+assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" "github.com in a gitlab path is not GitHub"
 
 out=$(run_in "$TRAP_REPO" --args "focus here")
 assert_contains "HOST=unknown" "$out" "github.com in a gitlab path reports unknown, not github"
@@ -1175,7 +1190,7 @@ assert_exit 1 "$rc" "cross-org ADO PR URL exits 1"
 ARGS_LOG="$TEST_TMPDIR/gh-args.txt"
 : > "$ARGS_LOG"
 STUB_ARGS_FILE="$ARGS_LOG" run_in "$GH_REPO" --args "pr 170" >/dev/null 2>&1
-assert_contains "--repo TimZander/claude" "$(cat "$ARGS_LOG")" "gh pr view is scoped with --repo"
+assert_contains "--repo github.com/TimZander/claude " "$(cat "$ARGS_LOG")" "gh pr view is scoped with --repo"
 
 # --- ORG is derived, never inherited ---------------------------------
 
@@ -1194,7 +1209,8 @@ assert_no_line "ORG=https://dev.azure.com/ATTACKER" "$out" "an exported ORG cann
 #
 # Each entry is `<expected HOST>|<remote>`; the HOST shows WHICH guard stops it.
 # An `unknown` remote is stopped by host detection, an `azdo` one by the org
-# check. Every one must yield no ORG and never reach az.
+# check. Every one must yield no ORG and never reach gh or az. A '%' is refused
+# in the host, and in the userinfo of anything but an http(s) remote.
 crafted_remotes=(
     "azdo|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
     "azdo|https://dev.azure.com/attacker.example?/x.visualstudio.com/_git/r"
@@ -1226,24 +1242,24 @@ crafted_remotes=(
     "unknown|evil#x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
     "unknown|evil\\x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
     "unknown|a@b@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|ssh://git@ssh.dev.azure.com:evil/v3/bgvone/P/BgvCore"
+    "unknown|https://dev.azure.com_evil/bgvone/P/_git/BgvCore"
+    "unknown|https:///bgvone/P/_git/BgvCore"
+    "unknown|dev.azure.com::bgvone/P/_git/BgvCore"
+    "unknown|github.com:x://evil.example/TimZander/claude.git"
+    "unknown|https://dev.azure.com%2Eevil.example/bgvone/P/_git/BgvCore"
+    "unknown|me%40corp@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/bgvone/P/BgvCore"
+    "unknown|FILE://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil-github.com/TimZander/claude.git"
+    "unknown|https://github.com.evil.example/TimZander/claude.git"
+    "unknown|https://github.comx/TimZander/claude.git"
+    "unknown|https://github.enterprise.corp/TimZander/claude.git"
     "unknown|file:///srv/repo.git"
     "unknown|/srv/repo.git"
 )
 
-# Passes when the file is empty: the stub logs one line per az call.
-assert_file_empty() {
-    local file="$1" label="$2"
-    if [[ -s "$file" ]]; then
-        fail=$((fail + 1))
-        echo "  FAIL $label: got $(cat "$file")"
-    else
-        pass=$((pass + 1))
-        echo "  PASS $label"
-    fi
-}
-
 # ResolvePr_CraftedRemote_YieldsNoOrgAndNeverCallsAz
-exit_ok=0
 exit_refused=1
 crafted_pr_id=1
 crafted_n=0
@@ -1274,22 +1290,51 @@ for entry in "${crafted_remotes[@]}"; do
         assert_contains "Could not derive an Azure DevOps organization URL" "$out" \
             "crafted remote '$remote' is stopped by the org check"
     else
-        assert_contains "could not determine hosting platform" "$out" \
+        assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" \
             "crafted remote '$remote' is stopped by host detection"
     fi
-    assert_file_empty "$crafted_log" "crafted remote '$remote' never calls az"
+    assert_file_empty "$crafted_log" "crafted remote '$remote' never calls gh or az"
 done
 
 # ResolvePr_ErrorMessage_RedactsRemoteUserinfo
-# Arrange: a remote that reaches the "could not determine" message with a token
-# in its userinfo.
-secret_repo="$TEST_TMPDIR/secret-remote"
-setup_repo "$secret_repo" "https://user:s3cret-token@evil.example#@dev.azure.com/bgvone/P/_git/BgvCore" || exit 1
+# Every error that prints the origin replaces its userinfo, which can hold a
+# token. Each entry is `<origin>|<arguments>|<the error it reaches>`.
+redact_pr_id=5
+redacted_errors=(
+    "https://user:s3cret-token@evil.example#@dev.azure.com/bgvone/P/_git/BgvCore|pr $redact_pr_id|is not a GitHub or Azure DevOps remote this script accepts"
+    "https://user:s3cret-token@github.com/TimZander/claude.git|https://github.com/other/repo/pull/$redact_pr_id|PR URL names a different repository than origin"
+    "https://s3cret-token@github.com/onlyowner|pr $redact_pr_id|Could not derive owner/repo from the origin remote"
+    "https://s3cret-token@dev.azure.com/|pr $redact_pr_id|Could not derive an Azure DevOps organization URL"
+)
+exit_refused=1
+redact_n=0
+for entry in "${redacted_errors[@]}"; do
+    # Arrange
+    remote="${entry%%|*}"
+    rest="${entry#*|}"
+    args="${rest%%|*}"
+    expected_error="${rest#*|}"
+    redact_n=$((redact_n + 1))
+    secret_repo="$TEST_TMPDIR/secret-remote-$redact_n"
+    setup_repo "$secret_repo" "$remote" || exit 1
+    # Act
+    out=$(run_in "$secret_repo" --args "$args"); rc=$?
+    # Assert
+    assert_exit "$exit_refused" "$rc" "secret remote '$remote' is refused"
+    assert_contains "$expected_error" "$out" "secret remote '$remote' reports: $expected_error"
+    assert_contains "://***@" "$out" "secret remote '$remote' is printed with its userinfo replaced"
+    assert_not_contains "s3cret-token" "$out" "secret remote '$remote' does not print its userinfo"
+done
+
+# ResolvePr_ErrorMessage_PrintsAnOriginWithoutUserinfoUnchanged
+# Arrange
+plain_pr_id=5
+plain_origin="https://gitlab.com/someone/thing.git"
 # Act
-out=$(run_in "$secret_repo" --args "pr $crafted_pr_id")
+out=$(run_in "$ODD_REPO" --args "pr $plain_pr_id")
 # Assert
-assert_contains "could not determine hosting platform" "$out" "the remote's error is still reported"
-assert_not_contains "s3cret-token" "$out" "the remote's userinfo is not printed"
+assert_contains "$plain_origin" "$out" "an origin without userinfo is printed as it is"
+assert_not_contains "***@" "$out" "an origin without userinfo gets no redaction marker"
 
 # ResolvePr_CraftedOrigin_NeitherPublishesNorBlamesAWorkItemUrl
 # A crafted origin names no organization, so a work-item URL cannot be judged
@@ -1304,13 +1349,35 @@ out=$(run_in "$crafted_wi_repo" --args "https://dev.azure.com/bgvone/P/_workitem
 assert_ran "$out" "crafted origin + work-item URL still runs"
 assert_no_line "WORKITEM_ID=$work_item_id" "$out" "crafted origin: the work item is not published"
 assert_no_line "REFERENCE_REFUSED=true" "$out" "crafted origin: the work-item URL is not blamed"
+assert_line "REFERENCE_UNCHECKED=true" "$out" "crafted origin: the work-item URL is reported as unchecked"
+
+# ResolvePr_NoOrigin_ReportsAReferenceUrlAsUnchecked
+# Arrange
+issue_id=42
+# Act
+out=$(run_in "$NO_REMOTE_REPO" --args "https://github.com/TimZander/claude/issues/$issue_id")
+# Assert
+assert_ran "$out" "no origin + issue URL still runs"
+assert_no_line "REF_ID=$issue_id" "$out" "no origin: the issue is not published"
+assert_line "REFERENCE_REFUSED=false" "$out" "no origin: the issue URL is not blamed"
+assert_line "REFERENCE_UNCHECKED=true" "$out" "no origin: the issue URL is reported as unchecked"
+
+# ResolvePr_LocalReference_IsNotReportedAsUnchecked
+# Arrange
+issue_id=42
+# Act
+out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/issues/$issue_id")
+# Assert
+assert_line "REFERENCE_UNCHECKED=false" "$out" "a local issue URL is not reported as unchecked"
 
 # ResolvePr_LegitimateAdoRemote_YieldsItsOrgAndPassesItToAz
 # Every legitimate remote form, with the org URL form picked from the host: the
 # dev.azure.com form for ssh, vs-ssh and dev.azure.com, the visualstudio.com
 # form for a legacy https host. Each entry is `<expected ORG>|<remote>`. The org
-# is cased as the remote writes it. The last entry's repository name differs in
-# case from the one az reports (BgvCore), which must not refuse the PR.
+# is cased as the remote writes it. An http(s) userinfo may be percent-encoded
+# (Git Credential Manager writes one); the repository name is read without a
+# query or fragment and with its %XX escapes decoded; and the last entry's
+# differs in case from the one az reports (BgvCore). None may refuse the PR.
 legit_remotes=(
     "https://dev.azure.com/bgvone|https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore"
     "https://dev.azure.com/bgvone|https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/BgvCore"
@@ -1325,8 +1392,16 @@ legit_remotes=(
     "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/DefaultCollection/BGV/_git/BgvCore"
     "https://bgvone.visualstudio.com|https://u@bgvone.visualstudio.com/BGV/_git/BgvCore"
     "https://BGVONE.visualstudio.com|https://BGVONE.VisualStudio.com/BGV/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://me%40corp.com@dev.azure.com/bgvone/P/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://me%40corp.com:p%2Fw@bgvone.visualstudio.com/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com:/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore?x=y"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore#frag"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/Bgv%43ore"
     "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/bgvcore"
 )
+exit_ok=0
 legit_pr_id=4506
 legit_n=0
 for entry in "${legit_remotes[@]}"; do
@@ -1357,6 +1432,8 @@ done
 
 # ResolvePr_SameOrg_IgnoresTheCaseOfAnUpperCaseOrg
 # Arrange
+exit_ok=0
+work_item_id=7775
 upper_org="https://dev.azure.com/BGVONE"
 lower_item="https://dev.azure.com/bgvone/_apis/wit/workItems/$work_item_id"
 # Act
@@ -1374,14 +1451,25 @@ github_remotes=(
     "git@github.com:TimZander/claude.git"
     "ssh://git@github.com/TimZander/claude.git"
     "ssh://git@ssh.github.com:443/TimZander/claude.git"
+    "http://github.com/TimZander/claude.git"
+    "git://github.com/TimZander/claude.git"
+    "git+ssh://git@github.com/TimZander/claude.git"
+    "ssh+git://git@github.com/TimZander/claude.git"
+    "github.com:TimZander/claude.git"
+    "https://user:p%2Fw@github.com/TimZander/claude.git"
+    "https://github.com/TimZander/claude.git?x=1"
 )
+exit_ok=0
 issue_id=42
+github_pr_id=170
 github_n=0
 for remote in "${github_remotes[@]}"; do
     # Arrange
     github_n=$((github_n + 1))
     github_repo="$TEST_TMPDIR/github-remote-$github_n"
     setup_repo "$github_repo" "$remote" || exit 1
+    github_log="$TEST_TMPDIR/github-gh-args-$github_n"
+    : > "$github_log"
 
     # Act
     out=$(run_in "$github_repo" --args "https://github.com/TimZander/claude/issues/$issue_id")
@@ -1389,7 +1477,60 @@ for remote in "${github_remotes[@]}"; do
     # Assert
     assert_line "HOST=github" "$out" "remote '$remote' is HOST=github"
     assert_line "WORKITEM_ID=$issue_id" "$out" "remote '$remote' accepts its own issue URL"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$github_log" run_in "$github_repo" --args "pr $github_pr_id"); rc=$?
+
+    # Assert: gh is pointed at github.com/<owner>/<repo>, whatever the dialect.
+    assert_exit "$exit_ok" "$rc" "remote '$remote' resolves a PR"
+    assert_contains "--repo github.com/TimZander/claude " "$(cat "$github_log")" \
+        "remote '$remote' passes exactly --repo github.com/TimZander/claude to gh"
 done
+
+# ResolvePr_GitHubSlug_RefusesANameGhWouldReadAsAnotherHost
+# gh reads a --repo value holding ':' or '@' as a URL, and sends its API call,
+# with any GH_ENTERPRISE_TOKEN, to the host in it. Each origin is on github.com
+# but its owner/repo is not a plain name, so the PR path must stop before gh.
+unsafe_slug_remotes=(
+    "https://github.com/git@127.0.0.1:o/r"
+    "git@github.com:git@127.0.0.1:o/r"
+    "https://github.com/a:b/r.git"
+    "https://github.com/../r.git"
+    "https://github.com/o/r%0Aevil.git"
+)
+exit_refused=1
+slug_pr_id=5
+slug_n=0
+for remote in "${unsafe_slug_remotes[@]}"; do
+    # Arrange
+    slug_n=$((slug_n + 1))
+    slug_repo="$TEST_TMPDIR/unsafe-slug-$slug_n"
+    setup_repo "$slug_repo" "$remote" || exit 1
+    slug_log="$TEST_TMPDIR/unsafe-slug-args-$slug_n"
+    : > "$slug_log"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$slug_log" run_in "$slug_repo" --args "pr $slug_pr_id"); rc=$?
+
+    # Assert
+    assert_exit "$exit_refused" "$rc" "origin '$remote' cannot resolve a PR"
+    assert_contains "Could not derive owner/repo" "$out" "origin '$remote' is stopped by the owner/repo check"
+    assert_file_empty "$slug_log" "origin '$remote' never calls gh"
+done
+
+# ResolvePr_ReferenceUrl_KeepsAnAtSignInItsPath
+# The path keeps any '@': an earlier parser stripped everything up to it, and
+# `.../tree/main/@types` came back as `types`.
+# Arrange
+issue_id=42
+# Act
+local_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/tree/main/@types/issues/$issue_id")
+foreign_out=$(run_in "$GH_REPO" --args "https://github.com/other/repo/tree/main/@TimZander/claude/issues/$issue_id")
+# Assert
+assert_line "WORKITEM_ID=$issue_id" "$local_out" "a local URL with '@' in its path is local"
+assert_ran "$foreign_out" "a foreign URL with '@' in its path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$foreign_out" "a foreign URL with '@' in its path is not published"
+assert_line "REFERENCE_REFUSED=true" "$foreign_out" "a foreign URL with '@' in its path is refused"
 
 # ResolvePr_ReferenceUrl_IsLocalOnlyWhenItsHostIsUnambiguous
 # Reference locality reads the same parser. A host's case does not matter; a
@@ -1397,6 +1538,8 @@ done
 # differently, is someone else's.
 # Arrange: ADO_REPO's origin is https://dev.azure.com/bgvone/..., GH_REPO's is
 # https://github.com/TimZander/claude.git.
+work_item_id=7775
+issue_id=42
 # Act
 out=$(run_in "$ADO_REPO" --args "https://DEV.AZURE.COM/bgvone/P/_workitems/edit/$work_item_id")
 # Assert
@@ -1436,14 +1579,32 @@ for ref in "${foreign_github_refs[@]}"; do
     assert_line "REFERENCE_REFUSED=true" "$out" "issue URL '$ref' is refused"
 done
 
-# ResolvePr_HostDetection_LeavesNocasematchOff
-# Host detection ignores case; nothing after it may. With nocasematch left on,
-# `/ISSUES/` would match the `/issues/` route.
+# ResolvePr_CaseInsensitiveChecks_LeaveNocasematchOff
+# Host detection and the locality comparison ignore case; nothing after them
+# may. With nocasematch left on, `/ISSUES/` would match the `/issues/` route.
+# The second case runs equals_ignoring_case (the PR URL's locality check)
+# before the issue pattern is matched.
+# Arrange
+issue_id=42
 # Act
-out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/ISSUES/$issue_id")
+host_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/ISSUES/$issue_id")
+compare_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/pull/170 and https://github.com/TimZander/claude/ISSUES/$issue_id")
 # Assert
-assert_ran "$out" "an upper-case /ISSUES/ path still runs"
-assert_no_line "WORKITEM_ID=$issue_id" "$out" "an upper-case /ISSUES/ path is not an issue URL"
+assert_ran "$host_out" "an upper-case /ISSUES/ path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$host_out" "after host detection, an upper-case /ISSUES/ path is not an issue URL"
+assert_ran "$compare_out" "a PR URL plus an upper-case /ISSUES/ path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$compare_out" "after a locality check, an upper-case /ISSUES/ path is not an issue URL"
+
+# ResolvePr_CaseInsensitiveChecks_KeepNocasematchOnWhenItWasOn
+# They restore the option's PRIOR state rather than always switching it off.
+# Started with nocasematch on, `/ISSUES/` does match, so this shows the state
+# was kept; it is not a claim that the match is wanted.
+# Arrange
+issue_id=42
+# Act
+out=$(cd "$GH_REPO" && bash -O nocasematch "$SCRIPT" --args "https://github.com/TimZander/claude/pull/170 and https://github.com/TimZander/claude/ISSUES/$issue_id" 2>&1)
+# Assert
+assert_line "WORKITEM_ID=$issue_id" "$out" "nocasematch that was on stays on"
 
 # --- AB#<id> on a non-ADO host resolves nothing ----------------------
 # The old arm set WORKITEM_KIND=workitem with no ORG to fetch it, and in doing

@@ -28,8 +28,10 @@ set -euo pipefail
 #
 # Output (KEY=value lines on stdout; parse the ones you need):
 #   HOST=github|azdo|unknown    Hosting platform, detected from the origin remote.
-#                               `unknown` (no origin, or a host that is neither
-#                               GitHub nor Azure DevOps) is NOT an error: only
+#                               `unknown` (no origin, a host that is neither
+#                               GitHub nor Azure DevOps, or a remote whose form
+#                               split_remote refuses as ambiguous, whatever its
+#                               host) is NOT an error: only
 #                               PR lookup needs a known host, and a review with
 #                               no PR reference must still work anywhere.
 #   KIND=pr|issue|workitem|none What the reference resolved to
@@ -105,6 +107,14 @@ set -euo pipefail
 #                               story found by another route in the same
 #                               arguments. The caller must never say "no story
 #                               was referenced" while this is `true`.
+#   REFERENCE_UNCHECKED=true|false
+#                               Always present. `true` means a work-item or
+#                               issue URL was supplied, but origin could not be
+#                               identified (no origin, or a refused remote), so
+#                               it is unknown whether the URL names this
+#                               repository and it was not used. Not a refusal:
+#                               the caller must say the reference could not be
+#                               checked, never "no story was referenced".
 #   ORG=<url>                   ADO organization URL. Emitted only when
 #                               HOST=azdo AND an organization was derivable
 #                               from the remote — an ADO remote with no parsable
@@ -113,8 +123,9 @@ set -euo pipefail
 #                               it (--same-org), and `--org <ORG>` is the
 #                               fallback when az's default organization differs.
 #                               Its form is https://dev.azure.com/<org>, or
-#                               https://<org>.visualstudio.com for a legacy
-#                               https remote, with <org> cased as the remote
+#                               https://<org>.visualstudio.com for any legacy
+#                               <org>.visualstudio.com remote (vs-ssh excepted,
+#                               which gets the first form), with <org> cased as the remote
 #                               writes it (--same-org ignores case).
 #   CURRENT_BRANCH=<name>       Checked-out branch (empty when detached)
 #   BRANCH_MATCH=true|false     SOURCE_BRANCH == CURRENT_BRANCH (KIND=pr only).
@@ -151,8 +162,9 @@ set -euo pipefail
 # The WORKITEM_* keys are context only: they never select a branch, and a
 # failure to find one is never an error. Every route is gated on a known host —
 # a story that cannot be fetched is not a story — so WORKITEM_KIND is always
-# `none` when HOST=unknown, even though KIND may still name a local reference
-# there. Routes, first hit wins:
+# `none` when HOST=unknown (which includes an ADO or GitHub remote refused as
+# ambiguous), even though KIND may still name a local reference there. Routes,
+# first hit wins:
 #   1. argument       — an explicit issue / work-item reference in the arguments
 #   2. pr-link        — ADO's own PR/work-item relation, the link its UI shows.
 #                       Structural rather than a string match, so it needs no
@@ -195,10 +207,12 @@ set -euo pipefail
 # Exit codes:
 #   0 — Resolved (including KIND=none: no reference present, review HEAD)
 #   1 — Error. Every case: a usage error in this script's own arguments; no
-#       origin remote, an unsupported host, or a missing CLI when a PR must be
+#       origin remote, an unsupported host or refused remote (see
+#       split_remote), or a missing CLI when a PR must be
 #       looked up; a PR URL naming a different repository or host; a PR lookup
 #       that failed, returned no branch names, or returned a PR belonging to
-#       another ADO repository; a GitHub PR whose source is in a fork; an ADO
+#       another ADO repository or naming none; an origin with no readable
+#       owner/repo (GitHub) or repository name (ADO); a GitHub PR whose source is in a fork; an ADO
 #       remote with no derivable organization URL on the PR path; and the
 #       internal-error guard for an unresolved `ambiguous` reference.
 #
@@ -330,9 +344,10 @@ require_cli() {
 # (craft-pr/scripts/create-pr.sh still matches substrings.) Written here rather
 # than sourced — plugins are installed independently and must stand alone.
 
-# Does host $1 match any of the glob patterns that follow, ignoring case? Host
-# names are case-insensitive; paths are not, so only hosts go through this.
-# nocasematch is shell-global, so its prior state is restored, without a fork.
+# Does $1 match any of the glob patterns that follow, ignoring case? For host
+# names and URL schemes, which are case-insensitive; paths are not, so they
+# never go through this. nocasematch is shell-global, so its prior state is
+# restored, without a fork.
 host_matches() {
     local host="$1" pattern nocase=false matched=1
     shift
@@ -354,32 +369,39 @@ host_matches() {
 # `_remote_path` (what follows the host and its separator, '/' or ':'); the
 # caller declares both `local`. A remote with no usable host leaves both empty.
 #
-# Every function that asks "which host, which path" reads this parser: HOST, the
-# ADO organization, the repository name and reference locality. Two parsers
-# once disagreed, and `https://evil.example/x@dev.azure.com/…` was HOST=azdo
-# to one and evil.example to git.
+# HOST, the ADO organization, the repository name, GH_SLUG and reference
+# locality all read the origin through this parser. Two parsers once disagreed,
+# and `https://evil.example/x@dev.azure.com/…` was HOST=azdo to one and
+# evil.example to git. (ado_url_org and the PR, work-item and issue patterns
+# below parse URLs the user typed, not the origin, and have their own checks.)
 #
 # It FAILS CLOSED rather than copying any one client's parsing rules, because
-# those rules differ. In `https://myorg.visualstudio.com\@evil.example/`, curl
-# 8.5 reads '\' as part of the userinfo and connects to evil.example, while
-# curl 8.16 and browsers end the host at '\'. In `ssh://a?@evil.example/`,
-# OpenSSH connects to evil.example. git percent-decodes ssh:// URLs, and reads
-# `[host]:path` and `transport::address` its own way. So a remote has no host
-# here when:
+# those rules differ between clients and between versions of one client. In
+# `https://myorg.visualstudio.com\@evil.example/`, some curl versions read '\'
+# as part of the userinfo and connect to evil.example, while others and
+# browsers end the host at '\'. In `ssh://a?@evil.example/`, OpenSSH connects
+# to evil.example. git percent-decodes ssh:// URLs, and reads `[host]:path` and
+# `transport::address` its own way. So a remote has no host here when:
 #   - it has a "://" but does not start with an http, https, ssh or git scheme
 #     (file://, ext::…, `host:path/https://…`);
-#   - the text before the path holds '?', '#', '\', '%', '[' or ']', or more
-#     than one '@' (curl rejects a raw '@' in userinfo; OpenSSH takes the last);
+#   - the text before the path holds '?', '#', '\', '[' or ']', or more than
+#     one '@' (curl rejects a raw '@' in userinfo; OpenSSH takes the last);
+#   - the host or port holds a '%', or the userinfo does on anything but an
+#     http(s) remote. An http(s) userinfo is percent-encoded by design (Git
+#     Credential Manager writes `https://me%40corp.com@dev.azure.com/…`) and
+#     the host comes after it, so decoding it cannot move the host; git does
+#     decode an ssh:// or scp-style remote before handing it to ssh;
 #   - an scp-style remote (user@host:path) has a '/' before its first ':' (git
 #     reads it as a local path) or a second ':' right after it (a remote helper);
 #   - the host is not letters, digits, '.' and '-', or the port is not digits.
 split_remote() {
-    local LC_ALL=C url="$1" authority port
+    local LC_ALL=C url="$1" scheme="" authority userinfo="" port
     _remote_host=""
     _remote_path=""
     if [[ "$url" =~ ^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$ ]]; then
-        host_matches "${BASH_REMATCH[1]}" http https ssh git git+ssh ssh+git || return 0
+        scheme="${BASH_REMATCH[1]}"
         url="${BASH_REMATCH[2]}"
+        host_matches "$scheme" http https ssh git git+ssh ssh+git || return 0
         authority="${url%%/*}"
         _remote_path="${url:${#authority}}"
         _remote_path="${_remote_path#/}"
@@ -396,11 +418,19 @@ split_remote() {
         return 0
     fi
     case "$authority" in
-        *[/?#%]*|*'['*|*']'*|*'\'*|*@*@*)
+        *[?#]*|*'['*|*']'*|*'\'*|*@*@*)
             _remote_path=""
             return 0 ;;
     esac
-    authority="${authority#*@}"
+    if [[ "$authority" == *@* ]]; then
+        userinfo="${authority%@*}"
+        authority="${authority##*@}"
+    fi
+    if [[ "$authority" == *%* ]] \
+        || { [[ "$userinfo" == *%* ]] && ! host_matches "$scheme" http https; }; then
+        _remote_path=""
+        return 0
+    fi
     if [[ "$authority" == *:* ]]; then
         port="${authority#*:}"
         authority="${authority%%:*}"
@@ -442,9 +472,7 @@ ORG=""
 
 if [[ -n "$REMOTE_URL" ]]; then
     split_remote "$REMOTE_URL"
-    if [[ -z "$_remote_host" ]]; then
-        :
-    elif host_matches "$_remote_host" github.com '*.github.com'; then
+    if host_matches "$_remote_host" github.com '*.github.com'; then
         HOST="github"
     elif host_matches "$_remote_host" dev.azure.com ssh.dev.azure.com '*.visualstudio.com'; then
         HOST="azdo"
@@ -460,8 +488,8 @@ require_known_host() {
     if [[ -z "$REMOTE_URL" ]]; then
         echo "Error: Cannot resolve PR #$REF_ID — no 'origin' remote found." >&2
     else
-        echo "Error: Cannot resolve PR #$REF_ID — could not determine hosting platform from remote URL: $(redact_remote "$REMOTE_URL")" >&2
-        echo "PR reference resolution is supported for GitHub and Azure DevOps." >&2
+        echo "Error: Cannot resolve PR #$REF_ID — origin is not a GitHub or Azure DevOps remote this script accepts: $(redact_remote "$REMOTE_URL")" >&2
+        echo "PR reference resolution is supported for GitHub and Azure DevOps. A remote on those hosts is also refused when its form is ambiguous (for example '?', '#', '\\', '[' or ']' before the path, or two '@'), because git, curl and ssh could disagree about which host it names." >&2
     fi
     exit 1
 }
@@ -582,11 +610,21 @@ ado_org_url() {
     printf '%s' "$out"
 }
 
-# The repository name from a remote (last path segment, minus .git).
+# The repository name from a remote (last path segment, minus .git), with
+# percent-escapes decoded: a clone URL writes `My%20Repo` for the repository az
+# calls "My Repo". Fails when there is no name.
 origin_repo_name() {
-    local path
+    local path name
     path=$(url_after_host "$1") || return 1
-    printf '%s' "${path##*/}"
+    name="${path##*/}"
+    # Decode %XX only; any other '%' or backslash is left as it is.
+    name="${name//\\/\\\\}"
+    while [[ "$name" =~ ^(.*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+        name="${BASH_REMATCH[1]}\\x${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+    done
+    printf -v name '%b' "$name"
+    [[ -n "$name" ]] || return 1
+    printf '%s' "$name"
 }
 
 # Path portion of a remote or URL, read by split_remote (so scp-style and URL
@@ -604,6 +642,12 @@ url_after_host() {
 }
 
 # owner/repo — GitHub numbers issues per REPOSITORY, so both segments matter.
+#
+# Each segment must be a plain GitHub name: letters, digits, '_', '.' and '-',
+# and not '.' or '..'. The result goes to `gh --repo`, which reads a value with
+# a ':' or '@' in it as a URL or another host:
+# `https://github.com/git@127.0.0.1:o/r` once became `--repo git@127.0.0.1:o/r`,
+# and gh sent its API call, with any GH_ENTERPRISE_TOKEN, to 127.0.0.1.
 url_owner_repo() {
     local path parts IFS='/'
     path=$(url_after_host "$1") || return 1
@@ -617,10 +661,16 @@ url_owner_repo() {
     # Test the elements with :- defaults rather than ${#parts[@]}: on bash 3.2
     # (macOS) `read -a` can leave the array unset when the input is empty, and
     # ${#parts[@]} is then an unbound-variable error under `set -u`.
-    if [[ -z "${parts[0]:-}" || -z "${parts[1]:-}" ]]; then
+    if ! is_github_name "${parts[0]:-}" || ! is_github_name "${parts[1]:-}"; then
         return 1
     fi
     printf '%s/%s' "${parts[0]}" "${parts[1]}"
+}
+
+# A GitHub owner or repository name. The C locale keeps [A-Za-z] to ASCII.
+is_github_name() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[A-Za-z0-9_.-]+$ && "$1" != . && "$1" != .. ]]
 }
 
 # A canonical identity for "which repository/organization does this number
@@ -632,9 +682,10 @@ url_owner_repo() {
 # <org>.visualstudio.com remote against a dev.azure.com URL, which are the same
 # organization spelled two ways.
 #
-# Lowercased because GitHub owners/repos and ADO orgs are case-insensitive,
-# while a clone URL carries whatever casing was typed. A user pasting the
-# browser's canonical-cased URL is routine, not exotic.
+# The scope keeps its casing; the caller compares with equals_ignoring_case,
+# because GitHub owners/repos and ADO orgs are case-insensitive while a clone
+# URL carries whatever casing was typed. A user pasting the browser's
+# canonical-cased URL is routine, not exotic.
 reference_scope() {
     local url="$1" _remote_host _remote_path host owner_repo org
     if [[ "$HOST" == "azdo" ]]; then
@@ -690,6 +741,12 @@ REF_ID=""
 # no story" — the caller would otherwise present a branch-name guess as though
 # nothing had been supplied.
 REFERENCE_REFUSED=false
+# Set when a reference URL was present but origin itself could not be
+# identified (no origin, or a remote split_remote refuses), so whether the
+# reference is local is unknown. Not a refusal: nothing is said about the
+# user's URL. Without it the reference vanished, and the caller reported "no
+# story" for arguments that named one.
+REFERENCE_UNCHECKED=false
 
 # Boundaries are non-alphanumeric rather than whitespace, so that `(pr 170)`,
 # `PR #170, focus on tests` and `pr 4506.` all match while `compr 4` and
@@ -718,8 +775,8 @@ if [[ "$ARGS" =~ (https?://[^[:space:]]+)/(pull|pullrequest)/([0-9]+) ]]; then
         exit 1
     fi
     # PR_URL_LOCAL=2 means origin itself is missing or unparsable. Say nothing
-    # here: require_known_host below reports that accurately, and claiming the
-    # user's URL is foreign would blame the wrong thing.
+    # here: require_known_host below exits with that, and claiming the user's
+    # URL is foreign would blame the wrong thing.
 # Bare `pr <N>` — outranks the context URLs below; see the header.
 elif [[ "$ARGS" =~ ${BOUNDARY_L}[Pp][Rr][[:space:]]+#?([0-9]+)${BOUNDARY_R} ]]; then
     KIND="pr"
@@ -749,6 +806,8 @@ if [[ "$KIND" == "none" && "$ARGS" =~ (https?://[^[:space:]]+)/_workitems/edit/(
         REF_ID="${BASH_REMATCH[2]}"
     elif [[ "$REF_LOCAL" == 1 ]]; then
         REFERENCE_REFUSED=true
+    else
+        REFERENCE_UNCHECKED=true
     fi
 fi
 
@@ -761,6 +820,8 @@ if [[ "$KIND" == "none" && "$ARGS" =~ (https?://[^[:space:]]+)/issues/([0-9]+) ]
         REF_ID="${BASH_REMATCH[2]}"
     elif [[ "$REF_LOCAL" == 1 ]]; then
         REFERENCE_REFUSED=true
+    else
+        REFERENCE_UNCHECKED=true
     fi
 fi
 
@@ -835,11 +896,14 @@ if [[ "$KIND" == "pr" || "$KIND" == "ambiguous" ]]; then
         # this the whole locality model, which is built on `origin`, can be
         # bypassed by a setting this script never reads. The ADO arm below has
         # always checked repository.name for the same reason.
+        # url_owner_repo admits only plain names, and the host is pinned to
+        # github.com, the host HOST=github was detected from; a bare
+        # owner/repo would be sent to GH_HOST when that is set.
         GH_SLUG=$(url_owner_repo "$REMOTE_URL") || {
             echo "Error: Could not derive owner/repo from the origin remote: $(redact_remote "$REMOTE_URL")" >&2
             exit 1
         }
-        if PR_TSV=$(gh pr view "$REF_ID" --repo "$GH_SLUG" \
+        if PR_TSV=$(gh pr view "$REF_ID" --repo "github.com/$GH_SLUG" \
                 --json headRefName,baseRefName,state,isCrossRepository \
                 --jq '[.headRefName, .baseRefName, .state, .isCrossRepository] | @tsv' \
                 2>"$ERR_FILE"); then
@@ -907,12 +971,25 @@ if [[ "$KIND" == "pr" || "$KIND" == "ambiguous" ]]; then
             abandoned) STATE="abandoned" ;;
             *)         STATE="$AZ_STATUS" ;;
         esac
-        ORIGIN_REPO=$(origin_repo_name "$REMOTE_URL") || ORIGIN_REPO=""
-        # ADO repository names are case-insensitive.
-        if [[ -n "$AZ_REPO" && -n "$ORIGIN_REPO" ]] && ! equals_ignoring_case "$AZ_REPO" "$ORIGIN_REPO"; then
-            echo "Error: PR #$REF_ID belongs to repository '$AZ_REPO', but origin is '$ORIGIN_REPO'." >&2
-            echo "Azure DevOps PR ids are unique per organization, not per repository." >&2
-            exit 1
+        # Fails closed: a PR whose repository cannot be compared with origin's
+        # is not reviewed, because ADO PR ids are unique per organization.
+        # A lookup missing a branch name is reported below as "no branch
+        # names" instead, so the repository is checked only on a full answer.
+        if [[ -n "$SOURCE_BRANCH" && -n "$TARGET_BRANCH" ]]; then
+            if [[ -z "$AZ_REPO" ]]; then
+                echo "Error: Azure DevOps returned PR #$REF_ID without a repository name, so it cannot be checked against origin." >&2
+                exit 1
+            fi
+            ORIGIN_REPO=$(origin_repo_name "$REMOTE_URL") || {
+                echo "Error: Could not read a repository name from the origin remote: $(redact_remote "$REMOTE_URL")" >&2
+                exit 1
+            }
+            # ADO repository names are case-insensitive.
+            if ! equals_ignoring_case "$AZ_REPO" "$ORIGIN_REPO"; then
+                echo "Error: PR #$REF_ID belongs to repository '$AZ_REPO', but origin is '$ORIGIN_REPO'." >&2
+                echo "Azure DevOps PR ids are unique per organization, not per repository." >&2
+                exit 1
+            fi
         fi
     fi
 
@@ -1347,6 +1424,7 @@ fi
 # name.
 echo "WORKITEM_LOOKUP=$WORKITEM_LOOKUP"
 echo "REFERENCE_REFUSED=$REFERENCE_REFUSED"
+echo "REFERENCE_UNCHECKED=$REFERENCE_UNCHECKED"
 # The org is required to fetch an ADO work item at all, so publish the one the
 # PR lookup already derived instead of making the caller re-derive it.
 if [[ "$HOST" == "azdo" && -n "${ORG:-}" ]]; then
