@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# sdd smoke test, area azure-pr-merge: sdd-azure-pr merge: completes a verified archive PR, and waits.
+# Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh azure-pr-merge
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/ado-lib.sh"
+
+ado_setup '{"host":"azure-devops"}'
+ado_scenario "$ahead"
+out="$(apr merge --default main --pr 7 --message 'Archive c-one')" || { echo "$out"; cat "$AZ_LOG"; fail "a verified archive PR did not complete"; }
+[ "$(printf '%s\n' "$out" | tail -n 1)" = "archive-pr: completed" ] || { echo "$out"; fail "merge state"; }
+printf '%s\n' "$out" | grep -qx 'archive-mechanical: success' || fail "merge did not run verify"
+[ "$(cat "$AZ_FIX/rest.log")" = "rest patch $PATCH_URL" ] || { cat "$AZ_FIX/rest.log"; fail "the completion is not a PATCH to the repository's pullrequests/<id>"; }
+grep -q -- "^rest --method patch --resource 499b84ac-1321-427f-aa17-267ca6975798 --url $PATCH_URL " "$AZ_LOG" || { cat "$AZ_LOG"; fail "az rest's arguments"; }
+grep -qx 'repos pr show --org https://dev.azure.com/example --id 7 -o json' "$AZ_LOG" || { cat "$AZ_LOG"; fail "pr show takes only --org and --id"; }
+grep -qx "repos policy list --org https://dev.azure.com/example --project $PROJ_ID --repository-id $REPO_ID --branch main -o json" "$AZ_LOG" || { cat "$AZ_LOG"; fail "the merge policies are not the branch's"; }
+body_check "$(cat "$AZ_FIX/body.json")" "b.lastMergeSourceCommit.commitId === '$ahead' && b.completionOptions.mergeStrategy === 'squash' && b.completionOptions.mergeCommitMessage === 'Archive c-one' && b.completionOptions.bypassPolicy === undefined" || fail "completion body: $(cat "$AZ_FIX/body.json")"
+# BgvSites' merge policy, as az repos policy list prints it: no-fast-forward only.
+ado_scenario "$ahead"
+printf '[%s]' "$(mpol '{"allowNoFastForward":true,"scope":[{"matchKind":"Exact","refName":"refs/heads/main","repositoryId":"r"}]}')" > "$AZ_FIX/merge-policies.json"
+apr merge --default main --pr 7 >/dev/null || fail "a no-fast-forward-only branch"
+body_check "$(cat "$AZ_FIX/body.json")" "b.completionOptions.mergeStrategy === 'noFastForward'" || fail "the branch's merge policy not used"
+# az output that starts with a byte order mark.
+ado_scenario "$ahead" && touch "$AZ_FIX/bom"
+apr merge --default main --pr 7 >/dev/null || fail "BOM-prefixed az output"
+# az on Windows writes in the console's code page unless told otherwise: every call asks for UTF-8.
+[ -s "$AZ_FIX/env.log" ] && ! grep -vqx 'PYTHONIOENCODING=utf-8' "$AZ_FIX/env.log" || { cat "$AZ_FIX/env.log"; fail "az not asked for UTF-8 output"; }
+pass "sdd-azure-pr merge: verifies with the checkout's scripts, completes pinned with a PATCH to the repository's PR, confirms both commits"
+
+# Waits: a merge being computed, a PR naming an older head than its branch, a running build.
+ado_scenario "$ahead"
+sha_a="$ahead" pr_json sourceRefName '"refs/heads/archive/c-one"' mergeStatus '"queued"' > "$AZ_FIX/pr.1.json"
+WM=1 apr merge --default main --pr 7 >/dev/null || fail "a queued merge was not waited for"
+ado_scenario "$ahead" mergeStatus '"queued"'
+expect_exit 1 apr merge --default main --pr 7
+ends timeout "a merge never computed"
+no_patch "a queued merge"
+ado_scenario "$ahead"
+sha_a="$plain" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.1.json"
+WM=1 apr merge --default main --pr 7 >/dev/null || fail "a PR naming an older head was not read again"
+# A merge Azure DevOps computed against an older commit than the tip: it recomputes shortly.
+ado_scenario "$ahead"
+sha_a="$ahead" tgt_a="$sha_b" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.1.json"
+WM=1 apr merge --default main --pr 7 >/dev/null || fail "a merge computed against another target was not read again"
+ado_scenario "$ahead"
+sha_a="$ahead" tgt_a="$sha_b" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.json"
+expect_exit 1 apr merge --default main --pr 7
+ends timeout "a merge never computed against the tip"
+grep -q "compute the PR's merge against main's tip $atip (it says $sha_b" "$TMP_ROOT/out" || fail "the target wait not explained"
+! grep -q '^archive-mechanical:' "$TMP_ROOT/out" || fail "verify ran before the merge was computed against the tip"
+ado_scenario "$ahead"
+sha_a="$plain" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.json"
+expect_exit 1 apr merge --default main --pr 7
+ends timeout "a PR that never names its branch's head"
+grep -q "to name its branch's head ($ahead; it says $plain)" "$TMP_ROOT/out" || fail "the head mismatch not explained"
+ado_scenario "$ahead"
+printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.1.json"
+WP=1 apr merge --default main --pr 7 >/dev/null || fail "a build that finished during the wait"
+ado_scenario "$ahead"
+printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
+expect_exit 1 apr merge --default main --pr 7
+ends timeout "a build that never finishes"
+no_patch "a running build"
+pass "sdd-azure-pr merge waits for a merge, a PR's head and a build, and times out"

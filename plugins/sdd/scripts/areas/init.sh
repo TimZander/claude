@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# sdd smoke test, area init: sdd-init: a fresh repo, idempotent, an earlier opt-out removed, the repo's own values kept.
+# Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh init
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+# --- sdd-init: fresh repo -----------------------------------------------------
+r="$(fresh_repo)"
+out="$(bash "$INIT" --repo "$r" --no-install)"
+[ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done, 1 warnings" ] || { echo "$out"; fail "init did not finish cleanly"; }
+printf '%s\n' "$out" | grep -q 'warning: no package-lock.json' || fail "no warning about the missing lock file"
+pass "init warns that CI needs a lock file"
+echo '{}' > "$r/package-lock.json"
+for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/check-specs.sh \
+         scripts/sdd/session-start.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
+         scripts/sdd/sdd-github.mjs scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
+         .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do
+    [ -f "$r/$f" ] || fail "init did not create $f"
+done
+# A repository with no remote is set up for GitHub, the default, and records no host.
+printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' || fail "a repo with no remote isn't GitHub by default"
+[ ! -e "$r/.azure-pipelines" ] || fail "a GitHub repo got the Azure Pipelines template"
+grep -q '"sdd"' "$r/package.json" && fail "a GitHub repo got an sdd setting"
+[ -x "$r/scripts/sdd/openspec.sh" ] || fail "scripts are not executable"
+grep -qxF '@.claude/sdd-workflow.md' "$r/CLAUDE.md" || fail "CLAUDE.md lacks the import"
+grep -qxF '.claude/skills/openspec-*/' "$r/.gitignore" || fail ".gitignore lacks generated skills"
+node -e '
+  const p = require(process.argv[1] + "/package.json"), s = require(process.argv[1] + "/.claude/settings.json")
+  if (p.devDependencies["@fission-ai/openspec"] !== "1.14.1") throw "pin"
+  if (p.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
+  if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
+  if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
+  if (s.env.OPENSPEC_TELEMETRY !== "0") throw "telemetry"
+  if (s.enabledPlugins["sdd@tzander-skills"] !== true) throw "enabled"
+  if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"
+  const cmds = JSON.stringify(s.hooks.SessionStart)
+  if (!cmds.includes("$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh")) throw "session hook"
+' "$r" || fail "package.json or settings.json content"
+pass "init sets up a fresh repo"
+
+# --- sdd-init: idempotent ---------------------------------------------------------
+out="$(bash "$INIT" --repo "$r" --no-install)"
+if printf '%s\n' "$out" | grep -Eq '^  (added|updated|set) '; then echo "$out"; fail "second run changed files"; fi
+[ "$(grep -c 'sdd-workflow.md' "$r/CLAUDE.md")" = 1 ] || fail "import line duplicated"
+
+[ "$(grep -o 'session-start.sh' "$r/.claude/settings.json" | wc -l | tr -d ' ')" = 1 ] || fail "session hook duplicated"
+pass "init is idempotent"
+
+# --- sdd-init: removes an earlier opt-out ------------------------------------------
+optline="$(cat "$SCRIPT_DIR/optout-line.txt")"
+ro="$(fresh_repo)"
+printf '# Mine\n\nKeep this.\n\n%s\n\nThe docs tree doesn'"'"'t use spec-driven development (sdd).\n\n%s\r\n' "$optline" "$optline" > "$ro/CLAUDE.md"
+out="$(bash "$INIT" --repo "$ro" --no-install)" || { echo "$out"; fail "init on an opted-out repo"; }
+printf '%s\n' "$out" | grep -q "removed the sdd opt-out from CLAUDE.md" || { echo "$out"; fail "init did not report removing the opt-out"; }
+grep -qxF "$optline" "$ro/CLAUDE.md" && fail "init left the opt-out line"
+[ "$(sed -n 1,6p "$ro/CLAUDE.md")" = "$(printf "# Mine\n\nKeep this.\n\nThe docs tree doesn't use spec-driven development (sdd).\n")" ] \
+    || { cat -A "$ro/CLAUDE.md"; fail "init removed more than the exact opt-out line, or left a stray blank line"; }
+[ "$(sed -n 7p "$ro/CLAUDE.md")" = "## Spec-driven workflow" ] || { cat -A "$ro/CLAUDE.md"; fail "init left a stray blank line where the opt-out ended the file"; }
+grep -qxF '@.claude/sdd-workflow.md' "$ro/CLAUDE.md" || fail "init on an opted-out repo did not add the import"
+
+# A CLAUDE.md that was only the opt-out gets the full template.
+rt="$(fresh_repo)"
+bash "$SCRIPT_DIR/sdd-optout.sh" --repo "$rt" >/dev/null
+bash "$INIT" --repo "$rt" --no-install >/dev/null
+grep -q '^## Project' "$rt/CLAUDE.md" || { cat "$rt/CLAUDE.md"; fail "init did not give an opt-out-only CLAUDE.md the template"; }
+# CRLF: blank lines are "\r", and the cleanup still drops the one the line leaves at the end.
+rc="$(fresh_repo)"
+printf '# Mine\r\n\r\nKeep.\r\n\r\n%s\r\n' "$optline" > "$rc/CLAUDE.md"
+bash "$INIT" --repo "$rc" --no-install >/dev/null
+[ "$(sed -n 4p "$rc/CLAUDE.md")" = "" ] && [ "$(sed -n 5p "$rc/CLAUDE.md")" = "## Spec-driven workflow" ] \
+    || { cat -A "$rc/CLAUDE.md"; fail "init left a stray CRLF blank line"; }
+# A quoted copy inside a fenced block is the repository's own text, not an opt-out.
+rf="$(fresh_repo)"
+printf '# Mine\n\n```\n%s\n```\n' "$optline" > "$rf/CLAUDE.md"
+bash "$INIT" --repo "$rf" --no-install >/dev/null
+grep -qxF "$optline" "$rf/CLAUDE.md" || fail "init removed a quoted opt-out inside a code fence"
+pass "init removes exactly the opt-out line, CRLF or not, keeps fenced quotes, and templates an opt-out-only CLAUDE.md"
+
+# --- sdd-init: keeps the repo's own values, restores owned files -------------------
+r2="$(fresh_repo)"
+echo '{"name":"x","scripts":{"prepare":"node other.mjs"},"devDependencies":{"@fission-ai/openspec":"1.14.0"}}' > "$r2/package.json"
+printf '# Mine\n\nUse /opsx:propose.\n' > "$r2/CLAUDE.md"
+mkdir -p "$r2/openspec" && echo mine > "$r2/openspec/conventions.md"
+mkdir -p "$r2/.claude" && echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}' > "$r2/.claude/settings.json"
+out="$(bash "$INIT" --repo "$r2" --no-install)"
+[ "$(printf '%s\n' "$out" | tail -n 1)" = 'sdd-init: done, 5 warnings' ] || { echo "$out"; fail "expected 5 warnings"; }
+printf '%s\n' "$out" | grep -q 'from 1.14.1, `validate --strict` fails any requirement whose text is over 500 characters' \
+    || { echo "$out"; fail "no warning about 1.14.1's requirement-length rule"; }
+grep -q '"node other.mjs"' "$r2/package.json" || fail "overwrote the repo's prepare script"
+grep -q '"1.14.0"' "$r2/package.json" || fail "overwrote the repo's OpenSpec pin"
+[ "$(cat "$r2/openspec/conventions.md")" = mine ] || fail "overwrote repo-owned conventions"
+head -n 1 "$r2/CLAUDE.md" | grep -q '# Mine' || fail "rewrote CLAUDE.md"
+grep -q '"echo mine"' "$r2/.claude/settings.json" || fail "dropped the repo's own SessionStart hook"
+grep -q 'session-start.sh' "$r2/.claude/settings.json" || fail "sdd hook not added next to the repo's own"
+echo tampered > "$r2/.claude/sdd-workflow.md"
+out="$(bash "$INIT" --repo "$r2" --no-install)"
+printf '%s\n' "$out" | grep -q 'updated .claude/sdd-workflow.md' || fail "owned file not restored"
+pass "init keeps repo values and restores plugin files"

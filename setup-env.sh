@@ -3,12 +3,19 @@
 # Bootstraps the developer's local environment:
 #   1. Installs global git hooks via core.hooksPath
 #   2. Syncs team standards into ~/.claude/CLAUDE.md
+#   3. Merges team settings into ~/.claude/settings.json
+#   4. Sets the Azure DevOps CLI default organization, when none is set
 #
 # Safe to re-run — updates in place without duplication.
+#
+# SETUP_ENV_AZ, when set, names the az executable step 4 runs instead of `az`.
+# It is for the tests (scripts/test_set-az-default-org.sh); leave it unset.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
+# Keep in step with $TeamAdoOrg in setup-env.ps1.
+TEAM_ADO_ORG="https://dev.azure.com/bgvone"
 
 ###############################################################################
 # 1. Global git hooks
@@ -93,78 +100,21 @@ echo ""
 
 echo "=== Team Standards ==="
 
-START_MARKER='<!-- TEAM-STANDARDS:tzander-skills:START -->'
-END_MARKER='<!-- TEAM-STANDARDS:tzander-skills:END -->'
-
 STANDARDS_FILE="$REPO_ROOT/standards/CLAUDE.md"
 CLAUDE_DIR="$HOME/.claude"
 TARGET_FILE="$CLAUDE_DIR/CLAUDE.md"
+STANDARDS_FAILED=0
+mkdir -p "$CLAUDE_DIR"
 
 if [ ! -f "$STANDARDS_FILE" ]; then
     echo "Warning: Standards file not found: $STANDARDS_FILE" >&2
 else
-    STANDARDS_CONTENT="$(cat "$STANDARDS_FILE")"
-    MANAGED_SECTION="${START_MARKER}
-${STANDARDS_CONTENT}
-${END_MARKER}"
-
-    mkdir -p "$CLAUDE_DIR"
-
-    if [ ! -f "$TARGET_FILE" ]; then
-        printf '%s' "$MANAGED_SECTION" > "$TARGET_FILE"
-        echo "Created $TARGET_FILE with team standards."
-    elif grep -qF "$START_MARKER" "$TARGET_FILE"; then
-        EXISTING_CONTENT="$(cat "$TARGET_FILE")"
-
-        OLD_SECTION_FILE="$(mktemp)"
-        awk -v start="$START_MARKER" -v end="$END_MARKER" '
-            $0 == start { capture=1; next }
-            $0 == end { capture=0; next }
-            capture { print }
-        ' "$TARGET_FILE" > "$OLD_SECTION_FILE"
-
-        SECTION_FILE="$(mktemp)"
-        printf '%s\n' "$MANAGED_SECTION" > "$SECTION_FILE"
-        UPDATED_CONTENT="$(awk -v start="$START_MARKER" -v end="$END_MARKER" -v sfile="$SECTION_FILE" '
-            $0 == start { printing=0; while ((getline line < sfile) > 0) print line; close(sfile); next }
-            $0 == end { printing=1; next }
-            printing!=0 { print }
-        ' "$TARGET_FILE")"
-        rm -f "$SECTION_FILE"
-
-        if [ "$UPDATED_CONTENT" = "$EXISTING_CONTENT" ]; then
-            echo "Team standards in $TARGET_FILE are already up to date."
-        else
-            NEW_SECTION_FILE="$(mktemp)"
-            printf '%s\n' "$STANDARDS_CONTENT" > "$NEW_SECTION_FILE"
-            echo "Changes:"
-            if diff --old-line-format='' --new-line-format='' --unchanged-line-format='' /dev/null /dev/null >/dev/null 2>&1; then
-                diff "$OLD_SECTION_FILE" "$NEW_SECTION_FILE" \
-                    --old-line-format='  - %L' \
-                    --new-line-format='  + %L' \
-                    --unchanged-line-format='' || true
-            else
-                # BSD diff (macOS) lacks --*-line-format; post-process a unified diff instead.
-                { diff -u "$OLD_SECTION_FILE" "$NEW_SECTION_FILE" || true; } \
-                    | awk -f "$REPO_ROOT/scripts/diff-preview.awk"
-            fi
-            rm -f "$NEW_SECTION_FILE"
-
-            printf '%s' "$UPDATED_CONTENT" > "$TARGET_FILE"
-            echo "Updated team standards in $TARGET_FILE."
-        fi
-        rm -f "$OLD_SECTION_FILE"
-    else
-        if [ -s "$TARGET_FILE" ]; then
-            TAIL_CHAR="$(tail -c 1 "$TARGET_FILE")"
-            if [ "$TAIL_CHAR" != "" ]; then
-                printf '\n\n' >> "$TARGET_FILE"
-            else
-                printf '\n' >> "$TARGET_FILE"
-            fi
-        fi
-        printf '%s' "$MANAGED_SECTION" >> "$TARGET_FILE"
-        echo "Appended team standards to $TARGET_FILE."
+    # The splice lives in its own script so it can be tested in isolation
+    # (scripts/test_sync-standards.sh). When it refuses (damaged markers), the
+    # settings sync below is independent, so carry on and fail at the end.
+    if ! bash "$REPO_ROOT/scripts/sync-standards.sh" "$TARGET_FILE" "$STANDARDS_FILE"; then
+        STANDARDS_FAILED=1
+        echo "Team standards were not synced; continuing with the remaining steps." >&2
     fi
 fi
 
@@ -176,41 +126,34 @@ echo ""
 
 echo "=== Team Settings ==="
 
-SETTINGS_SOURCE="$REPO_ROOT/standards/settings.json"
-SETTINGS_TARGET="$CLAUDE_DIR/settings.json"
-
-if [ ! -f "$SETTINGS_SOURCE" ]; then
-    echo "No standards/settings.json found — skipping settings sync."
-elif [ ! -f "$SETTINGS_TARGET" ]; then
-    cp "$SETTINGS_SOURCE" "$SETTINGS_TARGET"
-    echo "Created $SETTINGS_TARGET with team settings."
-else
-    # Deep-merge via a Python helper (team = base, user overrides win on scalar
-    # conflicts, arrays are unioned). Python replaces jq here: jq is often absent
-    # on Windows/Git-Bash, where it used to silently skip the whole settings sync.
-    PYTHON_BIN=""
-    for _candidate in python3 python; do
-        if command -v "$_candidate" >/dev/null 2>&1; then
-            PYTHON_BIN="$_candidate"
-            break
-        fi
-    done
-
-    if [ -z "$PYTHON_BIN" ]; then
-        echo "Error: neither python3 nor python found — cannot merge settings.json." >&2
-        echo "       Install Python (or merge $SETTINGS_TARGET manually) and re-run." >&2
-    elif ! MERGED="$("$PYTHON_BIN" "$REPO_ROOT/scripts/merge_settings.py" "$SETTINGS_SOURCE" "$SETTINGS_TARGET")" || [ -z "$MERGED" ]; then
-        echo "Error: settings merge failed — leaving $SETTINGS_TARGET unchanged." >&2
-    else
-        EXISTING_SETTINGS="$(cat "$SETTINGS_TARGET")"
-        if [ "$MERGED" = "$EXISTING_SETTINGS" ]; then
-            echo "Settings in $SETTINGS_TARGET are already up to date."
-        else
-            printf '%s\n' "$MERGED" > "$SETTINGS_TARGET"
-            echo "Merged team settings into $SETTINGS_TARGET."
-        fi
-    fi
+SETTINGS_FAILED=0
+# The merge and the removal of withdrawn grants live in their own script so
+# they can be tested in isolation (scripts/test_sync-settings.sh). An
+# incomplete sync (no Python, a failed merge, an unreadable withdrawn list) is
+# reported there; carry on and fail at the end.
+SETTINGS_ARGS=("$REPO_ROOT/standards/settings.json" "$REPO_ROOT/standards/withdrawn-allow.json" "$CLAUDE_DIR/settings.json")
+if ! bash "$REPO_ROOT/scripts/sync-settings.sh" "${SETTINGS_ARGS[@]}"; then
+    SETTINGS_FAILED=1
+    echo "Team settings were not fully synced; continuing with the remaining steps." >&2
 fi
 
 echo ""
+
+###############################################################################
+# 4. Azure DevOps CLI default organization
+###############################################################################
+
+echo "=== Azure DevOps CLI ==="
+
+# Missing tools and az errors are reported and skipped inside the script; a
+# non-zero exit here is a bug in this call (a usage error), so say so.
+if ! bash "$REPO_ROOT/scripts/set-az-default-org.sh" "$TEAM_ADO_ORG"; then
+    echo "Warning: the Azure DevOps CLI step failed; the default organization was not set." >&2
+fi
+
+echo ""
+if [ "$STANDARDS_FAILED" -ne 0 ] || [ "$SETTINGS_FAILED" -ne 0 ]; then
+    echo "=== Setup finished with errors: team standards or settings were not fully synced (see above) ===" >&2
+    exit 1
+fi
 echo "=== Setup complete ==="

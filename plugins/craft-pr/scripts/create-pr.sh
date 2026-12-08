@@ -6,12 +6,24 @@ set -euo pipefail
 # title and description.
 #
 # Usage:
-#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check]
+#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check] [--accept-open-tasks]
 #
 # Exit codes:
 #   0 — PR created successfully
 #   1 — Error (pre-flight failure, push failure, PR creation failure)
 #   2 — Uncommitted changes detected (re-run with --skip-dirty-check to proceed)
+#   3 — Spec-driven workflow rule broken (SDD_BLOCK from sdd-pr.sh); no override
+#   4 — The OpenSpec change has unticked tasks that give no reason
+#       (` - not done: <reason>` after the task text); re-run with
+#       --accept-open-tasks to proceed. Checked before exit 2, so a re-run
+#       after exit 4 can still stop at exit 2.
+#
+# On a spec-driven branch (see sdd-pr.sh) the PR's committed content is
+# checked against the workflow's rules before anything is pushed. If the
+# check itself cannot run (base not fetchable, script missing or failing
+# before it found a broken rule), a warning is printed and the PR is created
+# as before: a detection failure never blocks. Exits 2, 3 and 4 keep the
+# body file.
 
 # ── Arguments ────────────────────────────────────────────────────────
 
@@ -20,6 +32,7 @@ BODY_FILE=""
 BASE="main"
 DRAFT=false
 SKIP_DIRTY_CHECK=false
+ACCEPT_OPEN_TASKS=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -28,6 +41,7 @@ while [[ $# -gt 0 ]]; do
         --base)             BASE="$2"; shift 2 ;;
         --draft)            DRAFT=true; shift ;;
         --skip-dirty-check) SKIP_DIRTY_CHECK=true; shift ;;
+        --accept-open-tasks) ACCEPT_OPEN_TASKS=true; shift ;;
         *)                  echo "Error: Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -48,9 +62,9 @@ if [[ ! -f "$BODY_FILE" ]]; then
 fi
 
 # ── Cleanup ──────────────────────────────────────────────────────────
-# Always clean up temp files on exit, EXCEPT when exiting with code 2
-# (dirty worktree) — the caller may re-invoke with --skip-dirty-check
-# and needs the body file preserved.
+# Always clean up temp files on exit, EXCEPT when exiting with code 2, 3
+# or 4 — the caller may fix the branch or re-invoke with a flag, and needs
+# the body file preserved.
 
 KEEP_BODY=false
 LS_REMOTE_ERR=""
@@ -123,6 +137,52 @@ case "$LS_REMOTE_RC" in
         ;;
 esac
 # LS_REMOTE_ERR is cleaned by the EXIT trap
+
+# ── Spec-driven workflow rules ──────────────────────────────────────
+# Runs before the CLI pre-flight so it needs no gh/az and no network beyond
+# the base fetch. Nothing has been pushed yet, so a block costs nothing.
+
+SDD_SCRIPT="$(cd "$(dirname "$0")" && pwd)/sdd-pr.sh"
+SDD_OUT=""
+SDD_RC=0
+SDD_FETCH_ERR=""
+if [[ ! -f "$SDD_SCRIPT" ]]; then
+    echo "Warning: sdd-pr.sh not found next to create-pr.sh; spec-driven checks skipped." >&2
+elif ! SDD_FETCH_ERR=$(git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>&1); then
+    echo "Warning: could not fetch '$BASE' from origin; spec-driven checks skipped:" >&2
+    # Indented, with any user:password@ in a URL masked.
+    printf '%s\n' "$SDD_FETCH_ERR" | sed -e 's#://[^/@[:space:]]*@#://***@#g' -e 's/^/  /' >&2
+else
+    # sdd-pr.sh judges HEAD's commits only, which is what gets pushed.
+    # Its SDD_BLOCK is honoured even when it later fails: a rule already
+    # found broken is not "could not check".
+    set +e
+    SDD_OUT=$(bash "$SDD_SCRIPT" --base "refs/remotes/origin/$BASE")
+    SDD_RC=$?
+    set -e
+    SDD_BLOCK=$(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_BLOCK=//p')
+    if [[ -n "$SDD_BLOCK" ]]; then
+        KEEP_BODY=true
+        echo "Error: this branch breaks the spec-driven workflow's rules ($SDD_BLOCK); no PR was created." >&2
+        printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_BLOCK_MSG=/  - /p' >&2
+        echo "Body file preserved at: $BODY_FILE" >&2
+        exit 3
+    fi
+    if [[ "$SDD_RC" -ne 0 ]]; then
+        echo "Warning: spec-driven checks could not run (sdd-pr.sh exit $SDD_RC); skipped." >&2
+    else
+        SDD_OPEN=$(printf '%s\n' "$SDD_OUT" | sed -n 's/^SDD_OPEN_TASK=//p')
+        if [[ -n "$SDD_OPEN" && "$ACCEPT_OPEN_TASKS" == false ]]; then
+            KEEP_BODY=true
+            echo "Warning: the OpenSpec change has unticked tasks that give no reason:" >&2
+            printf '%s\n' "$SDD_OPEN" | sed 's/^\([^|]*\)|/  - \1: /' >&2
+            echo "Tick each one, or say why on its line (\`- [ ] 4.1 ... - not done: <reason>\`)," >&2
+            echo "then commit; or re-run with --accept-open-tasks to open the PR anyway." >&2
+            echo "Body file preserved at: $BODY_FILE" >&2
+            exit 4
+        fi
+    fi
+fi
 
 # ── Pre-flight checks ───────────────────────────────────────────────
 

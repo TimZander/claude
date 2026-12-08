@@ -1,0 +1,53 @@
+name: test-run-all-tests
+
+# scripts/run-all-tests.sh and the WSL runner around it (Invoke-TestsInWsl.ps1, wsl-sync.sh,
+# New-WorkingTreePatch.ps1). No path filter: test_run-all-tests.sh also fails a PR that adds a
+# test file without listing it in scripts/all-tests.txt, and it takes seconds.
+# macOS covers bash 3.2; Windows covers the PowerShell scripts under Windows PowerShell 5.1.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  runner-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: for f in scripts/run-all-tests.sh scripts/wsl-sync.sh scripts/test_run-all-tests.sh scripts/test_wsl-sync.sh; do bash -n "$f"; done
+      - name: run-all-tests.sh smoke test
+        run: bash scripts/test_run-all-tests.sh
+      - name: wsl-sync.sh smoke test
+        run: bash scripts/test_wsl-sync.sh
+      - name: New-WorkingTreePatch test (pwsh)
+        shell: pwsh
+        run: ./scripts/test-new-workingtreepatch.ps1
+      - name: Invoke-TestsInWsl test (pwsh)
+        shell: pwsh
+        run: ./scripts/test-invoke-testsinwsl.ps1
+
+  windows-patch-test:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse check (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          foreach ($f in 'scripts/Invoke-TestsInWsl.ps1', 'scripts/New-WorkingTreePatch.ps1', 'scripts/test-invoke-testsinwsl.ps1', 'scripts/test-new-workingtreepatch.ps1') {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Host "$($f): $_" }; exit 1 }
+          }
+      - name: New-WorkingTreePatch test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-new-workingtreepatch.ps1
+      - name: Invoke-TestsInWsl test (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-invoke-testsinwsl.ps1

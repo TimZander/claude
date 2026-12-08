@@ -1,0 +1,76 @@
+name: test-sdd-scripts
+
+# The sdd plugin's installer and the scripts it copies into repos decide whether
+# a spec change validates and whether an archive PR may merge without review.
+# The smoke test runs them against real git repos and a stub OpenSpec CLI, one
+# job per area (test_sdd.sh --list), so the areas run side by side.
+# macOS is in the matrix because it ships bash 3.2, the floor these scripts target.
+# Windows runs the unit tests and the npm-scripts area: npm runs the scripts through
+# bash.mjs there, and the other areas are too slow under Git Bash to run on every PR.
+on:
+  pull_request:
+    paths:
+      - "plugins/sdd/**"
+      - ".github/workflows/test-sdd-scripts.yml"
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: |
+          for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f"; done
+          for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f"; done
+      - name: Unit tests
+        run: node --test "plugins/sdd/scripts/unit/*.test.mjs"
+      - name: npm scripts through bash.mjs
+        if: runner.os == 'Windows'
+        run: bash plugins/sdd/scripts/test_sdd.sh npm-scripts
+
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      areas: ${{ steps.list.outputs.areas }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        name: The areas, as JSON
+        run: echo "areas=$(bash plugins/sdd/scripts/test_sdd.sh --list | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  sdd-tests:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        area: ${{ fromJSON(needs.list.outputs.areas) }}
+    name: ${{ matrix.area }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the upgrade area runs the real 0.3.6 installer from history; the rest need none
+          fetch-depth: ${{ matrix.area == 'upgrade' && '0' || '1' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Smoke test
+        env:
+          AREA: ${{ matrix.area }}
+        run: bash plugins/sdd/scripts/test_sdd.sh "$AREA"

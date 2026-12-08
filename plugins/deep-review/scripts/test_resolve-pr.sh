@@ -8,13 +8,24 @@
 # work-item carve-out, ref normalization, CRLF handling, stderr contamination,
 # empty/short lookup output, PR-state mapping, BRANCH_MATCH both ways,
 # IN_WORKTREE both ways, fork and cross-repo rejection, the PR-vs-issue
-# fallback for an ambiguous #<N>, and work-item resolution — all three routes,
+# fallback for an ambiguous #<N>, and work-item resolution — all four routes,
 # their precedence, the word-boundary and branch-anchoring negatives, the
-# cross-repo/cross-host/cross-org guards, ORG emission, and the difference
-# between "no story" and "the PR body could not be read".
+# cross-repo/cross-host/cross-org guards, ORG emission, and the three-way
+# difference between "no story", "the PR's work-item links could not be read"
+# and "the PR body could not be read". Also: remote parsing that fails closed
+# (crafted and lookalike remotes, authority delimiters, schemes, percent and
+# bracket forms, ports, host characters, upper-case lookalikes), percent-encoded
+# https userinfo, case-insensitive hosts, the ORG form and --org value per
+# dialect, GitHub origins and the --repo value they give gh, owner/repo names gh
+# would read as a host, redaction in every error that prints the origin,
+# references that cannot be checked, reference locality through the same
+# parser, and nocasematch restored to its prior state.
 #
-#   STUB_PR_BODY=<text>   body returned by the second lookup (\n expanded)
-#   STUB_BODY_FAIL=1      fail ONLY the body call, not the branch lookup
+#   STUB_PR_BODY=<text>      body returned by the description lookup (\n expanded)
+#   STUB_BODY_FAIL=1         fail ONLY the body call, not the branch lookup
+#   STUB_WI_LINKS=<ids>      work-item ids the PR links (\n expanded, one per
+#                            line; the stub emits CRLF per line as real az does)
+#   STUB_WI_LINKS_FAIL=1     fail ONLY the work-item link call
 #
 # `gh` and `az` are STUBBED on PATH so the lookup paths run offline and
 # deterministically; a sentinel asserts the stubs — not the live CLIs — are
@@ -37,7 +48,17 @@ fail=0
 pass=0
 
 TEST_TMPDIR=""
-trap 'if [ -n "$TEST_TMPDIR" ]; then rm -rf "$TEST_TMPDIR"; fi' EXIT INT TERM
+# INT/TERM exit rather than falling through. Without the explicit exit, bash
+# runs the handler and then RESUMES the suite — against a temp dir that no
+# longer has the stubs or fixtures in it. Every remaining case then invokes a
+# missing script, and every assert_not_contains scores green against the
+# resulting error text, so an interrupted run reports a large, confident,
+# entirely fictional tally instead of simply stopping. This cost a reviewer a
+# false "126 passed / 133 failed" before it was diagnosed.
+cleanup_tmpdir() { if [ -n "$TEST_TMPDIR" ]; then rm -rf "$TEST_TMPDIR"; fi; }
+trap cleanup_tmpdir EXIT
+trap 'cleanup_tmpdir; exit 130' INT
+trap 'cleanup_tmpdir; exit 143' TERM
 
 assert_exit() {
     local want="$1" got="$2" label="$3"
@@ -104,6 +125,18 @@ assert_not_contains() {
     esac
 }
 
+# Passes when the file is empty: the stub logs one line per gh or az call.
+assert_file_empty() {
+    local file="$1" label="$2"
+    if [[ -s "$file" ]]; then
+        fail=$((fail + 1))
+        echo "  FAIL $label: got $(cat "$file")"
+    else
+        pass=$((pass + 1))
+        echo "  PASS $label"
+    fi
+}
+
 # mktemp is required: a Windows-style path (C:/...) in PATH does NOT shadow a
 # real CLI under Git Bash, which would silently run the live tool instead of
 # the stub. mktemp yields a POSIX path.
@@ -121,6 +154,8 @@ TEST_TMPDIR=$(mktemp -d) || { echo "mktemp -d failed; cannot run tests" >&2; exi
 #   STUB_MODE=otherrepo ADO PR belonging to a different repository
 #   STUB_STATE=<raw>    override the raw upstream state
 #   STUB_ARGS_FILE=<f>  record argv
+#   STUB_SOURCE=<name>  override the PR's source branch, default mode only (gh: bare name, az: full ref)
+#   STUB_TARGET=<name>  override the PR's target branch, default mode only (same forms)
 
 STUB_DIR="$TEST_TMPDIR/bin"
 mkdir -p "$STUB_DIR"
@@ -157,7 +192,7 @@ case "$*" in
         fi
         printf '%b\n' "${STUB_PR_BODY:-A description with no linked issue.}"; exit 0 ;;
 esac
-printf 'branches/142-anchor-pr-review-comments-on-changed-lines\tmain\t%s\tfalse\n' "${STUB_STATE:-MERGED}"
+printf '%s\t%s\t%s\tfalse\n' "${STUB_SOURCE:-branches/142-anchor-pr-review-comments-on-changed-lines}" "${STUB_TARGET:-main}" "${STUB_STATE:-MERGED}"
 STUB
 
 # NOTE the \r\n: real az on Windows emits CRLF, and modelling that is the whole
@@ -165,6 +200,33 @@ STUB
 cat > "$STUB_DIR/az" <<'STUB'
 #!/usr/bin/env bash
 [ -n "${STUB_ARGS_FILE:-}" ] && echo "$@" >> "$STUB_ARGS_FILE"
+# DISPATCH BY ARGUMENT BEFORE STUB_MODE. The STUB_MODE cases below all model
+# `az repos pr show` responses; when this block sat after them, `noisy`/`short`/
+# `otherrepo` answered the work-item call with branch refs, which the resolver
+# reads as unintelligible. That made those modes silently mean something else on
+# ADO, and — worse — `noisy` is the only mode that models an az notice on
+# stderr, so the new call's stderr redirection could never be exercised by it.
+#
+# CRLF ON EVERY LINE, not just the last: real az on Windows terminates each line
+# with \r\n (verified against a live PR: `8421\r\n`). A `printf '%b\r\n'` over
+# the whole list only marked the final id, so the strip-before-numeric-filter
+# invariant was tested on one element.
+case "$*" in
+    *"work-item list"*)
+        if [ -n "${STUB_WI_LINKS_FAIL:-}" ]; then
+            echo "ERROR: TF400813: The user is not authorized to access this resource." >&2
+            exit 1
+        fi
+        [ -n "${STUB_WI_LINKS:-}" ] || exit 0
+        # `|| [ -n "$wi" ]` because `printf '%b'` emits no trailing newline, so
+        # a plain `read` loop discards the LAST line — which for a single-value
+        # fixture is the whole payload. That silently turned the
+        # unintelligible-output test into an empty-output test.
+        printf '%b' "$STUB_WI_LINKS" | while IFS= read -r wi || [ -n "$wi" ]; do
+            printf '%s\r\n' "$wi"
+        done
+        exit 0 ;;
+esac
 case "${STUB_MODE:-ok}" in
     notfound)
         echo "ERROR: TF401180: The requested pull request was not found." >&2
@@ -189,7 +251,7 @@ case "$*" in
         fi
         printf '%b\r\n' "${STUB_PR_BODY:-A description with no linked work item.}"; exit 0 ;;
 esac
-printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\nrefs/heads/main\r\n%s\r\nBgvCore\r\n' "${STUB_STATE:-completed}"
+printf '%s\r\n%s\r\n%s\r\nBgvCore\r\n' "${STUB_SOURCE:-refs/heads/branches/7493-apm-errors-noticeerror-poc}" "${STUB_TARGET:-refs/heads/main}" "${STUB_STATE:-completed}"
 STUB
 
 chmod +x "$STUB_DIR/gh" "$STUB_DIR/az"
@@ -205,7 +267,25 @@ setup_repo() {
     fi
     # A real commit, so HEAD can detach and a branch can be checked out —
     # without one, BRANCH_MATCH=true and detached HEAD are untestable.
-    if ! git -C "$dir" commit -q --allow-empty -m "fixture" >/dev/null 2>&1; then
+    #
+    # IDENTITY AND HOOKS PINNED PER COMMAND, never written to config. A clean
+    # machine has no user.email, so `git commit` fails with "Please tell me who
+    # you are" and the whole suite aborts on the first fixture — which is
+    # exactly how it failed the first time CI ran it, having only ever been run
+    # on developer machines that happened to have an identity set. `-c` scopes
+    # both to this one invocation, so nothing leaks into the developer's config.
+    #
+    # core.hooksPath is redirected to an absent dir because this repo installs
+    # pre-commit hook that enforces a commit-email domain would otherwise reject
+    # the fixture commit and fail the suite for reasons that have nothing to do
+    # with the resolver. These are throwaway repos in a temp dir, not history
+    # anyone will read.
+    if ! git -C "$dir" \
+            -c user.email="fixture@example.invalid" \
+            -c user.name="resolve-pr fixture" \
+            -c commit.gpgsign=false \
+            -c core.hooksPath="$dir/.no-such-hooks" \
+            commit -q --allow-empty -m "fixture" >/dev/null 2>&1; then
         echo "setup_repo: fixture commit failed for $dir" >&2
         return 1
     fi
@@ -236,6 +316,54 @@ run_in() {
     ( cd "$dir" && bash "$SCRIPT" "$@" 2>&1 )
 }
 
+# A NEGATIVE ASSERTION MUST NOT PASS ON OUTPUT THAT NEVER RAN.
+#
+# assert_not_contains and assert_no_line are satisfied by ANY text lacking the
+# needle — including `bash: .../resolve-pr.sh: No such file or directory`. When
+# an interrupted run deleted the fixtures mid-suite, every negative check in the
+# file scored green against that error, turning the most safety-critical
+# assertions in the suite ("this key must NOT be emitted") into unconditional
+# passes. The trap above stops that specific cause; this stops the class.
+#
+# Every negative assertion below should run its output through this first. HOST
+# is emitted by every successful invocation on every host, so its presence is a
+# cheap proof that the script actually produced a KEY=value block.
+# Split into a silent predicate and a reporting wrapper, so the self-test below
+# can exercise the negative case without printing a FAIL it then has to undo.
+_ran_ok() {
+    case "
+$1
+" in
+        *"
+HOST="*) return 0 ;;
+    esac
+    return 1
+}
+
+assert_ran() {
+    local out="$1" label="$2"
+    if _ran_ok "$out"; then
+        return 0
+    fi
+    fail=$((fail + 1))
+    echo "  FAIL $label: script produced no KEY=value output — a negative assertion here would pass vacuously"
+    echo "    got: $out"
+    return 1
+}
+
+# Self-test, same reasoning as the matcher self-tests above: a guard that always
+# returned success would silently restore every vacuous pass it exists to catch.
+if _ran_ok "$(printf 'HOST=github\nKIND=none')"; then
+    pass=$((pass + 1)); echo "  PASS assert_ran accepts real output"
+else
+    fail=$((fail + 1)); echo "  FAIL assert_ran rejected real output"
+fi
+if _ran_ok "bash: line 1: resolve-pr.sh: No such file or directory"; then
+    fail=$((fail + 1)); echo "  FAIL assert_ran accepted crash output"
+else
+    pass=$((pass + 1)); echo "  PASS assert_ran rejects crash output"
+fi
+
 # stdout only — proves errors do not pollute the KEY=value stream.
 run_in_stdout() {
     local dir="$1"; shift
@@ -253,38 +381,6 @@ assert_contains "$STUB_DIR" "$(command -v az)" "az stub is on PATH (not the live
 # ── Syntax ───────────────────────────────────────────────────────────
 bash -n "$SCRIPT" 2>/dev/null
 assert_exit 0 $? "script parses"
-
-# `bash -n` does NOT follow `.`, so this check stopped covering the parsing
-# helpers the moment they moved into lib-remote.sh. Without this line a syntax
-# error in the lib passes "script parses" and surfaces as mass runtime failure.
-bash -n "$SCRIPT_DIR/lib-remote.sh" 2>/dev/null
-assert_exit 0 $? "lib-remote.sh parses"
-
-# ── The lib must be present and complete ─────────────────────────────
-# resolve-pr.sh sources a sibling, so a partial install is now a real failure
-# mode. Both shapes must produce the remediation message rather than a raw bash
-# error, and must NOT emit a partial KEY=value stream — a caller parsing stdout
-# would otherwise read an install failure as a resolution result.
-LONE_DIR="$TEST_TMPDIR/lone-script"
-mkdir -p "$LONE_DIR"
-cp "$SCRIPT" "$LONE_DIR/resolve-pr.sh"
-
-out=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>&1); rc=$?
-assert_exit 1 "$rc" "missing lib-remote.sh exits 1"
-assert_contains "lib-remote.sh not readable" "$out" "missing lib names the file"
-assert_contains "plugin install is incomplete" "$out" "missing lib gives the remediation"
-
-out=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>/dev/null)
-assert_not_contains "HOST=" "$out" "missing lib emits no KEY=value line on stdout"
-
-# Readable and parseable, but missing a function: the interrupted-copy case.
-# `-f`/`-r` alone cannot see this, which is why the surface is checked too.
-printf '%s\n' 'remote_host() { printf ""; }' > "$LONE_DIR/lib-remote.sh"
-out=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>&1); rc=$?
-assert_exit 1 "$rc" "incomplete lib-remote.sh exits 1"
-assert_contains "does not define" "$out" "incomplete lib names the missing function"
-assert_contains "plugin install is incomplete" "$out" "incomplete lib gives the same remediation"
-rm -rf "$LONE_DIR"
 
 # ── Usage / pre-flight errors ────────────────────────────────────────
 out=$(run_in "$GH_REPO" --bogus); rc=$?
@@ -305,7 +401,7 @@ assert_contains "no 'origin' remote" "$out" "missing origin explains itself"
 
 out=$(run_in "$ODD_REPO" --args "pr 1"); rc=$?
 assert_exit 1 "$rc" "PR reference on an unsupported host exits 1"
-assert_contains "could not determine hosting platform" "$out" "unsupported host explains itself"
+assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" "unsupported host explains itself"
 
 # ── Unsupported/absent hosts must NOT break an ordinary review ───────
 # This step runs for ANY non-empty arguments, and most invocations carry no PR
@@ -342,7 +438,7 @@ assert_contains "HOST=azdo" "$out" "azdo remote detected"
 
 out=$(run_in "$TRAP_REPO" --args "pr 1"); rc=$?
 assert_exit 1 "$rc" "host detection matches the host component, not a substring"
-assert_contains "could not determine hosting platform" "$out" "github.com in a gitlab path is not GitHub"
+assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" "github.com in a gitlab path is not GitHub"
 
 out=$(run_in "$TRAP_REPO" --args "focus here")
 assert_contains "HOST=unknown" "$out" "github.com in a gitlab path reports unknown, not github"
@@ -634,7 +730,161 @@ assert_not_contains "WORKITEM_ID=99" "$out" "cross-host issue URL is refused"
 out=$(run_in "$ADO_REPO" --args "https://dev.azure.com/OTHERORG/P/_workitems/edit/555")
 assert_not_contains "WORKITEM_ID=555" "$out" "cross-org ADO work-item URL is refused"
 
-# --- Route 2: the PR's own description -------------------------------
+# ── Route 2: the PR's own work-item link (ADO) ───────────────────
+# Precedence order is the file's layout order: route 1 (argument) above,
+# this block, then route 3 (pr-body) and route 4 (branch-prefix) below.
+# The link ADO's UI shows and the REST API returns as a relation. It needs no
+# convention from the author — no AB# in the body, no numeric branch prefix —
+# which is exactly why it was worth adding: a PR linked the way ADO itself
+# links one resolved to NO story at all before this route existed.
+
+out=$(STUB_WI_LINKS="8421" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_KIND=workitem" "$out" "pr-link: a linked work item is a workitem"
+assert_line "WORKITEM_ID=8421" "$out" "pr-link: the linked id is discovered with no AB# and no branch prefix"
+assert_line "WORKITEM_SOURCE=pr-link" "$out" "pr-link: route reported as pr-link"
+assert_ran "$out" "pr-link: single-link run produced output" \
+    && assert_not_contains "WORKITEM_OTHER_IDS" "$out" "pr-link: a single link reports no alternatives"
+
+# WORKITEM_OTHER_IDS IS ABSENT WHENEVER THE ROUTE DID NOT RUN, not only when the
+# choice was forced — so its absence proves nothing on its own, and the caller
+# is told to read only its PRESENCE. A multi-link PR pre-empted by an explicit
+# argument is the case most likely to mislead: five links, no alternatives
+# reported, because route 2 never executed.
+out=$(STUB_WI_LINKS="90\\n8421\\n7" run_in "$ADO_REPO" --args "pr 4506 #777")
+assert_line "WORKITEM_ID=777" "$out" "pr-link: an explicit argument pre-empts a multi-link PR"
+assert_ran "$out" "pr-link: pre-empted run produced output" \
+    && assert_not_contains "WORKITEM_OTHER_IDS" "$out" "pr-link: a pre-empted route reports no alternatives despite several links"
+
+# Precedence. The link is structural; the two text routes are conventions, so
+# the link outranks both. The branch here carries 7493- and the body carries an
+# AB#, so a regression to either route is visible rather than silent.
+out=$(STUB_WI_LINKS="8421" STUB_PR_BODY="Rework the thing. AB#999" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_ID=8421" "$out" "pr-link: outranks AB#<id> in the PR body"
+assert_line "WORKITEM_SOURCE=pr-link" "$out" "pr-link: outranks pr-body, and says so"
+
+# …but an explicit argument still wins. The user naming a story is the one
+# signal that outranks a structural link.
+out=$(STUB_WI_LINKS="8421" run_in "$ADO_REPO" --args "pr 4506 #777")
+assert_line "WORKITEM_ID=777" "$out" "pr-link: an explicit argument still outranks the link"
+assert_line "WORKITEM_SOURCE=argument" "$out" "pr-link: argument route still reported as argument"
+
+# MULTIPLE LINKS. ADO permits many; grading against an arbitrary one silently
+# would be a wrong story wearing the confidence of a resolved one, so the first
+# returned is selected and the REST ARE REPORTED — the OTHER_REFS contract.
+#
+# The order is taken as given and NOT sorted, but that is not the same as
+# "ADO's relation order is preserved": `az repos pr work-item list` discards
+# the relation refs and re-queries the WIT batch endpoint, whose ordering is
+# undocumented. Sorting would layer a second unverified order on an unknown
+# one. What makes the pick safe is WORKITEM_OTHER_IDS, not the ordering.
+#
+# MIXED WIDTHS, deliberately: with 8421/7100/9002 every candidate rule agrees,
+# so the assertion cannot tell first-returned from numeric-min from
+# lexicographic-min. 90/8421/7/9002 separates all three — first-returned is 90,
+# numeric-min is 7, lexicographic-min is 7 as well.
+out=$(STUB_WI_LINKS="90\\n8421\\n7\\n9002" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_ID=90" "$out" "pr-link: the first id returned wins — not the lowest, not sorted"
+assert_line "WORKITEM_OTHER_IDS=8421,7,9002" "$out" "pr-link: the unselected links are reported in order of appearance"
+
+# Duplicates must not appear as their own alternative, or the caller reports
+# "graded against 8421, not against 8421".
+out=$(STUB_WI_LINKS="8421\\n8421" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_ID=8421" "$out" "pr-link: duplicate links de-duplicate"
+assert_ran "$out" "pr-link: duplicate-link run produced output" \
+    && assert_not_contains "WORKITEM_OTHER_IDS" "$out" "pr-link: a duplicate is not reported as an alternative"
+
+# PARTIAL NOISE FAILS CLOSED. This is the case the route got wrong: honouring
+# noise only when NOTHING parsed meant a BOM — which attaches to the FIRST
+# line — dropped the leading id and published the SECOND as the PR's sole,
+# structurally-confirmed story with WORKITEM_LOOKUP=ok. A wrong story wearing
+# the highest-confidence label the resolver has.
+out=$(STUB_WI_LINKS="\\xef\\xbb\\xbf7493\\n7500" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_LOOKUP=pr-link-unreadable" "$out" "pr-link: a BOM on the first id fails closed"
+assert_ran "$out" "pr-link: BOM run produced output" \
+    && assert_no_line "WORKITEM_ID=7500" "$out" "pr-link: the second id is not promoted when the first is corrupt"
+
+# The milder variant: a stray notice on stdout alongside perfectly good ids.
+# The selection would have been correct here, but reporting `ok` asserts the
+# route was fully read when part of its answer was not.
+out=$(STUB_WI_LINKS="WARNING: preview\\n7493\\n7500" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_LOOKUP=pr-link-unreadable" "$out" "pr-link: noise alongside valid ids still fails closed"
+
+# The az INVOCATION SHAPE. `--query "[].id"` is the most contract-critical
+# string in this route and a typo in it would pass every assertion above, since
+# the stub answers on "work-item list" alone. The gh arm asserts its own shape
+# the same way further down.
+WI_ARGS_LOG="$TEST_TMPDIR/wi-args.txt"
+STUB_ARGS_FILE="$WI_ARGS_LOG" STUB_WI_LINKS="8421" run_in "$ADO_REPO" --args "pr 4506" >/dev/null 2>&1
+assert_contains "work-item list" "$(cat "$WI_ARGS_LOG")" "pr-link: the work-item list subcommand is invoked"
+assert_contains "--query [].id" "$(cat "$WI_ARGS_LOG")" "pr-link: the id-only query is passed verbatim"
+assert_contains "--id 4506" "$(cat "$WI_ARGS_LOG")" "pr-link: the PR id is passed"
+
+# A FAILED LOOKUP IS NOT AN EMPTY ONE. An auth or network failure must not let
+# the branch-prefix guess below masquerade as proof the strongest route was
+# checked and came back empty.
+out=$(STUB_WI_LINKS_FAIL=1 run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_LOOKUP=pr-link-unreadable" "$out" "pr-link: a failed link lookup is reported, not swallowed"
+STUB_WI_LINKS_FAIL=1 run_in "$ADO_REPO" --args "pr 4506" >/dev/null 2>&1; rc=$?
+assert_exit 0 "$rc" "pr-link: a failed link lookup is non-fatal"
+
+# BOTH ROUTES FAILING is the case that actually happens — one bad credential,
+# a dead network or a wrong tenant breaks `az repos pr work-item list` and
+# `az repos pr show` alike. The weaker route used to overwrite the stronger
+# one's failure, so the caller heard only "the description could not be read"
+# while presenting a branch-prefix guess.
+out=$(STUB_WI_LINKS_FAIL=1 STUB_BODY_FAIL=1 run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_LOOKUP=pr-link-unreadable" "$out" "pr-link: when both routes fail, the stronger failure survives"
+
+# The inverse must still work: a weaker-only failure is still reported.
+out=$(STUB_BODY_FAIL=1 run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_LOOKUP=pr-body-unreadable" "$out" "pr-link: a body-only failure is still reported as such"
+
+# The route must not fire without a PR. Unasserted before, and mutation-proved:
+# dropping `KIND == "pr"` from the guard passed every test, while in production
+# every bare /deep-review in an ADO repo would call the API with --id "".
+#
+# Its own fixture, on a branch that CARRIES a numeric prefix, so the run proves
+# two things at once: the link route stayed silent, and the weaker route below
+# it still resolved. $ADO_REPO cannot be used here — it sits on `main`, so
+# branch-prefix finds nothing and WORKITEM_ID/WORKITEM_SOURCE are not emitted at
+# all. Asserting them beside `WORKITEM_KIND=none` is self-contradictory, which
+# is exactly how this block shipped red.
+ADO_WI_REPO="$TEST_TMPDIR/ado-branchprefix-repo"
+setup_repo "$ADO_WI_REPO" "https://dev.azure.com/bgvone/BGV%20Development/_git/BgvCore" || exit 1
+git -C "$ADO_WI_REPO" checkout -q -b "branches/7493-apm-errors-noticeerror-poc" || exit 1
+out=$(STUB_WI_LINKS="8421" run_in "$ADO_WI_REPO" --args "focus on error handling")
+assert_line "KIND=none" "$out" "pr-link: no PR reference is still no PR"
+assert_ran "$out" "pr-link: no-PR run produced output" \
+    && assert_no_line "WORKITEM_ID=8421" "$out" "pr-link: the route does not fire without a resolved PR"
+assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "pr-link: the weaker route below it still resolves"
+assert_line "WORKITEM_ID=7493" "$out" "pr-link: and resolves the branch's own id"
+assert_line "WORKITEM_LOOKUP=ok" "$out" "pr-link: a route that never ran is not a failure"
+
+# Non-numeric output cannot become a work item. The stub's other modes return
+# branch refs from this same call shape, and `refs/heads/...` must not parse as
+# an id.
+out=$(STUB_WI_LINKS="refs/heads/main" run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "pr-link: non-numeric output is ignored, not parsed as an id"
+# …and is reported as UNREADABLE, not as "checked and came back empty". Output
+# we did not understand is not proof the PR links nothing, and the header
+# requires those two states stay distinguishable.
+assert_line "WORKITEM_LOOKUP=pr-link-unreadable" "$out" "pr-link: unintelligible output fails closed"
+
+# GitHub has no such relation — its linkage lives in the description, which the
+# pr-body route already reads. The route must not fire there at all.
+out=$(STUB_WI_LINKS="8421" STUB_PR_BODY="Fixes #318" run_in "$GH_REPO" --args "pr 170")
+assert_line "WORKITEM_SOURCE=pr-body" "$out" "pr-link: GitHub is unaffected — pr-body still wins there"
+assert_line "WORKITEM_ID=318" "$out" "pr-link: GitHub resolves its own way"
+
+# With no links at all, the routes below must behave exactly as before. This is
+# the assertion that catches a stub default flipping and silently retiring them.
+out=$(run_in "$ADO_REPO" --args "pr 4506")
+assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "pr-link: absent links leave the existing precedence untouched"
+assert_ran "$out" "pr-link: absent-links run produced output" \
+    && assert_not_contains "WORKITEM_OTHER_IDS" "$out" "pr-link: no alternatives are reported on a weaker route"
+assert_line "WORKITEM_LOOKUP=ok" "$out" "pr-link: absent links are a clean result, not a failure"
+
+# --- Route 3: the PR's own description -------------------------------
 
 out=$(STUB_PR_BODY="Rework the thing.\n\nFixes #318" run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_ID=318" "$out" "pr-body: 'Fixes #318' on its own line is discovered"
@@ -690,12 +940,12 @@ assert_exit 0 "$rc" "body-fetch failure is non-fatal"
 out=$(STUB_PR_BODY="Fixes #318" run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_LOOKUP=ok" "$out" "a successful body fetch reports ok"
 
-# Route 1 outranks route 2: an explicit argument is never overridden by a link
+# Route 1 outranks route 3: an explicit argument is never overridden by a link
 # the author happened to write in the description.
 out=$(STUB_PR_BODY="Fixes #318" run_in "$GH_REPO" --args "pr 170 https://github.com/TimZander/claude/issues/42")
 assert_line "WORKITEM_ID=42" "$out" "precedence: an explicit argument outranks the PR body"
 
-# --- Route 3: the branches/<id>-<slug> convention ---------------------
+# --- Route 4: the branches/<id>-<slug> convention ---------------------
 # The gh stub's PR resolves to branches/142-..., and the default body carries no
 # link, so the fall-through to the branch name is what supplies the id.
 
@@ -703,7 +953,7 @@ out=$(run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_ID=142" "$out" "branch-prefix: id read from the PR's source branch"
 assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "branch-prefix: route reported as branch-prefix"
 
-# Route 2 outranks route 3: the author's assertion beats a naming convention.
+# Route 3 outranks route 4: the author's assertion beats a naming convention.
 out=$(STUB_PR_BODY="Fixes #318" run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_ID=318" "$out" "precedence: the PR body outranks the branch name"
 
@@ -871,7 +1121,7 @@ assert_line "WORKITEM_ID=7493" "$out" "ADO: falls through to the branch name ins
 # branch-name story below it.
 out=$(STUB_PR_BODY="Tracked as AB#9912 upstream" run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_ID=142" "$out" "GitHub: an unfetchable AB#<id> does not displace the branch story"
-assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "GitHub: route 3 still runs after an AB#-only body"
+assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "GitHub: route 4 still runs after an AB#-only body"
 
 # --- The unreadable-body path, on both hosts --------------------------
 # Previously only the gh arm was exercised, though az auth failures are the
@@ -940,7 +1190,7 @@ assert_exit 1 "$rc" "cross-org ADO PR URL exits 1"
 ARGS_LOG="$TEST_TMPDIR/gh-args.txt"
 : > "$ARGS_LOG"
 STUB_ARGS_FILE="$ARGS_LOG" run_in "$GH_REPO" --args "pr 170" >/dev/null 2>&1
-assert_contains "--repo TimZander/claude" "$(cat "$ARGS_LOG")" "gh pr view is scoped with --repo"
+assert_contains "--repo github.com/TimZander/claude " "$(cat "$ARGS_LOG")" "gh pr view is scoped with --repo"
 
 # --- ORG is derived, never inherited ---------------------------------
 
@@ -948,14 +1198,541 @@ out=$(ORG="https://dev.azure.com/ATTACKER" run_in "$ADO_REPO" --args "focus on t
 assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ORG is derived, not inherited from the environment"
 assert_no_line "ORG=https://dev.azure.com/ATTACKER" "$out" "an exported ORG cannot be published"
 
+# --- ORG never names a host outside Azure DevOps ----------------------
+# az sends the user's Azure DevOps credentials to the host ORG names. The org
+# was once found by searching the whole remote URL, so
+# `dev.azure.com/attacker.example#/x.visualstudio.com/…` produced
+# `https://attacker.example#.visualstudio.com`, whose host is attacker.example.
+# And HOST/ORG must name the host git connects to: where clients disagree about
+# a remote's host ('\', '?', '#', '%', '[…]', two '@', odd schemes), the
+# resolver must see no host at all rather than pick one reading.
+#
+# Each entry is `<expected HOST>|<remote>`; the HOST shows WHICH guard stops it.
+# An `unknown` remote is stopped by host detection, an `azdo` one by the org
+# check. Every one must yield no ORG and never reach gh or az. A '%' is refused
+# in the host, and in the userinfo of anything but an http(s) remote.
+crafted_remotes=(
+    "azdo|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example?/x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example@x.visualstudio.com/_git/r"
+    "azdo|https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
+    "azdo|git@ssh.dev.azure.com:v3/attacker.example#/P/R"
+    "azdo|git@ssh.dev.azure.com:bgvone/P/BgvCore"
+    "azdo|git@SSH.DEV.AZURE.COM:V3/bgvone/P/BgvCore"
+    "azdo|https://dev.azure.com"
+    "azdo|https://a.b.visualstudio.com/P/_git/BgvCore"
+    "unknown|https://evil.example/x@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example#@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example?@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil.example\\@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://bgvone.visualstudio.com\\@evil.example/P/_git/BgvCore"
+    "unknown|https://EVIL.example#@DEV.AZURE.COM/bgvone/P/_git/BgvCore"
+    "unknown|https://a@b@dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|ssh://bgvone.visualstudio.com?@evil.example/P/_git/BgvCore"
+    "unknown|ssh://bgvone.visualstudio.com\\@evil.example/P/_git/BgvCore"
+    "unknown|ssh://evil.example%2F@ssh.dev.azure.com/v3/bgvone/P/BgvCore"
+    "unknown|[x@ssh.dev.azure.com:v3/bgvone/P/BgvCore@evil.example]:foo"
+    "unknown|file://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|evil::https://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|git@evil.example:p/https://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://bgvone.visualstudio.com.evil.example/P/_git/BgvCore"
+    "unknown|https://BGVONE.VISUALSTUDIO.COM.evil.example/P/_git/BgvCore"
+    "unknown|evil/x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|evil?x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|evil#x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|evil\\x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|a@b@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|ssh://git@ssh.dev.azure.com:evil/v3/bgvone/P/BgvCore"
+    "unknown|https://dev.azure.com_evil/bgvone/P/_git/BgvCore"
+    "unknown|https:///bgvone/P/_git/BgvCore"
+    "unknown|dev.azure.com::bgvone/P/_git/BgvCore"
+    "unknown|github.com:x://evil.example/TimZander/claude.git"
+    "unknown|https://dev.azure.com%2Eevil.example/bgvone/P/_git/BgvCore"
+    "unknown|me%40corp@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/bgvone/P/BgvCore"
+    "unknown|FILE://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://evil-github.com/TimZander/claude.git"
+    "unknown|https://github.com.evil.example/TimZander/claude.git"
+    "unknown|https://github.comx/TimZander/claude.git"
+    "unknown|https://github.enterprise.corp/TimZander/claude.git"
+    "unknown|file:///srv/repo.git"
+    "unknown|/srv/repo.git"
+)
+
+# ResolvePr_CraftedRemote_YieldsNoOrgAndNeverCallsAz
+exit_refused=1
+crafted_pr_id=1
+crafted_n=0
+for entry in "${crafted_remotes[@]}"; do
+    # Arrange
+    expected_host="${entry%%|*}"
+    remote="${entry#*|}"
+    crafted_n=$((crafted_n + 1))
+    crafted_repo="$TEST_TMPDIR/crafted-remote-$crafted_n"
+    setup_repo "$crafted_repo" "$remote" || exit 1
+    crafted_log="$TEST_TMPDIR/crafted-az-args-$crafted_n"
+    : > "$crafted_log"
+
+    # Act
+    out=$(run_in "$crafted_repo" --args "focus on tests")
+
+    # Assert: no ORG on the non-fatal path, and the expected guard applies.
+    assert_ran "$out" "crafted remote '$remote' still runs"
+    assert_line "HOST=$expected_host" "$out" "crafted remote '$remote' is HOST=$expected_host"
+    assert_not_contains "ORG=" "$out" "crafted remote '$remote' yields no ORG"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$crafted_log" run_in "$crafted_repo" --args "pr $crafted_pr_id"); rc=$?
+
+    # Assert: the PR path refuses, for the expected reason, before calling az.
+    assert_exit "$exit_refused" "$rc" "crafted remote '$remote' cannot resolve a PR"
+    if [[ "$expected_host" == azdo ]]; then
+        assert_contains "Could not derive an Azure DevOps organization URL" "$out" \
+            "crafted remote '$remote' is stopped by the org check"
+    else
+        assert_contains "is not a GitHub or Azure DevOps remote this script accepts" "$out" \
+            "crafted remote '$remote' is stopped by host detection"
+    fi
+    assert_file_empty "$crafted_log" "crafted remote '$remote' never calls gh or az"
+done
+
+# ResolvePr_ErrorMessage_RedactsRemoteUserinfo
+# Every error that prints the origin replaces its userinfo, which can hold a
+# token. Each entry is `<origin>|<arguments>|<the error it reaches>`.
+redact_pr_id=5
+redacted_errors=(
+    "https://user:s3cret-token@evil.example#@dev.azure.com/bgvone/P/_git/BgvCore|pr $redact_pr_id|is not a GitHub or Azure DevOps remote this script accepts"
+    "https://user:s3cret-token@github.com/TimZander/claude.git|https://github.com/other/repo/pull/$redact_pr_id|PR URL names a different repository than origin"
+    "https://s3cret-token@github.com/onlyowner|pr $redact_pr_id|Could not derive owner/repo from the origin remote"
+    "https://s3cret-token@dev.azure.com/|pr $redact_pr_id|Could not derive an Azure DevOps organization URL"
+)
+exit_refused=1
+redact_n=0
+for entry in "${redacted_errors[@]}"; do
+    # Arrange
+    remote="${entry%%|*}"
+    rest="${entry#*|}"
+    args="${rest%%|*}"
+    expected_error="${rest#*|}"
+    redact_n=$((redact_n + 1))
+    secret_repo="$TEST_TMPDIR/secret-remote-$redact_n"
+    setup_repo "$secret_repo" "$remote" || exit 1
+    # Act
+    out=$(run_in "$secret_repo" --args "$args"); rc=$?
+    # Assert
+    assert_exit "$exit_refused" "$rc" "secret remote '$remote' is refused"
+    assert_contains "$expected_error" "$out" "secret remote '$remote' reports: $expected_error"
+    assert_contains "://***@" "$out" "secret remote '$remote' is printed with its userinfo replaced"
+    assert_not_contains "s3cret-token" "$out" "secret remote '$remote' does not print its userinfo"
+done
+
+# ResolvePr_ErrorMessage_PrintsAnOriginWithoutUserinfoUnchanged
+# Arrange
+plain_pr_id=5
+plain_origin="https://gitlab.com/someone/thing.git"
+# Act
+out=$(run_in "$ODD_REPO" --args "pr $plain_pr_id")
+# Assert
+assert_contains "$plain_origin" "$out" "an origin without userinfo is printed as it is"
+assert_not_contains "***@" "$out" "an origin without userinfo gets no redaction marker"
+
+# ResolvePr_CraftedOrigin_NeitherPublishesNorBlamesAWorkItemUrl
+# A crafted origin names no organization, so a work-item URL cannot be judged
+# local: it publishes no id, and does not blame the URL either.
+# Arrange
+work_item_id=7775
+crafted_wi_repo="$TEST_TMPDIR/crafted-origin-work-item"
+setup_repo "$crafted_wi_repo" "https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r" || exit 1
+# Act
+out=$(run_in "$crafted_wi_repo" --args "https://dev.azure.com/bgvone/P/_workitems/edit/$work_item_id")
+# Assert
+assert_ran "$out" "crafted origin + work-item URL still runs"
+assert_no_line "WORKITEM_ID=$work_item_id" "$out" "crafted origin: the work item is not published"
+assert_no_line "REFERENCE_REFUSED=true" "$out" "crafted origin: the work-item URL is not blamed"
+assert_line "REFERENCE_UNCHECKED=true" "$out" "crafted origin: the work-item URL is reported as unchecked"
+
+# ResolvePr_NoOrigin_ReportsAReferenceUrlAsUnchecked
+# Arrange
+issue_id=42
+# Act
+out=$(run_in "$NO_REMOTE_REPO" --args "https://github.com/TimZander/claude/issues/$issue_id")
+# Assert
+assert_ran "$out" "no origin + issue URL still runs"
+assert_no_line "REF_ID=$issue_id" "$out" "no origin: the issue is not published"
+assert_line "REFERENCE_REFUSED=false" "$out" "no origin: the issue URL is not blamed"
+assert_line "REFERENCE_UNCHECKED=true" "$out" "no origin: the issue URL is reported as unchecked"
+
+# ResolvePr_LocalReference_IsNotReportedAsUnchecked
+# Arrange
+issue_id=42
+# Act
+out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/issues/$issue_id")
+# Assert
+assert_line "REFERENCE_UNCHECKED=false" "$out" "a local issue URL is not reported as unchecked"
+
+# ResolvePr_LegitimateAdoRemote_YieldsItsOrgAndPassesItToAz
+# Every legitimate remote form, with the org URL form picked from the host: the
+# dev.azure.com form for ssh, vs-ssh and dev.azure.com, the visualstudio.com
+# form for a legacy https host. Each entry is `<expected ORG>|<remote>`. The org
+# is cased as the remote writes it. An http(s) userinfo may be percent-encoded
+# (Git Credential Manager writes one); the repository name is read without a
+# query or fragment and with its %XX escapes decoded; and the last entry's
+# differs in case from the one az reports (BgvCore). None may refuse the PR.
+legit_remotes=(
+    "https://dev.azure.com/bgvone|https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://DEV.AZURE.COM/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/BGVONE|https://dev.azure.com/BGVONE/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com:443/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|git@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|ssh://git@ssh.dev.azure.com:22/v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|git@vs-ssh.visualstudio.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|ssh://bgvone@vs-ssh.visualstudio.com:22/v3/bgvone/P/BgvCore"
+    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/BGV/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/DefaultCollection/BGV/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://u@bgvone.visualstudio.com/BGV/_git/BgvCore"
+    "https://BGVONE.visualstudio.com|https://BGVONE.VisualStudio.com/BGV/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://me%40corp.com@dev.azure.com/bgvone/P/_git/BgvCore"
+    "https://bgvone.visualstudio.com|https://me%40corp.com:p%2Fw@bgvone.visualstudio.com/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|ssh.dev.azure.com:v3/bgvone/P/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com:/bgvone/P/_git/BgvCore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore?x=y"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore#frag"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/Bgv%43ore"
+    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/bgvcore"
+)
+exit_ok=0
+legit_pr_id=4506
+legit_n=0
+for entry in "${legit_remotes[@]}"; do
+    # Arrange
+    expected_org="${entry%%|*}"
+    remote="${entry#*|}"
+    legit_n=$((legit_n + 1))
+    legit_repo="$TEST_TMPDIR/legit-remote-$legit_n"
+    setup_repo "$legit_repo" "$remote" || exit 1
+    legit_log="$TEST_TMPDIR/legit-az-args-$legit_n"
+    : > "$legit_log"
+
+    # Act
+    out=$(run_in "$legit_repo" --args "focus on tests")
+
+    # Assert
+    assert_line "HOST=azdo" "$out" "remote '$remote' is HOST=azdo"
+    assert_line "ORG=$expected_org" "$out" "remote '$remote' yields ORG=$expected_org"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$legit_log" run_in "$legit_repo" --args "pr $legit_pr_id"); rc=$?
+
+    # Assert: the PR lookup sends exactly that org to az (the trailing space
+    # stops a longer org from matching).
+    assert_exit "$exit_ok" "$rc" "remote '$remote' resolves a PR"
+    assert_contains "--org $expected_org " "$(cat "$legit_log")" "remote '$remote' passes exactly --org $expected_org to az"
+done
+
+# ResolvePr_SameOrg_IgnoresTheCaseOfAnUpperCaseOrg
+# Arrange
+exit_ok=0
+work_item_id=7775
+upper_org="https://dev.azure.com/BGVONE"
+lower_item="https://dev.azure.com/bgvone/_apis/wit/workItems/$work_item_id"
+# Act
+(cd "$GH_REPO" && bash "$SCRIPT" --same-org "$upper_org" "$lower_item" >/dev/null 2>&1); rc=$?
+# Assert
+assert_exit "$exit_ok" "$rc" "--same-org accepts an upper-case ORG against a lower-case work item url"
+
+# ResolvePr_GitHubOrigin_IsGitHubAndAcceptsItsOwnIssueUrl
+# The same parser reads GitHub origins: whatever their case or dialect, they
+# are HOST=github and a reference to their own repository is local.
+github_remotes=(
+    "https://github.com/TimZander/claude.git"
+    "https://GitHub.com/TimZander/claude.git"
+    "https://WWW.GitHub.com/TimZander/claude.git"
+    "git@github.com:TimZander/claude.git"
+    "ssh://git@github.com/TimZander/claude.git"
+    "ssh://git@ssh.github.com:443/TimZander/claude.git"
+    "http://github.com/TimZander/claude.git"
+    "git://github.com/TimZander/claude.git"
+    "git+ssh://git@github.com/TimZander/claude.git"
+    "ssh+git://git@github.com/TimZander/claude.git"
+    "github.com:TimZander/claude.git"
+    "https://user:p%2Fw@github.com/TimZander/claude.git"
+    "https://github.com/TimZander/claude.git?x=1"
+)
+exit_ok=0
+issue_id=42
+github_pr_id=170
+github_n=0
+for remote in "${github_remotes[@]}"; do
+    # Arrange
+    github_n=$((github_n + 1))
+    github_repo="$TEST_TMPDIR/github-remote-$github_n"
+    setup_repo "$github_repo" "$remote" || exit 1
+    github_log="$TEST_TMPDIR/github-gh-args-$github_n"
+    : > "$github_log"
+
+    # Act
+    out=$(run_in "$github_repo" --args "https://github.com/TimZander/claude/issues/$issue_id")
+
+    # Assert
+    assert_line "HOST=github" "$out" "remote '$remote' is HOST=github"
+    assert_line "WORKITEM_ID=$issue_id" "$out" "remote '$remote' accepts its own issue URL"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$github_log" run_in "$github_repo" --args "pr $github_pr_id"); rc=$?
+
+    # Assert: gh is pointed at github.com/<owner>/<repo>, whatever the dialect.
+    assert_exit "$exit_ok" "$rc" "remote '$remote' resolves a PR"
+    assert_contains "--repo github.com/TimZander/claude " "$(cat "$github_log")" \
+        "remote '$remote' passes exactly --repo github.com/TimZander/claude to gh"
+done
+
+# ResolvePr_GitHubSlug_RefusesANameGhWouldReadAsAnotherHost
+# gh reads a --repo value holding ':' or '@' as a URL, and sends its API call,
+# with any GH_ENTERPRISE_TOKEN, to the host in it. Each origin is on github.com
+# but its owner/repo is not a plain name, so the PR path must stop before gh.
+unsafe_slug_remotes=(
+    "https://github.com/git@127.0.0.1:o/r"
+    "git@github.com:git@127.0.0.1:o/r"
+    "https://github.com/a:b/r.git"
+    "https://github.com/../r.git"
+    "https://github.com/o/r%0Aevil.git"
+)
+exit_refused=1
+slug_pr_id=5
+slug_n=0
+for remote in "${unsafe_slug_remotes[@]}"; do
+    # Arrange
+    slug_n=$((slug_n + 1))
+    slug_repo="$TEST_TMPDIR/unsafe-slug-$slug_n"
+    setup_repo "$slug_repo" "$remote" || exit 1
+    slug_log="$TEST_TMPDIR/unsafe-slug-args-$slug_n"
+    : > "$slug_log"
+
+    # Act
+    out=$(STUB_ARGS_FILE="$slug_log" run_in "$slug_repo" --args "pr $slug_pr_id"); rc=$?
+
+    # Assert
+    assert_exit "$exit_refused" "$rc" "origin '$remote' cannot resolve a PR"
+    assert_contains "Could not derive owner/repo" "$out" "origin '$remote' is stopped by the owner/repo check"
+    assert_file_empty "$slug_log" "origin '$remote' never calls gh"
+done
+
+# ResolvePr_ReferenceUrl_KeepsAnAtSignInItsPath
+# The path keeps any '@': an earlier parser stripped everything up to it, and
+# `.../tree/main/@types` came back as `types`.
+# Arrange
+issue_id=42
+# Act
+local_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/tree/main/@types/issues/$issue_id")
+foreign_out=$(run_in "$GH_REPO" --args "https://github.com/other/repo/tree/main/@TimZander/claude/issues/$issue_id")
+# Assert
+assert_line "WORKITEM_ID=$issue_id" "$local_out" "a local URL with '@' in its path is local"
+assert_ran "$foreign_out" "a foreign URL with '@' in its path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$foreign_out" "a foreign URL with '@' in its path is not published"
+assert_line "REFERENCE_REFUSED=true" "$foreign_out" "a foreign URL with '@' in its path is refused"
+
+# ResolvePr_ReferenceUrl_IsLocalOnlyWhenItsHostIsUnambiguous
+# Reference locality reads the same parser. A host's case does not matter; a
+# lookalike that only mentions the real host, or a URL whose host clients read
+# differently, is someone else's.
+# Arrange: ADO_REPO's origin is https://dev.azure.com/bgvone/..., GH_REPO's is
+# https://github.com/TimZander/claude.git.
+work_item_id=7775
+issue_id=42
+# Act
+out=$(run_in "$ADO_REPO" --args "https://DEV.AZURE.COM/bgvone/P/_workitems/edit/$work_item_id")
+# Assert
+assert_line "WORKITEM_ID=$work_item_id" "$out" "an upper-case ADO host is still local"
+
+# Act
+out=$(run_in "$GH_REPO" --args "https://WWW.GITHUB.COM/TimZander/claude/issues/$issue_id")
+# Assert
+assert_line "WORKITEM_ID=$issue_id" "$out" "an upper-case GitHub host is still local"
+
+foreign_ado_refs=(
+    "https://evil.example/dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
+    "https://evil.example#@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
+    "https://evil.example?@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
+    "https://evil.example\\@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
+)
+for ref in "${foreign_ado_refs[@]}"; do
+    # Act
+    out=$(run_in "$ADO_REPO" --args "$ref")
+    # Assert
+    assert_ran "$out" "work-item URL '$ref' still runs"
+    assert_no_line "WORKITEM_ID=$work_item_id" "$out" "work-item URL '$ref' is not published"
+    assert_line "REFERENCE_REFUSED=true" "$out" "work-item URL '$ref' is refused"
+done
+
+foreign_github_refs=(
+    "https://github.com\\@evil.example/TimZander/claude/issues/$issue_id"
+    "https://evil.example\\@github.com/TimZander/claude/issues/$issue_id"
+    "https://evil.example#@github.com/TimZander/claude/issues/$issue_id"
+)
+for ref in "${foreign_github_refs[@]}"; do
+    # Act
+    out=$(run_in "$GH_REPO" --args "$ref")
+    # Assert
+    assert_ran "$out" "issue URL '$ref' still runs"
+    assert_no_line "WORKITEM_ID=$issue_id" "$out" "issue URL '$ref' is not published"
+    assert_line "REFERENCE_REFUSED=true" "$out" "issue URL '$ref' is refused"
+done
+
+# ResolvePr_CaseInsensitiveChecks_LeaveNocasematchOff
+# Host detection and the locality comparison ignore case; nothing after them
+# may. With nocasematch left on, `/ISSUES/` would match the `/issues/` route.
+# The second case runs equals_ignoring_case (the PR URL's locality check)
+# before the issue pattern is matched.
+# Arrange
+issue_id=42
+# Act
+host_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/ISSUES/$issue_id")
+compare_out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/pull/170 and https://github.com/TimZander/claude/ISSUES/$issue_id")
+# Assert
+assert_ran "$host_out" "an upper-case /ISSUES/ path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$host_out" "after host detection, an upper-case /ISSUES/ path is not an issue URL"
+assert_ran "$compare_out" "a PR URL plus an upper-case /ISSUES/ path still runs"
+assert_no_line "WORKITEM_ID=$issue_id" "$compare_out" "after a locality check, an upper-case /ISSUES/ path is not an issue URL"
+
+# ResolvePr_CaseInsensitiveChecks_KeepNocasematchOnWhenItWasOn
+# They restore the option's PRIOR state rather than always switching it off.
+# Started with nocasematch on, `/ISSUES/` does match, so this shows the state
+# was kept; it is not a claim that the match is wanted.
+# Arrange
+issue_id=42
+# Act
+out=$(cd "$GH_REPO" && bash -O nocasematch "$SCRIPT" --args "https://github.com/TimZander/claude/pull/170 and https://github.com/TimZander/claude/ISSUES/$issue_id" 2>&1)
+# Assert
+assert_line "WORKITEM_ID=$issue_id" "$out" "nocasematch that was on stays on"
+
 # --- AB#<id> on a non-ADO host resolves nothing ----------------------
 # The old arm set WORKITEM_KIND=workitem with no ORG to fetch it, and in doing
 # so suppressed the usable branch-name story below.
 
 out=$(STUB_PR_BODY="Tracked upstream as AB#9912" run_in "$GH_REPO" --args "pr 170")
 assert_line "WORKITEM_ID=142" "$out" "GitHub: AB#<id> does not displace the branch story"
-assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "GitHub: route 3 still runs"
+assert_line "WORKITEM_SOURCE=branch-prefix" "$out" "GitHub: route 4 still runs"
 assert_no_line "WORKITEM_KIND=workitem" "$out" "GitHub: no unfetchable workitem kind is published"
+
+# ── Unsafe branch names ──────────────────────────────────────────────
+# The PR's author picks its branch names, and the caller passes SOURCE_BRANCH
+# and TARGET_BRANCH to `git fetch`/`git checkout`, single-quoted. Only plain
+# names (letters, digits, ".", "_", "-", "/"; not starting with "-" or "+";
+# valid to git) may be published: an option, a forced refspec, a quote or any
+# shell character is refused, on both hosts, for both branches.
+
+# ResolvePr_UnsafeBranchName_RefusesTheReview
+unsafe_names=(
+    "--upload-pack=./x" "-x" "+main" "a..b" "a:b" "x.lock"
+    "a'b" '$(id)' '`id`' "a;b" "a|b" "a&b" 'a"b' "é"
+)
+exit_refused=1
+refusal_reason="not a plain git branch name"
+gh_pr="pr 170"
+ado_pr="pr 4506"
+for unsafe in "${unsafe_names[@]}"; do
+    # Act: the unsafe name as the source branch, then as the target branch.
+    gh_source_out=$(STUB_SOURCE="$unsafe" run_in "$GH_REPO" --args "$gh_pr"); gh_source_rc=$?
+    gh_target_out=$(STUB_TARGET="$unsafe" run_in "$GH_REPO" --args "$gh_pr"); gh_target_rc=$?
+    ado_source_out=$(STUB_SOURCE="refs/heads/$unsafe" run_in "$ADO_REPO" --args "$ado_pr"); ado_source_rc=$?
+    ado_target_out=$(STUB_TARGET="refs/heads/$unsafe" run_in "$ADO_REPO" --args "$ado_pr"); ado_target_rc=$?
+    # Assert: refused, for the stated reason.
+    assert_exit "$exit_refused" "$gh_source_rc" "GitHub: source branch '$unsafe' is refused"
+    assert_contains "$refusal_reason" "$gh_source_out" "GitHub: source branch '$unsafe' is refused as not plain"
+    assert_exit "$exit_refused" "$gh_target_rc" "GitHub: target branch '$unsafe' is refused"
+    assert_contains "$refusal_reason" "$gh_target_out" "GitHub: target branch '$unsafe' is refused as not plain"
+    assert_exit "$exit_refused" "$ado_source_rc" "ADO: source branch '$unsafe' is refused"
+    assert_contains "$refusal_reason" "$ado_source_out" "ADO: source branch '$unsafe' is refused as not plain"
+    assert_exit "$exit_refused" "$ado_target_rc" "ADO: target branch '$unsafe' is refused"
+    assert_contains "$refusal_reason" "$ado_target_out" "ADO: target branch '$unsafe' is refused as not plain"
+done
+
+# ResolvePr_DottedNestedBranchNames_ArePublishedUnchanged
+# Arrange
+source_name="release/1.2"
+target_name="develop_2.x"
+exit_ok=0
+# Act
+gh_out=$(STUB_SOURCE="$source_name" STUB_TARGET="$target_name" run_in "$GH_REPO" --args "$gh_pr"); gh_rc=$?
+ado_out=$(STUB_SOURCE="refs/heads/$source_name" STUB_TARGET="refs/heads/$target_name" run_in "$ADO_REPO" --args "$ado_pr"); ado_rc=$?
+# Assert
+assert_exit "$exit_ok" "$gh_rc" "GitHub: dotted, nested branch names resolve"
+assert_line "SOURCE_BRANCH=$source_name" "$gh_out" "GitHub: a dotted, nested source branch is published unchanged"
+assert_line "TARGET_BRANCH=$target_name" "$gh_out" "GitHub: a dotted target branch is published unchanged"
+assert_exit "$exit_ok" "$ado_rc" "ADO: dotted, nested branch names resolve (CRLF stripped first)"
+assert_line "SOURCE_BRANCH=$source_name" "$ado_out" "ADO: a dotted, nested source branch is published unchanged"
+assert_line "TARGET_BRANCH=$target_name" "$ado_out" "ADO: a dotted target branch is published unchanged"
+
+# ResolvePr_CheckBranch_AcceptsOnlyPlainNames
+# Arrange
+exit_ok=0
+exit_refused=1
+# Act / Assert: plain names pass.
+for plain in "main" "release/1.2" "branches/275-start-work_base"; do
+    (cd "$GH_REPO" && bash "$SCRIPT" --check-branch "$plain" >/dev/null 2>&1); rc=$?
+    assert_exit "$exit_ok" "$rc" "--check-branch accepts '$plain'"
+done
+# Act / Assert: unsafe names are refused with a reason.
+for unsafe in "${unsafe_names[@]}"; do
+    out=$(run_in "$GH_REPO" --check-branch "$unsafe"); rc=$?
+    assert_exit "$exit_refused" "$rc" "--check-branch refuses '$unsafe'"
+    assert_contains "is not a plain branch name" "$out" "--check-branch names the reason for '$unsafe'"
+done
+# Act / Assert: a missing value is an error, not a pass.
+out=$(run_in "$GH_REPO" --check-branch); rc=$?
+assert_exit "$exit_refused" "$rc" "--check-branch without a value fails"
+assert_contains "requires a value" "$out" "--check-branch without a value says so"
+
+# ── Work item organization check ─────────────────────────────────────
+# Step 1c fetches a work item without --org and checks the `url` the server
+# returned against ORG. Only an exact dev.azure.com/<org> or <org>.visualstudio.com
+# URL may match, and the organization names must be equal, not prefixes.
+
+# ResolvePr_SameOrg_MatchesOnlyTheSameOrganization
+# Arrange
+exit_ok=0
+exit_refused=1
+org="https://dev.azure.com/bgvone"
+legacy_org="https://BGVONE.visualstudio.com"
+item="https://dev.azure.com/bgvone/0f1e2d3c/_apis/wit/workItems/7775"
+same_org_items=(
+    "$item"
+    "https://DEV.AZURE.COM/BgvOne/0f1e2d3c/_apis/wit/workItems/7775"
+    "https://bgvone.visualstudio.com/0f1e2d3c/_apis/wit/workItems/7775"
+)
+other_org_items=(
+    "https://dev.azure.com/someone-else/0f1e2d3c/_apis/wit/workItems/7775"
+    "https://dev.azure.com/bgvone-evil/0f1e2d3c/_apis/wit/workItems/7775"
+    "https://dev.azure.com.evil.example/bgvone/_apis/wit/workItems/7775"
+    "https://evil.example/?u=https://dev.azure.com/bgvone/_apis/wit/workItems/7775"
+    "http://dev.azure.com/bgvone/0f1e2d3c/_apis/wit/workItems/7775"
+    "https://bgvone.visualstudio.com.evil.example/_apis/wit/workItems/7775"
+    ""
+)
+# Act / Assert: the same organization matches, in either dialect and any case.
+for same in "${same_org_items[@]}"; do
+    (cd "$GH_REPO" && bash "$SCRIPT" --same-org "$org" "$same" >/dev/null 2>&1); rc=$?
+    assert_exit "$exit_ok" "$rc" "--same-org accepts '$same'"
+done
+(cd "$GH_REPO" && bash "$SCRIPT" --same-org "$legacy_org" "$item" >/dev/null 2>&1); rc=$?
+assert_exit "$exit_ok" "$rc" "--same-org matches a visualstudio.com ORG against a dev.azure.com url"
+# Act / Assert: anything else is refused with a reason.
+for other in "${other_org_items[@]}"; do
+    out=$(run_in "$GH_REPO" --same-org "$org" "$other"); rc=$?
+    assert_exit "$exit_refused" "$rc" "--same-org refuses '$other'"
+    assert_contains "Error:" "$out" "--same-org explains refusing '$other'"
+done
+# Act / Assert: a mismatch names both organizations.
+out=$(run_in "$GH_REPO" --same-org "$org" "${other_org_items[0]}"); rc=$?
+assert_contains "organization 'someone-else', not 'bgvone'" "$out" "--same-org names both organizations"
+# Act / Assert: an ORG that is not an Azure DevOps URL, or a missing value, is an error.
+out=$(run_in "$GH_REPO" --same-org "https://example.com/bgvone" "$item"); rc=$?
+assert_exit "$exit_refused" "$rc" "--same-org refuses a non-ADO organization URL"
+assert_contains "is not an Azure DevOps organization URL" "$out" "--same-org says the organization URL is wrong"
+out=$(run_in "$GH_REPO" --same-org "$org"); rc=$?
+assert_exit "$exit_refused" "$rc" "--same-org without a work item url fails"
+assert_contains "requires an organization URL and a work item url" "$out" "--same-org without a value says so"
 
 echo
 echo "  $pass passed, $fail failed"

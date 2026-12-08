@@ -47,12 +47,15 @@ Run the setup script to bootstrap your local environment — installs global git
 ./setup-env.ps1
 ```
 
-Re-run after pulling updates to pick up new hooks or standard changes.
+Re-run after pulling updates to pick up new hooks, standards or permission rules. Permission changes reach your machine only when you re-run it, and the sync only adds, with one exception: an `allow` entry the team file once granted and has withdrawn is removed from your `~/.claude/settings.json`. It prints each one it removes and keeps the previous file as `~/.claude/settings.json.team-sync.bak`. If a sync step cannot finish, setup still runs the other steps and exits with an error.
 
 ### What it does
 
 1. **Git hooks** — Installs a global `pre-push` hook (via `core.hooksPath`) that blocks pushes to `main`/`master` and warns on force pushes. Hooks are configured in `hooks/hooks.json`.
-2. **Team standards** — Syncs `standards/CLAUDE.md` into `~/.claude/CLAUDE.md`, preserving any personal content.
+2. **Team standards** — Syncs `standards/CLAUDE.md` into `~/.claude/CLAUDE.md`, between the `TEAM-STANDARDS` START and END marker lines. Everything outside those markers is yours and is kept exactly as written. Before each update the previous file is copied to `~/.claude/CLAUDE.md.team-sync.bak` (one copy, replaced on the next update; it holds your personal content too, so keep it out of anything you publish).
+   - If the markers are damaged (one missing, duplicated, or not on a line of its own), setup changes nothing in that file, finishes the other steps, and exits with an error. Fix the markers by hand — or delete the whole team block, markers included, so it is re-appended — then re-run.
+   - On Windows PowerShell the file must be UTF-8; setup refuses to rewrite a file in another encoding rather than altering your text.
+3. **Team settings** — Merges `standards/settings.json` into `~/.claude/settings.json`: `ask` rules that prompt even in auto mode (force pushes, `--amend`, flags that write files or print credentials, `az`/`gh` forms that can name another host), and `attribution` turned off for commits and PRs. The team file pre-approves no commands; the team recommends auto mode, where a classifier judges each call. Your own entries are kept, except an `allow` entry with exactly the text of one the team withdrew (`standards/withdrawn-allow.json`), which is removed. To keep such an entry as your own rule, write it in another form, e.g. `Bash(git log *)` instead of `Bash(git log:*)`. Only `~/.claude/settings.json` is cleaned: the same grant in a project's `.claude/settings.json` or `.claude/settings.local.json` stays until you remove it.
 
 ### Per-repo opt-out
 
@@ -63,6 +66,26 @@ touch .allow-push-main
 ```
 
 Add it to `.gitignore` so it stays local. Team repos should **not** include this file.
+
+## Running the Tests
+
+`scripts/all-tests.txt` lists every test in the repository, the ones CI runs and the ones it doesn't. `scripts/run-all-tests.sh` runs them all, or the ones you name, with git kept away from your own config and hooks. It prints a summary and the tail of each failure.
+
+```bash
+bash scripts/run-all-tests.sh             # every test
+bash scripts/run-all-tests.sh sdd-smoke   # only these; --list prints the names
+```
+
+**On Windows, run them in WSL.** Git Bash starts processes slowly, and endpoint-security software can make each start take most of a second, so suites that take 2 minutes in CI can take 20 or more in Git Bash. `scripts/Invoke-TestsInWsl.ps1` copies your working copy, including uncommitted and untracked changes, into a clone on WSL's own filesystem, runs the list there, and then runs the Windows PowerShell 5.1 tests natively:
+
+```powershell
+.\scripts\Invoke-TestsInWsl.ps1                # everything
+.\scripts\Invoke-TestsInWsl.ps1 sdd-smoke      # only these (skips the 5.1 tests)
+```
+
+WSL needs bash and git 2.32 or later (the runner checks). A test whose requirement is missing (python3, node 22, pwsh, Python's Pillow, `python3-venv`) is skipped and named in the summary; install them in WSL to run those tests too. A linked worktree works: the clone is made from the repository's shared git directory, at the worktree's commit.
+
+When you add a test, add it to `scripts/all-tests.txt`. A CI step that runs under Windows PowerShell 5.1 (`shell: powershell`) also goes in the `$WindowsPowerShellTests` list in `scripts/Invoke-TestsInWsl.ps1`. `scripts/test_run-all-tests.sh` fails when either list falls behind.
 
 ## Contributing
 

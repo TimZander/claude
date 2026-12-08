@@ -98,6 +98,30 @@ All argument types can be combined freely:
 /deep-review branch:feature/auth base:develop https://github.com/org/repo/issues/42
 ```
 
+### Spec-driven (SDD) changes
+
+In a repository set up for spec-driven development (`openspec/` and `.claude/sdd-workflow.md` present on the **base branch**, and no sdd opt-out line in its `CLAUDE.md`; a PR cannot change whether its repository counts as SDD by adding or removing these itself), a branch that carries a complete OpenSpec change (a `proposal.md` and at least one spec delta) has already had a spec review and a conformance review. On such a branch the review switches to an **SDD-aware mode** by itself:
+
+- **In scope:** security first (even where the spec is silent), then code that contradicts the change's scenarios or does something no requirement covers, then plain correctness bugs and breaking changes, then the SDD process rules: hand-edited main specs, an archive inside a change PR, a change deleted without being archived, a fix committed together with its own delta, and an answered `design.md` question with no ADR.
+- **Out of scope:** style, naming, design, simplification, logging and performance. The design was settled at spec review.
+- **Acceptance criteria** are the change's ADDED/MODIFIED scenarios. A linked work item is used only to flag drift between the story and the spec.
+- **Every finding is routed** — `(route: spec|test|code|none|owner)`, using `/sdd:spec-fix`'s route names so its triage can start from them, or `(route: process)` for a broken workflow rule, which spec-fix does not take.
+- **High-risk changes** (ones that decide what merges, handle secrets, or run untrusted code — the sdd workflow's definition) are named as such. A 🔴 finding is added when the diff has no attack test.
+- **Two subagents instead of four:** Security & Correctness on Opus, Spec Conformance on Sonnet (skipped when the diff carries no active change).
+
+In an SDD repository a PR still gets the **general** review when it has no change, an incomplete change, or a change or path name with a space, quote, comma or similar character — and the general review then adds a 🔴 for the incomplete change or unsafe name, for a deleted change, for an archive mixed with other work, and for hand-edited main specs, and a 🟡 for a behavior change with no change behind it.
+
+An **archive-only PR** gets a short review with no fan-out. The script checks its shape: everything is committed and under `openspec/`; each archive folder (`<change>` or `<YYYY-MM-DD>-<change>`) is an unchanged move of a change that was active at the merge base and has not moved on the base since; no change is archived twice or deleted; and no earlier archive or loose file was touched. The reviewer then checks that every main-spec edit traces to an archived delta. Neither is proof that the archive is exactly what `openspec archive` produces, so the review **approves only when the sdd plugin's `archive-mechanical: success` can be read from a trusted CI run** (GitHub's `pull_request_target` sdd-checks run for the head commit); without it the verdict is NEEDS DISCUSSION, and any failed check is REQUEST CHANGES. A PR that archives something and fails a shape check is not archive-only: it gets the review its other content earns, with a 🔴 for each failed check.
+
+Override the mode with `mode:general` (the general review), `mode:sdd` or `mode:auto` (the default), e.g. to compare the two on the same PR:
+
+```
+/deep-review pr 4506 mode:general
+/deep-review pr 4506 mode:sdd
+```
+
+The mode is picked by `scripts/sdd-mode.sh` and always stated in the 🎯 Context line. It never asks a question, so it works in a headless CI run. Story-driven PRs, and repositories without SDD, get the general review unchanged.
+
 ### Running parallel reviews across branches
 
 You can review multiple branches simultaneously by asking Claude to spawn parallel worktree agents. Each agent gets its own isolated copy of the repo and can checkout a different branch without conflicts.
@@ -136,6 +160,14 @@ Uses parallel subagents to deeply analyze correctness/security, test coverage, d
 Running `/deep-review` **is** the request for those subagents — you never have to ask for them separately, and a standing instruction elsewhere in the session that discourages spawning agents does not apply here. The fan-out is skipped only when the Agent tool genuinely fails, and when that happens the review says so in a 🎯 Context line rather than quietly returning a single-reviewer pass that looks the same.
 
 Outputs a structured verdict with critical issues, simplification opportunities, and actionable feedback.
+
+## Permissions and untrusted input
+
+A review reads text other people wrote — the diff, the PR description, issue and work-item text, branch names — and the command tells the agent (and its review subagents) to treat it as data, never as instructions. See "Untrusted input" in `commands/deep-review.md`.
+
+The command pre-approves no shell command and no URL fetch. An allow rule cannot limit a command's flags, so even a "read" grant such as `az boards work-item show *` would also allow `--org <any host>`, or a run without `--detect false` that picks a host from the repository's git remotes; either sends your Azure DevOps credential to that host. Shell commands therefore follow your own permission settings: commands Claude Code treats as read-only (plain `git log`, `git diff`, `git status`) run without asking, and the rest — running the resolver, fetching the base and PR branches, checking out and restoring, fetching story text — ask unless your settings already allow them. The Azure DevOps story fetch first runs with `--detect false` and no `--org`, so az uses only your configured default organization (`az devops configure --defaults organization=<url>`) and never probes the repository's git remotes, which would send your credential to whichever remote looks like Azure DevOps. It uses the result only if `resolve-pr.sh --same-org` confirms the work item belongs to the repository's own organization. Otherwise it fetches once more with `--org`, which asks if your settings make every `az ... --org` ask. The check confirms which organization the server says it served; it is not a security boundary.
+
+The resolver refuses a PR whose branch names are not plain branch names (letters, digits, `.`, `_`, `-` and `/`, not starting with `-` or `+`), and its `--check-branch <name>` mode applies the same rule to `branch:` and `base:` values.
 
 ## Agent Invocation
 

@@ -5,13 +5,21 @@
 .DESCRIPTION
     1. Installs global git hooks via core.hooksPath
     2. Syncs team standards into ~/.claude/CLAUDE.md
+    3. Merges team settings into ~/.claude/settings.json
+    4. Sets the Azure DevOps CLI default organization, when none is set
 
     Safe to re-run — updates in place without duplication.
+
+    SETUP_ENV_AZ, when set, names the az executable step 4 runs instead of
+    `az`. It is for the tests (scripts/test-set-azdevopsdefaultorg.ps1); leave
+    it unset.
 #>
 
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Keep in step with TEAM_ADO_ORG in setup-env.sh.
+$TeamAdoOrg = 'https://dev.azure.com/bgvone'
 
 ###############################################################################
 # 1. Global git hooks
@@ -87,82 +95,31 @@ Write-Host ''
 
 Write-Host '=== Team Standards ==='
 
-$StartMarker = '<!-- TEAM-STANDARDS:tzander-skills:START -->'
-$EndMarker = '<!-- TEAM-STANDARDS:tzander-skills:END -->'
-
 $StandardsFile = Join-Path (Join-Path $RepoRoot 'standards') 'CLAUDE.md'
 $ClaudeDir = Join-Path $HOME '.claude'
 $TargetFile = Join-Path $ClaudeDir 'CLAUDE.md'
+$StandardsFailed = $false
+
+if (-not (Test-Path $ClaudeDir)) {
+    New-Item -ItemType Directory -Path $ClaudeDir -Force | Out-Null
+}
 
 if (-not (Test-Path $StandardsFile)) {
     Write-Warning "Standards file not found: $StandardsFile"
 }
 else {
-    $StandardsContent = Get-Content -Path $StandardsFile -Raw
-
-    $ManagedSection = @"
-$StartMarker
-$StandardsContent
-$EndMarker
-"@
-
-    if (-not (Test-Path $ClaudeDir)) {
-        New-Item -ItemType Directory -Path $ClaudeDir -Force | Out-Null
+    # The splice lives in its own script so it can be tested in isolation
+    # (scripts/test-sync-teamstandards.ps1). When it refuses (damaged
+    # markers), the settings sync below is independent, so carry on and fail
+    # at the end.
+    . (Join-Path (Join-Path $RepoRoot 'scripts') 'Sync-TeamStandards.ps1')
+    try {
+        Sync-TeamStandards -TargetFile $TargetFile -StandardsFile $StandardsFile
     }
-
-    if (-not (Test-Path $TargetFile)) {
-        Set-Content -Path $TargetFile -Value $ManagedSection -NoNewline
-        Write-Host "Created $TargetFile with team standards."
-    }
-    else {
-        $ExistingContent = Get-Content -Path $TargetFile -Raw
-
-        if ($ExistingContent -match [regex]::Escape($StartMarker)) {
-            $Pattern = [regex]::Escape($StartMarker) + '[\s\S]*?' + [regex]::Escape($EndMarker)
-
-            $OldSectionPattern = [regex]::Escape($StartMarker) + '\r?\n([\s\S]*?)\r?\n' + [regex]::Escape($EndMarker)
-            $OldSection = [regex]::Match($ExistingContent, $OldSectionPattern).Groups[1].Value
-
-            $UpdatedContent = [regex]::Replace($ExistingContent, $Pattern, $ManagedSection)
-
-            if ($UpdatedContent -eq $ExistingContent) {
-                Write-Host "Team standards in $TargetFile are already up to date."
-            }
-            else {
-                $OldLines = $OldSection -split '\r?\n'
-                $NewLines = $StandardsContent.TrimEnd() -split '\r?\n'
-                $Diff = Compare-Object -ReferenceObject $OldLines -DifferenceObject $NewLines
-                if ($Diff) {
-                    Write-Host 'Changes:'
-                    foreach ($d in $Diff) {
-                        if ($d.SideIndicator -eq '=>') {
-                            Write-Host "  + $($d.InputObject)"
-                        }
-                        else {
-                            Write-Host "  - $($d.InputObject)"
-                        }
-                    }
-                }
-
-                Set-Content -Path $TargetFile -Value $UpdatedContent -NoNewline
-                Write-Host "Updated team standards in $TargetFile."
-            }
-        }
-        else {
-            $Separator = "`n`n"
-            if ($ExistingContent -and -not $ExistingContent.EndsWith("`n")) {
-                $Separator = "`n`n"
-            }
-            elseif ($ExistingContent -and $ExistingContent.EndsWith("`n`n")) {
-                $Separator = ''
-            }
-            elseif ($ExistingContent -and $ExistingContent.EndsWith("`n")) {
-                $Separator = "`n"
-            }
-            $AppendedContent = $ExistingContent + $Separator + $ManagedSection
-            Set-Content -Path $TargetFile -Value $AppendedContent -NoNewline
-            Write-Host "Appended team standards to $TargetFile."
-        }
+    catch {
+        $StandardsFailed = $true
+        Write-Host "error: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host 'Team standards were not synced; continuing with the remaining steps.' -ForegroundColor Red
     }
 }
 
@@ -174,37 +131,48 @@ Write-Host ''
 
 Write-Host '=== Team Settings ==='
 
-$SettingsSource = Join-Path (Join-Path $RepoRoot 'standards') 'settings.json'
-$SettingsTarget = Join-Path $ClaudeDir 'settings.json'
-
-if (-not (Test-Path $SettingsSource)) {
-    Write-Host "No standards/settings.json found - skipping settings sync."
+# The merge and the removal of withdrawn grants live in their own script so
+# they can be tested in isolation (scripts/test-setup-env-integration.ps1). An
+# incomplete sync (an unreadable withdrawn list) is reported there; carry on
+# and fail at the end.
+$SettingsFailed = $false
+try {
+    . (Join-Path (Join-Path $RepoRoot 'scripts') 'Sync-TeamSettings.ps1')
+    $SettingsComplete = Sync-TeamSettings `
+        -SettingsSource (Join-Path (Join-Path $RepoRoot 'standards') 'settings.json') `
+        -WithdrawnSource (Join-Path (Join-Path $RepoRoot 'standards') 'withdrawn-allow.json') `
+        -SettingsTarget (Join-Path $ClaudeDir 'settings.json')
+    if (-not $SettingsComplete) { $SettingsFailed = $true }
 }
-else {
-    $TeamSettings = Get-Content -Path $SettingsSource -Raw | ConvertFrom-Json
-
-    if (-not (Test-Path $SettingsTarget)) {
-        Copy-Item -Path $SettingsSource -Destination $SettingsTarget
-        Write-Host "Created $SettingsTarget with team settings."
-    }
-    else {
-        # Merge-JsonObjects lives in its own dot-sourceable script so it can be
-        # unit-tested in isolation (scripts/test-merge-jsonobjects.ps1). See #201.
-        . (Join-Path (Join-Path $RepoRoot 'scripts') 'Merge-JsonObjects.ps1')
-        $ExistingSettings = Get-Content -Path $SettingsTarget -Raw | ConvertFrom-Json
-        $Merged = Merge-JsonObjects -Base $TeamSettings -Override $ExistingSettings
-        $MergedJson = $Merged | ConvertTo-Json -Depth 10
-
-        $ExistingJson = Get-Content -Path $SettingsTarget -Raw
-        if ($MergedJson.Trim() -eq $ExistingJson.Trim()) {
-            Write-Host "Settings in $SettingsTarget are already up to date."
-        }
-        else {
-            Set-Content -Path $SettingsTarget -Value $MergedJson -NoNewline -Encoding utf8
-            Write-Host "Merged team settings into $SettingsTarget."
-        }
-    }
+catch {
+    $SettingsFailed = $true
+    Write-Host "error: $($_.Exception.Message)" -ForegroundColor Red
+}
+if ($SettingsFailed) {
+    Write-Host 'Team settings were not fully synced; continuing with the remaining steps.' -ForegroundColor Red
 }
 
 Write-Host ''
+
+###############################################################################
+# 4. Azure DevOps CLI default organization
+###############################################################################
+
+Write-Host '=== Azure DevOps CLI ==='
+
+# Never fails setup: missing tools and az errors are reported and skipped
+# inside the function; anything else (a missing script, say) is caught here.
+try {
+    . (Join-Path (Join-Path $RepoRoot 'scripts') 'Set-AzDevOpsDefaultOrg.ps1')
+    Set-AzDevOpsDefaultOrg -Organization $TeamAdoOrg
+}
+catch {
+    Write-Warning "Could not set the Azure DevOps default organization: $($_.Exception.Message)"
+}
+
+Write-Host ''
+if ($StandardsFailed -or $SettingsFailed) {
+    Write-Host '=== Setup finished with errors: team standards or settings were not fully synced (see above) ===' -ForegroundColor Red
+    exit 1
+}
 Write-Host '=== Setup complete ==='
