@@ -163,6 +163,16 @@ mkdir -p "$STUB_DIR"
 cat > "$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 [ -n "${STUB_ARGS_FILE:-}" ] && echo "$@" >> "$STUB_ARGS_FILE"
+# `gh issue view` comes only from --fetch-story (fetch-story.sh). Answer in its
+# shape: seven fields joined by the separator in the --jq program.
+if [ "${1:-}" = issue ] && [ "${2:-}" = view ]; then
+    jq=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && jq="$a"; prev="$a"; done
+    sep="${jq##*join(\"}"; sep="${sep%%\"*}"
+    printf '%s%s%s%s%s%s%s%s%s%s%s%s%s
+' "$3" "$sep" "https://github.com/octo/widgets/issues/$3" "$sep"         OPEN "$sep" "A title" "$sep" "" "$sep" "A body" "$sep" ""
+    exit 0
+fi
 case "${STUB_MODE:-ok}" in
     notfound)
         echo "GraphQL: Could not resolve to a PullRequest with the number of 143. (repository.pullRequest)" >&2
@@ -1470,17 +1480,6 @@ for entry in "${legit_remotes[@]}"; do
     assert_contains "--org $expected_org " "$(cat "$legit_log")" "remote '$remote' passes exactly --org $expected_org to az"
 done
 
-# ResolvePr_SameOrg_IgnoresTheCaseOfAnUpperCaseOrg
-# Arrange
-exit_ok=0
-work_item_id=7775
-upper_org="https://dev.azure.com/BGVONE"
-lower_item="https://dev.azure.com/bgvone/_apis/wit/workItems/$work_item_id"
-# Act
-(cd "$GH_REPO" && bash "$SCRIPT" --same-org "$upper_org" "$lower_item" >/dev/null 2>&1); rc=$?
-# Assert
-assert_exit "$exit_ok" "$rc" "--same-org accepts an upper-case ORG against a lower-case work item url"
-
 # ResolvePr_GitHubOrigin_IsGitHubAndAcceptsItsOwnIssueUrl
 # The same parser reads GitHub origins: whatever their case or dialect, they
 # are HOST=github and a reference to their own repository is local.
@@ -1724,55 +1723,57 @@ out=$(run_in "$GH_REPO" --check-branch); rc=$?
 assert_exit "$exit_refused" "$rc" "--check-branch without a value fails"
 assert_contains "requires a value" "$out" "--check-branch without a value says so"
 
-# ── Work item organization check ─────────────────────────────────────
-# Step 1c fetches a work item without --org and checks the `url` the server
-# returned against ORG. Only an exact dev.azure.com/<org> or <org>.visualstudio.com
-# URL may match, and the organization names must be equal, not prefixes.
+# ── --fetch-story hands over to fetch-story.sh ───────────────────────
+# fetch-story.sh has its own suite; these check only the hand-over: the two
+# values reach it unchanged, and nothing else does.
 
-# ResolvePr_SameOrg_MatchesOnlyTheSameOrganization
+# ResolvePr_FetchStory_RunsFetchStoryWithTheSameArguments
 # Arrange
 exit_ok=0
-exit_refused=1
-org="https://dev.azure.com/bgvone"
-legacy_org="https://BGVONE.visualstudio.com"
-item="https://dev.azure.com/bgvone/0f1e2d3c/_apis/wit/workItems/7775"
-same_org_items=(
-    "$item"
-    "https://DEV.AZURE.COM/BgvOne/0f1e2d3c/_apis/wit/workItems/7775"
-    "https://bgvone.visualstudio.com/0f1e2d3c/_apis/wit/workItems/7775"
+issue_number=7
+gh_issue_repo="$TEST_TMPDIR/fetch-story-repo"
+git init -q "$gh_issue_repo"
+git -C "$gh_issue_repo" remote add origin "https://github.com/octo/widgets.git"
+fetch_log="$TEST_TMPDIR/fetch-story-args"
+: > "$fetch_log"
+# Act
+out=$(cd "$gh_issue_repo" && STUB_ARGS_FILE="$fetch_log" bash "$SCRIPT" --fetch-story issue "$issue_number" 2>&1); rc=$?
+# Assert
+assert_exit "$exit_ok" "$rc" "--fetch-story issue exits 0"
+assert_line "KIND=issue" "$out" "--fetch-story prints fetch-story's output"
+assert_line "ID=$issue_number" "$out" "--fetch-story passes the number through"
+assert_contains "--repo github.com/octo/widgets " "$(cat "$fetch_log")" "--fetch-story's gh call is pinned to origin"
+
+# ResolvePr_FetchStory_RefusesAnythingButExactlyKindAndNumber
+# Arrange
+exit_usage=2
+bad_arg_lists=(
+    "--fetch-story"
+    "--fetch-story issue"
+    "--fetch-story issue 7 --org https://evil.example"
+    "--args pr --fetch-story issue 7"
 )
-other_org_items=(
-    "https://dev.azure.com/someone-else/0f1e2d3c/_apis/wit/workItems/7775"
-    "https://dev.azure.com/bgvone-evil/0f1e2d3c/_apis/wit/workItems/7775"
-    "https://dev.azure.com.evil.example/bgvone/_apis/wit/workItems/7775"
-    "https://evil.example/?u=https://dev.azure.com/bgvone/_apis/wit/workItems/7775"
-    "http://dev.azure.com/bgvone/0f1e2d3c/_apis/wit/workItems/7775"
-    "https://bgvone.visualstudio.com.evil.example/_apis/wit/workItems/7775"
-    ""
-)
-# Act / Assert: the same organization matches, in either dialect and any case.
-for same in "${same_org_items[@]}"; do
-    (cd "$GH_REPO" && bash "$SCRIPT" --same-org "$org" "$same" >/dev/null 2>&1); rc=$?
-    assert_exit "$exit_ok" "$rc" "--same-org accepts '$same'"
+for args in "${bad_arg_lists[@]}"; do
+    : > "$fetch_log"
+    # Act
+    # shellcheck disable=SC2086
+    out=$(cd "$gh_issue_repo" && STUB_ARGS_FILE="$fetch_log" bash "$SCRIPT" $args 2>&1); rc=$?
+    # Assert
+    assert_exit "$exit_usage" "$rc" "'$args' is a usage error"
+    assert_file_empty "$fetch_log" "'$args' calls no CLI"
 done
-(cd "$GH_REPO" && bash "$SCRIPT" --same-org "$legacy_org" "$item" >/dev/null 2>&1); rc=$?
-assert_exit "$exit_ok" "$rc" "--same-org matches a visualstudio.com ORG against a dev.azure.com url"
-# Act / Assert: anything else is refused with a reason.
-for other in "${other_org_items[@]}"; do
-    out=$(run_in "$GH_REPO" --same-org "$org" "$other"); rc=$?
-    assert_exit "$exit_refused" "$rc" "--same-org refuses '$other'"
-    assert_contains "Error:" "$out" "--same-org explains refusing '$other'"
-done
-# Act / Assert: a mismatch names both organizations.
-out=$(run_in "$GH_REPO" --same-org "$org" "${other_org_items[0]}"); rc=$?
-assert_contains "organization 'someone-else', not 'bgvone'" "$out" "--same-org names both organizations"
-# Act / Assert: an ORG that is not an Azure DevOps URL, or a missing value, is an error.
-out=$(run_in "$GH_REPO" --same-org "https://example.com/bgvone" "$item"); rc=$?
-assert_exit "$exit_refused" "$rc" "--same-org refuses a non-ADO organization URL"
-assert_contains "is not an Azure DevOps organization URL" "$out" "--same-org says the organization URL is wrong"
-out=$(run_in "$GH_REPO" --same-org "$org"); rc=$?
-assert_exit "$exit_refused" "$rc" "--same-org without a work item url fails"
-assert_contains "requires an organization URL and a work item url" "$out" "--same-org without a value says so"
+
+# ResolvePr_FetchStory_MissingFetchStoryScript_ReportsAnIncompleteInstall
+# Arrange
+exit_failure=1
+partial_dir="$TEST_TMPDIR/partial-plugin"
+mkdir -p "$partial_dir"
+cp "$SCRIPT" "$SCRIPT_DIR/lib-remote.sh" "$partial_dir/"
+# Act
+out=$(cd "$gh_issue_repo" && bash "$partial_dir/resolve-pr.sh" --fetch-story issue "$issue_number" 2>&1); rc=$?
+# Assert
+assert_exit "$exit_failure" "$rc" "--fetch-story without fetch-story.sh exits 1"
+assert_contains "fetch-story.sh not readable" "$out" "--fetch-story without fetch-story.sh says so"
 
 echo
 echo "  $pass passed, $fail failed"

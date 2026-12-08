@@ -12,14 +12,14 @@ set -euo pipefail
 # Usage:
 #   bash resolve-pr.sh --args "<raw /deep-review arguments>"
 #   bash resolve-pr.sh --check-branch <name>
-#   bash resolve-pr.sh --same-org <org-url> <work-item-url>
+#   bash resolve-pr.sh --fetch-story issue|workitem <N>
 #
-# --same-org exits 0 when <work-item-url> (the top-level `url` of
-# `az boards work-item show` JSON) belongs to the same Azure DevOps
-# organization as <org-url> (the ORG key below), and 1 with a message on stderr
-# otherwise. Both must be exactly https://dev.azure.com/<org>[/...] or
-# https://<org>.visualstudio.com[/...]; the organization names are compared
-# case-insensitively, so either dialect matches the other.
+# --fetch-story runs fetch-story.sh beside this script with the same two
+# arguments and nothing else, and its output and exit status are fetch-story's
+# (see that file). It exists so a runner that allows only this script can also
+# read the story: fetch-story.sh derives the organization or repository from
+# origin itself, so no argument can choose where the CLI sends its credential.
+# It must be the only mode: anything before or after the two values is refused.
 #
 # --check-branch exits 0 when <name> is a plain branch name the caller may pass
 # to git (see is_plain_branch below) and 1 with a message on stderr otherwise.
@@ -118,15 +118,16 @@ set -euo pipefail
 #   ORG=<url>                   ADO organization URL. Emitted only when
 #                               HOST=azdo AND an organization was derivable
 #                               from the remote — an ADO remote with no parsable
-#                               org yields HOST=azdo and NO ORG. Emitted at all
-#                               because a fetched work item is checked against
-#                               it (--same-org), and `--org <ORG>` is the
-#                               fallback when az's default organization differs.
+#                               org yields HOST=azdo and NO ORG. Informational:
+#                               the caller names it in the review, and tells
+#                               from its absence that the work item cannot be
+#                               fetched. No caller passes it to az; this script
+#                               and fetch-story.sh derive it from origin again.
 #                               Its form is https://dev.azure.com/<org>, or
 #                               https://<org>.visualstudio.com for any legacy
 #                               <org>.visualstudio.com remote (vs-ssh excepted,
 #                               which gets the first form), with <org> cased as the remote
-#                               writes it (--same-org ignores case).
+#                               writes it.
 #   CURRENT_BRANCH=<name>       Checked-out branch (empty when detached)
 #   BRANCH_MATCH=true|false     SOURCE_BRANCH == CURRENT_BRANCH (KIND=pr only).
 #                               Never true on an empty branch name.
@@ -224,8 +225,8 @@ set -euo pipefail
 # ── Shared remote parsing ────────────────────────────────────────────
 # Resolved from BASH_SOURCE, not $0 or the caller's cwd: this script is run by
 # absolute path from a plugin directory that is not the working directory, and
-# in CI from a staged read-only copy. Sourced before the arguments, because
-# --same-org uses ado_url_org.
+# in CI from a staged read-only copy. Sourced before the arguments, so every
+# mode, --fetch-story's file check included, can rely on SCRIPT_DIR.
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # `-r`, not `-f`: a present but unreadable file passes an existence test and
 # then dies at the `.` below with a bare "Permission denied", skipping the
@@ -273,6 +274,21 @@ is_plain_branch() {
     git check-ref-format "refs/heads/$1" >/dev/null 2>&1
 }
 
+# --fetch-story hands over to fetch-story.sh before any other argument is read,
+# so it cannot be combined with --args or another mode.
+if [[ "${1:-}" == "--fetch-story" ]]; then
+    if [[ $# -ne 3 ]]; then
+        echo "Usage: bash resolve-pr.sh --fetch-story issue|workitem <N>" >&2
+        exit 2
+    fi
+    if [[ ! -r "$SCRIPT_DIR/fetch-story.sh" ]]; then
+        echo "Error: fetch-story.sh not readable beside resolve-pr.sh (looked in $SCRIPT_DIR)." >&2
+        echo "The plugin install is incomplete — reinstall or re-sync it." >&2
+        exit 1
+    fi
+    exec "$BASH" "$SCRIPT_DIR/fetch-story.sh" "$2" "$3"
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check-branch)
@@ -286,24 +302,9 @@ while [[ $# -gt 0 ]]; do
             echo "Error: '$(printf '%q' "$2")' is not a plain branch name (letters, digits, '.', '_', '-' and '/' only, not starting with '-' or '+')." >&2
             exit 1
             ;;
-        --same-org)
-            if [[ $# -lt 3 ]]; then
-                echo "Error: --same-org requires an organization URL and a work item url." >&2
-                exit 1
-            fi
-            if ! expected_org=$(ado_url_org "$2"); then
-                echo "Error: '$(printf '%q' "$2")' is not an Azure DevOps organization URL." >&2
-                exit 1
-            fi
-            if ! actual_org=$(ado_url_org "$3"); then
-                echo "Error: the work item url is not an Azure DevOps URL, so its organization is unknown." >&2
-                exit 1
-            fi
-            if [[ "$actual_org" == "$expected_org" ]]; then
-                exit 0
-            fi
-            echo "Error: the work item belongs to organization '$actual_org', not '$expected_org'." >&2
-            exit 1
+        --fetch-story)
+            echo "Error: --fetch-story must be the first argument, followed by exactly a kind and a number." >&2
+            exit 2
             ;;
         --args)
             if [[ $# -lt 2 ]]; then
