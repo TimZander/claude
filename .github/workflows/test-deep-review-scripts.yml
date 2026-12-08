@@ -11,6 +11,10 @@ name: test-deep-review-scripts
 # floor resolve-pr.sh targets and the reason the file avoids `${var,,}`,
 # `mapfile` and associative arrays. Nothing else in CI proves that claim.
 #
+# fetch-story.sh (the Step 1c story reader, run through resolve-pr.sh
+# --fetch-story) holds the same floor and sources the same lib-remote.sh, so it
+# runs on both runners too.
+#
 # sdd-mode.sh (the review-mode selector) holds the same bash 3.2 floor. Its
 # test also checks that its copy of the sdd plugin's opt-out line still matches
 # plugins/sdd/scripts/optout-line.txt, and that its fence rules agree with
@@ -59,12 +63,22 @@ jobs:
           fi
       - name: sdd-mode.sh syntax check
         run: bash -n plugins/deep-review/scripts/sdd-mode.sh
+      - name: fetch-story.sh syntax check
+        run: bash -n plugins/deep-review/scripts/fetch-story.sh
       - name: lib-remote unit test
         run: bash plugins/deep-review/scripts/test_lib-remote.sh
       - name: resolve-pr smoke test
         run: bash plugins/deep-review/scripts/test_resolve-pr.sh
       - name: sdd-mode smoke test
         run: bash plugins/deep-review/scripts/test_sdd-mode.sh
+      # The fetch-story suite evaluates the script's real JMESPath query and jq
+      # program against recorded answers when python3-jmespath and jq exist,
+      # and skips those two tests otherwise. Install them where it is cheap.
+      - name: fetch-story evaluation tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends jq python3-jmespath
+      - name: fetch-story smoke test
+        run: bash plugins/deep-review/scripts/test_fetch-story.sh
       - name: workitem-read smoke test
         run: |
           if [ -f plugins/deep-review/scripts/test_workitem-read.sh ]; then
