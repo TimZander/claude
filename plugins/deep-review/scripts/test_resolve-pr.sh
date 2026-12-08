@@ -382,6 +382,46 @@ assert_contains "$STUB_DIR" "$(command -v az)" "az stub is on PATH (not the live
 bash -n "$SCRIPT" 2>/dev/null
 assert_exit 0 $? "script parses"
 
+# `bash -n` does NOT follow `.`, so "script parses" no longer covers the parsing
+# helpers now that they live in lib-remote.sh.
+bash -n "$SCRIPT_DIR/lib-remote.sh" 2>/dev/null
+assert_exit 0 $? "lib-remote.sh parses"
+
+# ── The lib must be present and complete ─────────────────────────────
+# resolve-pr.sh sources a sibling, so a partial install is a real failure mode.
+# Both shapes must give the remediation message rather than a raw bash error,
+# and emit no KEY=value line: a caller parsing stdout would otherwise read an
+# install failure as a resolution result.
+
+# ResolvePr_MissingLib_ExitsWithTheRemediation
+# Arrange
+exit_refused=1
+LONE_DIR="$TEST_TMPDIR/lone-script"
+mkdir -p "$LONE_DIR"
+cp "$SCRIPT" "$LONE_DIR/resolve-pr.sh"
+# Act
+out=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>&1); rc=$?
+stdout_only=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>/dev/null)
+# Assert
+assert_exit "$exit_refused" "$rc" "missing lib-remote.sh exits 1"
+assert_contains "lib-remote.sh not readable" "$out" "missing lib names the file"
+assert_contains "plugin install is incomplete" "$out" "missing lib gives the remediation"
+assert_not_contains "HOST=" "$stdout_only" "missing lib emits no KEY=value line on stdout"
+
+# ResolvePr_IncompleteLib_NamesTheMissingFunction
+# Readable and parseable, but missing functions: the interrupted-copy case,
+# which `-r` alone cannot see.
+# Arrange
+exit_refused=1
+printf '%s\n' 'host_matches() { return 1; }' > "$LONE_DIR/lib-remote.sh"
+# Act
+out=$(bash "$LONE_DIR/resolve-pr.sh" --args "focus" 2>&1); rc=$?
+# Assert
+assert_exit "$exit_refused" "$rc" "incomplete lib-remote.sh exits 1"
+assert_contains "does not define 'split_remote'" "$out" "incomplete lib names the first missing function"
+assert_contains "plugin install is incomplete" "$out" "incomplete lib gives the same remediation"
+rm -rf "$LONE_DIR"
+
 # ── Usage / pre-flight errors ────────────────────────────────────────
 out=$(run_in "$GH_REPO" --bogus); rc=$?
 assert_exit 1 "$rc" "unknown argument exits 1"
