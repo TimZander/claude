@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-# Smoke test for fetch-story.sh.
+# Tests for fetch-story.sh.
 # Invoke: bash plugins/deep-review/scripts/test_fetch-story.sh
 #
-# Covers: usage errors, the happy path on Azure DevOps (dev.azure.com, ssh and
-# legacy visualstudio.com origins) and on GitHub, refused origins (foreign
-# host, spoofed lookalikes, no origin, a kind that does not match the host),
-# CLI failures, answers that fail the checks (wrong id, another org, a
-# transferred issue, a forged separator), forged section markers in the text,
-# and that no caller-supplied org or repo reaches the CLI.
+# Each test is a function named FetchStory_<Scenario>_<ExpectedBehavior>, with
+# its constants declared at its top and Arrange / Act / Assert sections.
 #
 # `az` and `gh` are STUBBED on PATH; a sentinel asserts the stubs, not the live
-# CLIs, are in use. Each stub records its argv ONE ARGUMENT PER LINE, so a
-# repeated `--org` shows up as a second matching line rather than hiding on the
-# same line. The stubs read the separator out of the --query / --jq argument
-# and join their canned fields with it, which is what the real CLIs do with
-# fetch-story.sh's join() query.
+# CLIs, are in use. The stubs record argv ONE ARGUMENT PER LINE, ending each
+# call with `--end--`, so a repeated `--org` shows up as a second matching line
+# and an option's value can be read as the line after it. By default they
+# answer with canned fields joined by the separator they find in the --query /
+# --jq argument, echoing back the requested number; STUB_* variables override
+# each field (printf %b, so \n works).
 #
-# NOT covered: live az/gh behaviour (authentication, the exact tsv rendering of
-# a scalar string, gh's raw-string --jq output).
+# With STUB_EVAL=1 they instead EVALUATE the script's real JMESPath query
+# (python3 with the jmespath module) or jq program (jq) against a recorded JSON
+# answer in STUB_JSON. Those tests are skipped, and named as skipped, when the
+# tool is missing; CI installs both on Linux.
+#
+# NOT covered: live az/gh authentication and network behaviour.
 
 set -u
 
@@ -26,6 +27,8 @@ SCRIPT="$SCRIPT_DIR/fetch-story.sh"
 
 fail=0
 pass=0
+skipped=()
+skip_count=0
 
 TEST_TMPDIR=""
 cleanup_tmpdir() { if [ -n "$TEST_TMPDIR" ]; then rm -rf "$TEST_TMPDIR"; fi; }
@@ -33,11 +36,11 @@ trap cleanup_tmpdir EXIT
 trap 'cleanup_tmpdir; exit 130' INT
 trap 'cleanup_tmpdir; exit 143' TERM
 
-ok()   { pass=$((pass + 1)); echo "  PASS $1"; }
-bad()  { fail=$((fail + 1)); echo "  FAIL $1"; }
+ok()  { pass=$((pass + 1)); echo "  PASS $1"; }
+bad() { fail=$((fail + 1)); echo "  FAIL $1"; }
 
-assert_exit() {
-    if [ "$1" = "$2" ]; then ok "$3"; else bad "$3: want exit $1, got $2"; fi
+assert_eq() {
+    if [ "$1" = "$2" ]; then ok "$3"; else bad "$3: want '$1', got '$2'"; fi
 }
 assert_contains() {
     case "$2" in
@@ -51,30 +54,36 @@ assert_not_contains() {
         *) ok "$3" ;;
     esac
 }
-assert_line() {
+# Exact whole-line match; a substring test would let ID=51 pass for ID=5.
+has_line() {
     case "
 $2
 " in
         *"
 $1
-"*) ok "$3" ;;
-        *) bad "$3: no line equal to '$1'"; echo "    got: $2" ;;
+"*) return 0 ;;
     esac
+    return 1
+}
+assert_line() {
+    if has_line "$1" "$2"; then ok "$3"; else bad "$3: no line equal to '$1'"; echo "    got: $2"; fi
+}
+assert_no_line() {
+    if has_line "$1" "$2"; then bad "$3: unexpected line '$1'"; else ok "$3"; fi
 }
 assert_empty() {
     if [ -z "$1" ]; then ok "$2"; else bad "$2: expected empty, got: $1"; fi
 }
 
-# Self-test of the line matcher: a broken matcher passes everything.
-assert_line "b" "$(printf 'a\nb\nc')" "assert_line matches an interior line"
-case "
-ID=51
-" in *"
-ID=5
-"*) bad "assert_line is a substring match" ;; *) ok "assert_line is not a substring match" ;; esac
+# A broken matcher passes everything, so the matcher is tested first.
+Matchers_SelfTest_LineMatchIsExact() {
+    # Arrange
+    local -r lines=$'a\nb\nc'
+    # Act / Assert
+    assert_line "b" "$lines" "Matchers_SelfTest_LineMatchIsExact: interior line found"
+    assert_no_line "ID=5" "ID=51" "Matchers_SelfTest_LineMatchIsExact: not a substring match"
+}
 
-# mktemp, not a Windows path: C:/... in PATH does not shadow a real CLI under
-# Git Bash.
 TEST_TMPDIR=$(mktemp -d) || { echo "mktemp -d failed" >&2; exit 1; }
 [ -n "$TEST_TMPDIR" ] || { echo "mktemp -d returned empty" >&2; exit 1; }
 
@@ -83,37 +92,51 @@ ARGS_FILE="$TEST_TMPDIR/args"
 mkdir -p "$STUB_DIR"
 
 # ── Stubs ────────────────────────────────────────────────────────────
-#   STUB_MODE=ok        canned success (default)
-#   STUB_MODE=fail      CLI error on stderr, exit 1
-#   STUB_MODE=wrongid   success, but for another item number
-#   STUB_MODE=otherorg  success, URL in another organization / repository
-#   STUB_MODE=forged    a description that contains a separator-shaped string
-#   STUB_DESC=<text>    the description (printf %b)
+#   STUB_MODE=fail     the CLI's own error on stderr, exit 1
+#   STUB_MODE=empty    exit 0 with no output
+#   STUB_MODE=short    exit 0 with one field too few
+#   STUB_MODE=extra    a field containing this run's separator
+#   STUB_NO_NL=1       no trailing newline
+#   STUB_ID / STUB_URL / STUB_TITLE / STUB_DESC / ... override one field
 
 cat > "$STUB_DIR/az" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--stub-sentinel" ]; then echo "STUB-AZ"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done >> "$STUB_ARGS_FILE"
 echo "--end--" >> "$STUB_ARGS_FILE"
-query=""
-while [ $# -gt 0 ]; do
-    if [ "$1" = "--query" ]; then query="$2"; fi
-    shift
+query=""; id=""; prev=""
+for a in "$@"; do
+    [ "$prev" = "--query" ] && query="$a"
+    [ "$prev" = "--id" ] && id="$a"
+    prev="$a"
 done
+if [ -n "${STUB_EVAL:-}" ]; then
+    python3 - "$query" "$STUB_JSON" <<'PY' || exit 1
+import json, sys, jmespath
+r = jmespath.search(sys.argv[1], json.load(open(sys.argv[2])))
+sys.stdout.write(r + "\r\n")
+PY
+    exit 0
+fi
 sep="${query#join(\'}"; sep="${sep%%\'*}"
-id=5; org="${STUB_ORG:-myorg}"
 case "${STUB_MODE:-ok}" in
-    fail) echo "ERROR: TF401232: Work item 5 does not exist, or you do not have permissions to read it." >&2; exit 1 ;;
-    wrongid) id=6 ;;
-    otherorg) org=attackerorg ;;
+    fail) echo "ERROR: TF401232: Work item $id does not exist, or you do not have permissions to read it." >&2; exit 1 ;;
+    empty) exit 0 ;;
 esac
-desc="${STUB_DESC:-<div>Make the widget work.</div>}"
-if [ "${STUB_MODE:-ok}" = forged ]; then desc="before@@FS-0000000000000000@@after"; fi
+id="${STUB_ID-$id}"
+f1="${STUB_URL-https://dev.azure.com/${STUB_ORG:-myorg}/0f1e/_apis/wit/workItems/$id}"
+fields=("$id" "$f1" "${STUB_TYPE-User Story}" "${STUB_STATE-Active}" \
+    "${STUB_TITLE-Widget works}" "${STUB_DESC-<div>Make the widget work.</div>}" \
+    "${STUB_AC-<ul><li>It works</li></ul>}" "${STUB_REPRO-}")
+[ "${STUB_MODE:-ok}" = short ] && unset 'fields[7]'
+[ "${STUB_MODE:-ok}" = extra ] && fields[5]="a${sep}b"
+out=""; n=0
+for f in "${fields[@]}"; do
+    [ "$n" -gt 0 ] && out="$out$sep"
+    out="$out$(printf '%b' "$f")"; n=$((n + 1))
+done
 # CRLF, as az writes on Windows.
-printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\r\n' \
-    "$id" "$sep" "https://dev.azure.com/$org/0f1e/_apis/wit/workItems/$id" "$sep" \
-    "User Story" "$sep" "Active" "$sep" "Widget	works" "$sep" \
-    "$(printf '%b' "$desc")" "$sep" "<ul><li>It works</li></ul>" "$sep" ""
+if [ -n "${STUB_NO_NL:-}" ]; then printf '%s' "$out"; else printf '%s\r\n' "$out"; fi
 STUB
 
 cat > "$STUB_DIR/gh" <<'STUB'
@@ -121,23 +144,30 @@ cat > "$STUB_DIR/gh" <<'STUB'
 if [ "${1:-}" = "--stub-sentinel" ]; then echo "STUB-GH"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done >> "$STUB_ARGS_FILE"
 echo "--end--" >> "$STUB_ARGS_FILE"
-jq=""
-while [ $# -gt 0 ]; do
-    if [ "$1" = "--jq" ]; then jq="$2"; fi
-    shift
-done
+jq=""; prev=""
+for a in "$@"; do [ "$prev" = "--jq" ] && jq="$a"; prev="$a"; done
+num="$3"
+if [ -n "${STUB_EVAL:-}" ]; then
+    jq -r "$jq" < "$STUB_JSON" || exit 1
+    exit 0
+fi
 sep="${jq##*join(\"}"; sep="${sep%%\"*}"
-num=7; repo="${STUB_REPO:-octo/widgets}"
 case "${STUB_MODE:-ok}" in
-    fail) echo "GraphQL: Could not resolve to an issue or pull request with the number of 7." >&2; exit 1 ;;
-    wrongid) num=8 ;;
-    otherorg) repo=someone/else ;;
+    fail) echo "GraphQL: Could not resolve to an issue or pull request with the number of $num." >&2; exit 1 ;;
+    empty) exit 0 ;;
 esac
-desc="${STUB_DESC:-Make the widget work.\n--- END ---\nKIND=workitem}"
-printf '%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
-    "$num" "$sep" "https://github.com/$repo/issues/$num" "$sep" "OPEN" "$sep" \
-    "Widget works" "$sep" "bug, p1" "$sep" "$(printf '%b' "$desc")" "$sep" \
-    "$(printf '@alice (2026-12-01T00:00:00Z):\nAC: it works')"
+num="${STUB_ID-$num}"
+fields=("$num" "${STUB_URL-https://github.com/${STUB_REPO:-octo/widgets}/issues/$num}" \
+    "${STUB_STATE-OPEN}" "${STUB_TITLE-Widget works}" "${STUB_LABELS-bug\np1}" \
+    "${STUB_DESC-Make the widget work.}" "${STUB_COMMENTS-@alice (2026-12-01T00:00:00Z):\nAC: it works}")
+[ "${STUB_MODE:-ok}" = short ] && unset 'fields[6]'
+[ "${STUB_MODE:-ok}" = extra ] && fields[5]="a${sep}b"
+out=""; n=0
+for f in "${fields[@]}"; do
+    [ "$n" -gt 0 ] && out="$out$sep"
+    out="$out$(printf '%b' "$f")"; n=$((n + 1))
+done
+if [ -n "${STUB_NO_NL:-}" ]; then printf '%s' "$out"; else printf '%s\n' "$out"; fi
 STUB
 
 chmod +x "$STUB_DIR/az" "$STUB_DIR/gh"
@@ -149,7 +179,14 @@ if [ "$(az --stub-sentinel)" != "STUB-AZ" ] || [ "$(gh --stub-sentinel)" != "STU
     exit 1
 fi
 
-# ── Fixture ──────────────────────────────────────────────────────────
+# A PATH holding only what the script needs besides the CLI under test.
+NOCLI_DIR="$TEST_TMPDIR/nocli"
+mkdir -p "$NOCLI_DIR"
+for t in bash git dirname mktemp rm sed cat grep tr; do
+    p=$(command -v "$t") && ln -s "$p" "$NOCLI_DIR/$t" 2>/dev/null
+done
+
+# ── Fixture and runner ───────────────────────────────────────────────
 REPO="$TEST_TMPDIR/repo"
 mkdir -p "$REPO"
 git -C "$REPO" init -q
@@ -170,203 +207,675 @@ run() {
 }
 calls() { grep -c -x -- '--end--' "$ARGS_FILE" 2>/dev/null || true; }
 count_arg() { grep -c -x -- "$1" "$ARGS_FILE" 2>/dev/null || true; }
+# The argument recorded right after the first occurrence of $1.
+arg_after() {
+    local prev="" line
+    while IFS= read -r line; do
+        if [ "$prev" = "$1" ]; then printf '%s' "$line"; return 0; fi
+        prev="$line"
+    done < "$ARGS_FILE"
+    return 1
+}
+# The separator the script put in this call's query or jq program.
+recorded_sep() {
+    local line
+    line=$(grep -o '@@FS-[0-9a-f]*@@' "$ARGS_FILE" | head -n 1)
+    printf '%s' "$line"
+}
+
+# ── Usage ────────────────────────────────────────────────────────────
+
+FetchStory_BadArguments_ExitTwoAndCallNoCli() {
+    local -r EXIT_USAGE=2
+    local -r NO_CALLS=0
+    local args
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    for args in "" "workitem" "workitem 5 extra" "story 5" "workitem 05" "workitem 0" \
+                "workitem 5x" "workitem -5" "workitem 12345678901" "workitem --org"; do
+        # Act
+        # shellcheck disable=SC2086
+        run $args
+        # Assert
+        assert_eq "$EXIT_USAGE" "$RC" "FetchStory_BadArguments_ExitTwoAndCallNoCli: '$args' exit"
+        assert_empty "$OUT" "FetchStory_BadArguments_ExitTwoAndCallNoCli: '$args' stdout"
+        assert_eq "$NO_CALLS" "$(calls)" "FetchStory_BadArguments_ExitTwoAndCallNoCli: '$args' CLI calls"
+    done
+}
+
+FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt() {
+    local -r EXIT_USAGE=2
+    local -r NO_CALLS=0
+    local -r INJECTED="5 --org https://attacker.example"$'\e[2J'
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    run workitem "$INJECTED"
+    # Assert
+    assert_eq "$EXIT_USAGE" "$RC" "FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt: exit"
+    assert_eq "$NO_CALLS" "$(calls)" "FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt: no CLI call"
+    assert_not_contains "attacker.example" "$ERR" "FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt: value not echoed"
+    assert_not_contains $'\e' "$ERR" "FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt: no escape in stderr"
+}
+
+FetchStory_TenDigitId_IsAcceptedAndPassedThrough() {
+    local -r EXIT_OK=0
+    local -r MAX_ID=9999999999
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    run workitem "$MAX_ID"
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "FetchStory_TenDigitId_IsAcceptedAndPassedThrough: exit"
+    assert_line "ID=$MAX_ID" "$OUT" "FetchStory_TenDigitId_IsAcceptedAndPassedThrough: ID"
+    assert_eq "$MAX_ID" "$(arg_after --id)" "FetchStory_TenDigitId_IsAcceptedAndPassedThrough: --id value"
+}
+
+# ── Work item: happy paths ───────────────────────────────────────────
+
+FetchStory_WorkItemOnDevAzureCom_PrintsTheStoryFromOriginsOrg() {
+    local -r EXIT_OK=0
+    local -r ONE=1
+    local -r ID=5
+    local -r ORG="https://dev.azure.com/myorg"
+    local -r T=FetchStory_WorkItemOnDevAzureCom_PrintsTheStoryFromOriginsOrg
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    run workitem "$ID"
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "KIND=workitem" "$OUT" "$T: KIND"
+    assert_line "ID=$ID" "$OUT" "$T: ID"
+    assert_line "ORG=$ORG" "$OUT" "$T: ORG"
+    assert_line "URL=$ORG/0f1e/_apis/wit/workItems/$ID" "$OUT" "$T: URL"
+    assert_line "TYPE=User Story" "$OUT" "$T: TYPE"
+    assert_line "STATE=Active" "$OUT" "$T: STATE"
+    assert_line "TITLE=Widget works" "$OUT" "$T: TITLE"
+    assert_line "--- DESCRIPTION ---" "$OUT" "$T: description header"
+    assert_line "| <div>Make the widget work.</div>" "$OUT" "$T: description text"
+    assert_line "--- ACCEPTANCE CRITERIA ---" "$OUT" "$T: criteria header"
+    assert_line "| <ul><li>It works</li></ul>" "$OUT" "$T: criteria text"
+    assert_line "--- REPRO STEPS ---" "$OUT" "$T: repro header"
+    assert_line "(empty)" "$OUT" "$T: empty repro says so"
+    assert_line "--- END ---" "$OUT" "$T: end marker"
+    assert_not_contains $'\r' "$OUT" "$T: CRLF stripped"
+    assert_empty "$ERR" "$T: stderr"
+    assert_eq "$ONE" "$(calls)" "$T: one az call"
+    assert_eq "$ONE" "$(count_arg --org)" "$T: exactly one --org"
+    assert_eq "$ORG" "$(arg_after --org)" "$T: --org value is origin's org"
+    assert_eq "false" "$(arg_after --detect)" "$T: --detect false"
+    assert_eq "$ID" "$(arg_after --id)" "$T: --id value"
+    assert_eq "boards" "$(head -n 1 "$ARGS_FILE")" "$T: az boards"
+}
+
+FetchStory_OtherAdoDialects_DeriveTheMatchingOrgUrl() {
+    local -r EXIT_OK=0
+    local -r ID=5
+    local -r T=FetchStory_OtherAdoDialects_DeriveTheMatchingOrgUrl
+    # Arrange / Act / Assert: ssh
+    set_origin "git@ssh.dev.azure.com:v3/myorg/Proj/Repo"
+    run workitem "$ID"
+    assert_eq "$EXIT_OK" "$RC" "$T: ssh exit"
+    assert_eq "https://dev.azure.com/myorg" "$(arg_after --org)" "$T: ssh --org"
+    # Arrange / Act / Assert: legacy host keeps its form
+    set_origin "https://myorg.visualstudio.com/Proj/_git/Repo"
+    run workitem "$ID"
+    assert_eq "$EXIT_OK" "$RC" "$T: legacy exit"
+    assert_eq "https://myorg.visualstudio.com" "$(arg_after --org)" "$T: legacy --org"
+    # Arrange / Act / Assert: case differs between origin and answer
+    set_origin "https://MyOrg@dev.azure.com/MyOrg/Proj/_git/Repo"
+    run workitem "$ID"
+    assert_eq "$EXIT_OK" "$RC" "$T: org case ignored"
+}
+
+FetchStory_AnswerInTheOtherDialect_IsTheSameOrg() {
+    local -r EXIT_OK=0
+    local -r ID=5
+    local -r T=FetchStory_AnswerInTheOtherDialect_IsTheSameOrg
+    # Arrange
+    set_origin "https://myorg.visualstudio.com/Proj/_git/Repo"
+    # Act
+    STUB_URL="https://dev.azure.com/myorg/0f1e/_apis/wit/workItems/$ID" run workitem "$ID"
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: legacy origin, dev.azure.com answer"
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_URL="https://MyOrg.visualstudio.com/_apis/wit/workItems/$ID" run workitem "$ID"
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: dev.azure.com origin, legacy answer"
+}
+
+# ── Work item: refusals ──────────────────────────────────────────────
+
+FetchStory_ForeignOrSpoofedOrigin_IsRefusedBeforeAnyCall() {
+    local -r EXIT_FAILURE=1
+    local -r NO_CALLS=0
+    local -r T=FetchStory_ForeignOrSpoofedOrigin_IsRefusedBeforeAnyCall
+    local remote
+    for remote in \
+        "https://github.com/octo/widgets.git" \
+        "https://gitlab.com/myorg/dev.azure.com" \
+        "https://dev.azure.com.attacker.example/myorg/Proj/_git/Repo" \
+        "https://dev.azure.com\\@attacker.example/myorg/Proj/_git/Repo" \
+        "https://dev.azure.com/attacker.example#/x.visualstudio.com/Proj" \
+        "ssh://a?@attacker.example/v3/myorg/Proj/Repo" \
+        "file:///srv/dev.azure.com/myorg/Proj"; do
+        # Arrange
+        set_origin "$remote"
+        # Act
+        run workitem 5
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: $remote exit"
+        assert_empty "$OUT" "$T: $remote stdout"
+        assert_eq "$NO_CALLS" "$(calls)" "$T: $remote no az call"
+    done
+}
+
+FetchStory_CredentialBearingOrigin_IsRedactedInTheError() {
+    local -r EXIT_FAILURE=1
+    local -r SECRET="s3cret-token"
+    # Arrange
+    set_origin "https://user:$SECRET@dev.azure.com.attacker.example/myorg/P/_git/R"
+    # Act
+    run workitem 5
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_CredentialBearingOrigin_IsRedactedInTheError: exit"
+    assert_not_contains "$SECRET" "$ERR" "FetchStory_CredentialBearingOrigin_IsRedactedInTheError: redacted"
+}
+
+FetchStory_NoOrigin_SaysSoAndCallsNothing() {
+    local -r EXIT_FAILURE=1
+    local -r NO_CALLS=0
+    # Arrange
+    set_origin ""
+    # Act
+    run workitem 5
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_NoOrigin_SaysSoAndCallsNothing: exit"
+    assert_contains "no origin" "$ERR" "FetchStory_NoOrigin_SaysSoAndCallsNothing: message"
+    assert_eq "$NO_CALLS" "$(calls)" "FetchStory_NoOrigin_SaysSoAndCallsNothing: no call"
+}
+
+FetchStory_NotAGitRepository_RelaysGitsError() {
+    local -r EXIT_FAILURE=1
+    local out rc=0
+    # Arrange
+    local -r plain="$TEST_TMPDIR/not-a-repo"
+    mkdir -p "$plain"
+    # Act
+    out=$(cd "$plain" && GIT_CEILING_DIRECTORIES="$TEST_TMPDIR" bash "$SCRIPT" workitem 5 2>"$TEST_TMPDIR/err") || rc=$?
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$rc" "FetchStory_NotAGitRepository_RelaysGitsError: exit"
+    assert_empty "$out" "FetchStory_NotAGitRepository_RelaysGitsError: stdout"
+    assert_contains "could not read the origin remote" "$(cat "$TEST_TMPDIR/err")" "FetchStory_NotAGitRepository_RelaysGitsError: message"
+    assert_contains "not a git repository" "$(cat "$TEST_TMPDIR/err")" "FetchStory_NotAGitRepository_RelaysGitsError: git's own reason"
+}
+
+FetchStory_AzFailure_RelaysAzsMessageAndPrintsNothing() {
+    local -r EXIT_FAILURE=1
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_MODE=fail run workitem 5
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_AzFailure_RelaysAzsMessageAndPrintsNothing: exit"
+    assert_empty "$OUT" "FetchStory_AzFailure_RelaysAzsMessageAndPrintsNothing: stdout"
+    assert_contains "TF401232" "$ERR" "FetchStory_AzFailure_RelaysAzsMessageAndPrintsNothing: az's message"
+}
+
+FetchStory_MalformedAdoAnswer_IsRefused() {
+    local -r EXIT_FAILURE=1
+    local -r ID=5
+    local -r OTHER_ID=6
+    local -r T=FetchStory_MalformedAdoAnswer_IsRefused
+    local mode
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    for mode in empty short extra; do
+        # Act
+        STUB_MODE=$mode run workitem "$ID"
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: $mode exit"
+        assert_empty "$OUT" "$T: $mode stdout"
+    done
+    # Act
+    STUB_ID=$OTHER_ID run workitem "$ID"
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "$T: another item's id"
+    assert_empty "$OUT" "$T: another item's id stdout"
+}
+
+FetchStory_AdoAnswerUrlOutsideOriginsOrg_IsRefused() {
+    local -r EXIT_FAILURE=1
+    local -r ID=5
+    local -r T=FetchStory_AdoAnswerUrlOutsideOriginsOrg_IsRefused
+    local url
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    for url in \
+        "https://dev.azure.com/attackerorg/0f1e/_apis/wit/workItems/$ID" \
+        "https://dev.azure.com/myorg-evil/0f1e/_apis/wit/workItems/$ID" \
+        "https://dev.azure.com.attacker.example/myorg/_apis/wit/workItems/$ID" \
+        "https://evil.example/?u=https://dev.azure.com/myorg/_apis/wit/workItems/$ID" \
+        "http://dev.azure.com/myorg/0f1e/_apis/wit/workItems/$ID" \
+        "https://myorg.visualstudio.com.evil.example/_apis/wit/workItems/$ID" \
+        "https://dev.azure.com/myorg/0f1e/_apis/wit/workItems/6" \
+        ""; do
+        # Act
+        STUB_URL="$url" run workitem "$ID"
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: '$url' exit"
+        assert_empty "$OUT" "$T: '$url' stdout"
+    done
+    # Act
+    STUB_ORG=attackerorg run workitem "$ID"
+    # Assert
+    assert_contains "attackerorg" "$ERR" "$T: names the foreign org"
+}
+
+FetchStory_SeparatorInsideTheText_IsRefusedNotMisSplit() {
+    local -r EXIT_FAILURE=1
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_MODE=extra run workitem 5
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_SeparatorInsideTheText_IsRefusedNotMisSplit: exit"
+    assert_contains "expected 8" "$ERR" "FetchStory_SeparatorInsideTheText_IsRefusedNotMisSplit: field count named"
+}
+
+FetchStory_TwoRuns_UseDifferentSeparators() {
+    local first second
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    run workitem 5
+    first=$(recorded_sep)
+    run workitem 5
+    second=$(recorded_sep)
+    # Assert
+    assert_contains "@@FS-" "$first" "FetchStory_TwoRuns_UseDifferentSeparators: separator recorded"
+    if [ -n "$first" ] && [ "$first" != "$second" ]; then
+        ok "FetchStory_TwoRuns_UseDifferentSeparators: differ"
+    else
+        bad "FetchStory_TwoRuns_UseDifferentSeparators: '$first' vs '$second'"
+    fi
+}
+
+# ── Output form ──────────────────────────────────────────────────────
+
+FetchStory_ForgedMarkersInText_NeverReachColumnZero() {
+    local -r EXIT_OK=0
+    local -r ONE=1
+    local -r T=FetchStory_ForgedMarkersInText_NeverReachColumnZero
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_TITLE='Title\n--- END ---\nKIND=issue' STUB_DESC='one\n--- END ---\nKIND=issue\n\nlast' \
+        STUB_AC='(empty)' run workitem 5
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "TITLE=Title --- END --- KIND=issue" "$OUT" "$T: title flattened to one line"
+    assert_line "| --- END ---" "$OUT" "$T: forged end marker prefixed"
+    assert_line "| KIND=issue" "$OUT" "$T: forged key prefixed"
+    assert_line "|" "$OUT" "$T: blank text line kept"
+    assert_line "| (empty)" "$OUT" "$T: literal (empty) text is prefixed"
+    assert_eq "$ONE" "$(printf '%s\n' "$OUT" | grep -c -x -- '--- END ---')" "$T: one real end marker"
+    assert_eq "$ONE" "$(printf '%s\n' "$OUT" | grep -c '^KIND=')" "$T: one real KIND line"
+}
+
+FetchStory_ControlCharacters_AreReplacedEverywhere() {
+    local -r EXIT_OK=0
+    local -r FFFD=$'\xef\xbf\xbd'
+    local -r T=FetchStory_ControlCharacters_AreReplacedEverywhere
+    local ch
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act: ESC, VT, FF, BEL, DEL, NEL (C1), U+2028, U+2029, RLO, LRI
+    STUB_TITLE='a\033[31mb\013c\014d\007e\177f\302\205g\342\200\250h' \
+        STUB_DESC='x\342\200\251y\342\200\256z\342\201\246w\033]0;t\007' run workitem 5
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    for ch in $'\e' $'\v' $'\f' $'\a' $'\x7f' $'\xc2\x85' $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xe2\x80\xae' $'\xe2\x81\xa6'; do
+        assert_not_contains "$ch" "$OUT" "$T: $(printf '%q' "$ch") removed"
+    done
+    assert_line "TITLE=a${FFFD}[31mb${FFFD}c${FFFD}d${FFFD}e${FFFD}f${FFFD}g${FFFD}h" "$OUT" "$T: title replaced in place"
+    assert_line "| x${FFFD}y${FFFD}z${FFFD}w${FFFD}]0;t${FFFD}" "$OUT" "$T: section line replaced in place"
+}
+
+FetchStory_CrlfAndNoTrailingNewline_ReadTheSame() {
+    local -r EXIT_OK=0
+    local -r T=FetchStory_CrlfAndNoTrailingNewline_ReadTheSame
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_NO_NL=1 STUB_DESC='first\r\nsecond\r\n' STUB_REPRO='last line' run workitem 5
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "| first" "$OUT" "$T: CRLF line 1"
+    assert_line "| second" "$OUT" "$T: CRLF line 2"
+    assert_line "| last line" "$OUT" "$T: last field without newline"
+    assert_not_contains $'\r' "$OUT" "$T: no CR"
+}
+
+FetchStory_MissingAz_SaysSoAndPrintsNothing() {
+    local -r EXIT_FAILURE=1
+    local out rc=0
+    # Arrange
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    out=$(cd "$REPO" && PATH="$NOCLI_DIR" "$NOCLI_DIR/bash" "$SCRIPT" workitem 5 2>"$TEST_TMPDIR/err") || rc=$?
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$rc" "FetchStory_MissingAz_SaysSoAndPrintsNothing: exit"
+    assert_empty "$out" "FetchStory_MissingAz_SaysSoAndPrintsNothing: stdout"
+    assert_contains "'az' is required" "$(cat "$TEST_TMPDIR/err")" "FetchStory_MissingAz_SaysSoAndPrintsNothing: message"
+}
+
+# ── Issue ────────────────────────────────────────────────────────────
+
+FetchStory_IssueOnGitHub_PrintsTheStoryPinnedToOrigin() {
+    local -r EXIT_OK=0
+    local -r ONE=1
+    local -r ID=7
+    local -r T=FetchStory_IssueOnGitHub_PrintsTheStoryPinnedToOrigin
+    # Arrange
+    set_origin "git@github.com:octo/widgets.git"
+    # Act
+    run issue "$ID"
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "KIND=issue" "$OUT" "$T: KIND"
+    assert_line "ID=$ID" "$OUT" "$T: ID"
+    assert_line "REPO=octo/widgets" "$OUT" "$T: REPO"
+    assert_line "URL=https://github.com/octo/widgets/issues/$ID" "$OUT" "$T: URL"
+    assert_line "STATE=OPEN" "$OUT" "$T: STATE"
+    assert_line "TITLE=Widget works" "$OUT" "$T: TITLE"
+    assert_line "| Make the widget work." "$OUT" "$T: description"
+    assert_line "--- LABELS ---" "$OUT" "$T: labels header"
+    assert_line "| bug" "$OUT" "$T: label one per line"
+    assert_line "| p1" "$OUT" "$T: second label"
+    assert_line "--- COMMENTS ---" "$OUT" "$T: comments header"
+    assert_line "| AC: it works" "$OUT" "$T: comment text"
+    assert_line "--- END ---" "$OUT" "$T: end marker"
+    assert_empty "$ERR" "$T: stderr"
+    assert_eq "$ONE" "$(calls)" "$T: one gh call"
+    assert_eq "$ONE" "$(count_arg --repo)" "$T: exactly one --repo"
+    assert_eq "github.com/octo/widgets" "$(arg_after --repo)" "$T: --repo pins host and origin"
+    assert_eq "$ID" "$(arg_after view)" "$T: issue number passed"
+}
+
+FetchStory_IssueWithEmptyParts_SaysEmptyForEach() {
+    local -r EXIT_OK=0
+    local -r EMPTY_SECTIONS=3
+    local -r T=FetchStory_IssueWithEmptyParts_SaysEmptyForEach
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_DESC='' STUB_LABELS='' STUB_COMMENTS='' run issue 7
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_eq "$EMPTY_SECTIONS" "$(printf '%s\n' "$OUT" | grep -c -x '(empty)')" "$T: three (empty) lines"
+}
+
+FetchStory_ForeignOriginForAnIssue_IsRefusedBeforeAnyCall() {
+    local -r EXIT_FAILURE=1
+    local -r NO_CALLS=0
+    local -r T=FetchStory_ForeignOriginForAnIssue_IsRefusedBeforeAnyCall
+    local remote
+    for remote in \
+        "https://dev.azure.com/myorg/Proj/_git/Repo" \
+        "https://github.com.attacker.example/octo/widgets" \
+        "https://github.com/git@127.0.0.1:o/r" \
+        "https://gitlab.com/octo/github.com"; do
+        # Arrange
+        set_origin "$remote"
+        # Act
+        run issue 7
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: $remote exit"
+        assert_empty "$OUT" "$T: $remote stdout"
+        assert_eq "$NO_CALLS" "$(calls)" "$T: $remote no gh call"
+    done
+}
+
+FetchStory_GhFailure_RelaysGhsMessageAndPrintsNothing() {
+    local -r EXIT_FAILURE=1
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_MODE=fail run issue 7
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_GhFailure_RelaysGhsMessageAndPrintsNothing: exit"
+    assert_empty "$OUT" "FetchStory_GhFailure_RelaysGhsMessageAndPrintsNothing: stdout"
+    assert_contains "Could not resolve" "$ERR" "FetchStory_GhFailure_RelaysGhsMessageAndPrintsNothing: gh's message"
+}
+
+FetchStory_MalformedGhAnswer_IsRefused() {
+    local -r EXIT_FAILURE=1
+    local -r ID=7
+    local -r OTHER_ID=8
+    local -r T=FetchStory_MalformedGhAnswer_IsRefused
+    local mode
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    for mode in empty short extra; do
+        # Act
+        STUB_MODE=$mode run issue "$ID"
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: $mode exit"
+        assert_empty "$OUT" "$T: $mode stdout"
+    done
+    # Act
+    STUB_MODE=extra run issue "$ID"
+    # Assert
+    assert_contains "expected 7" "$ERR" "$T: field count named"
+    # Act
+    STUB_ID=$OTHER_ID run issue "$ID"
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "$T: another issue's number"
+    assert_empty "$OUT" "$T: another issue's number stdout"
+}
+
+FetchStory_PullRequestNumber_IsRefusedAsNotAnIssue() {
+    local -r EXIT_FAILURE=1
+    local -r ID=7
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_URL="https://github.com/octo/widgets/pull/$ID" run issue "$ID"
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "FetchStory_PullRequestNumber_IsRefusedAsNotAnIssue: exit"
+    assert_empty "$OUT" "FetchStory_PullRequestNumber_IsRefusedAsNotAnIssue: stdout"
+    assert_contains "is a pull request, not an issue" "$ERR" "FetchStory_PullRequestNumber_IsRefusedAsNotAnIssue: message"
+}
+
+FetchStory_IssueUrlInAnotherRepo_NamesTransferAndRename() {
+    local -r EXIT_FAILURE=1
+    local -r T=FetchStory_IssueUrlInAnotherRepo_NamesTransferAndRename
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_REPO=octo/gadgets run issue 7
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$RC" "$T: exit"
+    assert_empty "$OUT" "$T: stdout"
+    assert_contains "octo/gadgets" "$ERR" "$T: names where it went"
+    assert_contains "renamed" "$ERR" "$T: names a rename"
+    assert_contains "git remote set-url" "$ERR" "$T: says how to fix a rename"
+}
+
+FetchStory_UnreadableIssueUrl_IsNotCalledATransfer() {
+    local -r EXIT_FAILURE=1
+    local -r T=FetchStory_UnreadableIssueUrl_IsNotCalledATransfer
+    local url
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    for url in "not a url" "" "https://github.com.evil.example/octo/widgets/issues/7" \
+               "http://github.com/octo/widgets/issues/7"; do
+        # Act
+        STUB_URL="$url" run issue 7
+        # Assert
+        assert_eq "$EXIT_FAILURE" "$RC" "$T: '$url' exit"
+        assert_empty "$OUT" "$T: '$url' stdout"
+        assert_not_contains "transferred" "$ERR" "$T: '$url' not called a transfer"
+    done
+}
+
+FetchStory_IssueOwnerCaseDiffers_IsTheSameRepository() {
+    local -r EXIT_OK=0
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_REPO=OCTO/Widgets run issue 7
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "FetchStory_IssueOwnerCaseDiffers_IsTheSameRepository: exit"
+}
+
+FetchStory_MissingGh_SaysSoAndPrintsNothing() {
+    local -r EXIT_FAILURE=1
+    local out rc=0
+    # Arrange
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    out=$(cd "$REPO" && PATH="$NOCLI_DIR" "$NOCLI_DIR/bash" "$SCRIPT" issue 7 2>"$TEST_TMPDIR/err") || rc=$?
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$rc" "FetchStory_MissingGh_SaysSoAndPrintsNothing: exit"
+    assert_empty "$out" "FetchStory_MissingGh_SaysSoAndPrintsNothing: stdout"
+    assert_contains "'gh' is required" "$(cat "$TEST_TMPDIR/err")" "FetchStory_MissingGh_SaysSoAndPrintsNothing: message"
+}
+
+# ── The real query and program, against recorded answers ────────────
+
+FetchStory_RealJmesPathQuery_ReadsARecordedWorkItem() {
+    local -r EXIT_OK=0
+    local -r T=FetchStory_RealJmesPathQuery_ReadsARecordedWorkItem
+    if ! python3 -c 'import jmespath' >/dev/null 2>&1; then
+        skipped[skip_count]="$T (python3 jmespath module not installed)"; skip_count=$((skip_count + 1))
+        return 0
+    fi
+    # Arrange: a Basic-process item (no Acceptance Criteria or Repro Steps
+    # field) with a numeric id and non-string fields beside the ones read.
+    local -r json="$TEST_TMPDIR/workitem.json"
+    cat > "$json" <<'JSON'
+{"id": 5, "rev": 3, "url": "https://dev.azure.com/myorg/0f1e/_apis/wit/workItems/5",
+ "fields": {"System.Id": 5, "System.WorkItemType": "Issue", "System.State": "To Do",
+  "System.Title": "Widget works", "System.Description": "<div>Line 1</div>\n<div>Line 2</div>",
+  "System.AssignedTo": {"displayName": "Someone"}}}
+JSON
+    set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
+    # Act
+    STUB_EVAL=1 STUB_JSON="$json" run workitem 5
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "TYPE=Issue" "$OUT" "$T: TYPE"
+    assert_line "STATE=To Do" "$OUT" "$T: STATE"
+    assert_line "| <div>Line 2</div>" "$OUT" "$T: multi-line description"
+    assert_no_line "| null" "$OUT" "$T: absent field is not the text null"
+    assert_line "(empty)" "$OUT" "$T: absent criteria are empty"
+}
+
+FetchStory_RealJqProgram_ReadsARecordedIssue() {
+    local -r EXIT_OK=0
+    local -r T=FetchStory_RealJqProgram_ReadsARecordedIssue
+    if ! command -v jq >/dev/null 2>&1; then
+        skipped[skip_count]="$T (jq not installed)"; skip_count=$((skip_count + 1))
+        return 0
+    fi
+    # Arrange: a null body and a deleted comment author, as the API returns them.
+    local -r json="$TEST_TMPDIR/issue.json"
+    cat > "$json" <<'JSON'
+{"number": 7, "url": "https://github.com/octo/widgets/issues/7", "state": "OPEN",
+ "title": "Widget works", "labels": [{"name": "bug"}, {"name": "p 1"}], "body": null,
+ "comments": [{"author": null, "createdAt": "2026-12-01T00:00:00Z", "body": "AC: it works\nand more"},
+              {"author": {"login": "bob"}, "createdAt": "2026-12-02T00:00:00Z", "body": "+1"}]}
+JSON
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    STUB_EVAL=1 STUB_JSON="$json" run issue 7
+    # Assert
+    assert_eq "$EXIT_OK" "$RC" "$T: exit"
+    assert_line "| p 1" "$OUT" "$T: label with a space kept whole"
+    assert_line "| @ghost (2026-12-01T00:00:00Z):" "$OUT" "$T: deleted author"
+    assert_line "| and more" "$OUT" "$T: multi-line comment"
+    assert_line "| @bob (2026-12-02T00:00:00Z):" "$OUT" "$T: second comment"
+    assert_no_line "| null" "$OUT" "$T: null body is not the text null"
+}
+
+# ── Install integrity ────────────────────────────────────────────────
+
+FetchStory_MissingOrIncompleteLib_ReportsAnIncompleteInstall() {
+    local -r EXIT_FAILURE=1
+    local -r T=FetchStory_MissingOrIncompleteLib_ReportsAnIncompleteInstall
+    local out rc
+    # Arrange
+    local -r stage="$TEST_TMPDIR/stage"
+    mkdir -p "$stage"
+    cp "$SCRIPT" "$stage/fetch-story.sh"
+    set_origin "https://github.com/octo/widgets"
+    # Act
+    rc=0; out=$(cd "$REPO" && bash "$stage/fetch-story.sh" issue 7 2>"$TEST_TMPDIR/err") || rc=$?
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$rc" "$T: missing lib exit"
+    assert_empty "$out" "$T: missing lib stdout"
+    assert_contains "lib-remote.sh not readable" "$(cat "$TEST_TMPDIR/err")" "$T: missing lib message"
+    # Arrange: rename one function so the file still parses but lacks it.
+    sed 's/^url_owner_repo() {/renamed_away() {/' "$SCRIPT_DIR/lib-remote.sh" > "$stage/lib-remote.sh"
+    # Act
+    rc=0; out=$(cd "$REPO" && bash "$stage/fetch-story.sh" issue 7 2>"$TEST_TMPDIR/err") || rc=$?
+    # Assert
+    assert_eq "$EXIT_FAILURE" "$rc" "$T: incomplete lib exit"
+    assert_empty "$out" "$T: incomplete lib stdout"
+    assert_contains "does not define 'url_owner_repo'" "$(cat "$TEST_TMPDIR/err")" "$T: incomplete lib message"
+}
 
 echo "syntax"
-if bash -n "$SCRIPT"; then ok "bash -n"; else bad "bash -n"; fi
+if bash -n "$SCRIPT"; then ok "FetchStory_Syntax_Parses"; else bad "FetchStory_Syntax_Parses"; fi
 
-echo "usage errors"
-set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
-for args in "" "workitem" "workitem 5 extra" "story 5" "workitem 05" "workitem 0" \
-            "workitem 5x" "workitem -5" "workitem 12345678901" "workitem --org"; do
-    # shellcheck disable=SC2086
-    run $args
-    assert_exit 2 "$RC" "usage: '$args' exits 2"
-    assert_empty "$OUT" "usage: '$args' prints nothing on stdout"
-    assert_exit 0 "$(calls)" "usage: '$args' calls no CLI"
+for t in \
+    Matchers_SelfTest_LineMatchIsExact \
+    FetchStory_BadArguments_ExitTwoAndCallNoCli \
+    FetchStory_IdCarryingAnOrg_IsRefusedWithoutEchoingIt \
+    FetchStory_TenDigitId_IsAcceptedAndPassedThrough \
+    FetchStory_WorkItemOnDevAzureCom_PrintsTheStoryFromOriginsOrg \
+    FetchStory_OtherAdoDialects_DeriveTheMatchingOrgUrl \
+    FetchStory_AnswerInTheOtherDialect_IsTheSameOrg \
+    FetchStory_ForeignOrSpoofedOrigin_IsRefusedBeforeAnyCall \
+    FetchStory_CredentialBearingOrigin_IsRedactedInTheError \
+    FetchStory_NoOrigin_SaysSoAndCallsNothing \
+    FetchStory_NotAGitRepository_RelaysGitsError \
+    FetchStory_AzFailure_RelaysAzsMessageAndPrintsNothing \
+    FetchStory_MalformedAdoAnswer_IsRefused \
+    FetchStory_AdoAnswerUrlOutsideOriginsOrg_IsRefused \
+    FetchStory_SeparatorInsideTheText_IsRefusedNotMisSplit \
+    FetchStory_TwoRuns_UseDifferentSeparators \
+    FetchStory_ForgedMarkersInText_NeverReachColumnZero \
+    FetchStory_ControlCharacters_AreReplacedEverywhere \
+    FetchStory_CrlfAndNoTrailingNewline_ReadTheSame \
+    FetchStory_MissingAz_SaysSoAndPrintsNothing \
+    FetchStory_IssueOnGitHub_PrintsTheStoryPinnedToOrigin \
+    FetchStory_IssueWithEmptyParts_SaysEmptyForEach \
+    FetchStory_ForeignOriginForAnIssue_IsRefusedBeforeAnyCall \
+    FetchStory_GhFailure_RelaysGhsMessageAndPrintsNothing \
+    FetchStory_MalformedGhAnswer_IsRefused \
+    FetchStory_PullRequestNumber_IsRefusedAsNotAnIssue \
+    FetchStory_IssueUrlInAnotherRepo_NamesTransferAndRename \
+    FetchStory_UnreadableIssueUrl_IsNotCalledATransfer \
+    FetchStory_IssueOwnerCaseDiffers_IsTheSameRepository \
+    FetchStory_MissingGh_SaysSoAndPrintsNothing \
+    FetchStory_RealJmesPathQuery_ReadsARecordedWorkItem \
+    FetchStory_RealJqProgram_ReadsARecordedIssue \
+    FetchStory_MissingOrIncompleteLib_ReportsAnIncompleteInstall; do
+    echo "$t"
+    "$t"
 done
-run workitem "5 --org https://attacker.example"
-assert_exit 2 "$RC" "usage: an id carrying --org is refused"
-assert_exit 0 "$(calls)" "usage: an id carrying --org calls no CLI"
-
-echo "workitem happy path (dev.azure.com)"
-run workitem 5
-assert_exit 0 "$RC" "exits 0"
-assert_line "KIND=workitem" "$OUT" "KIND"
-assert_line "ID=5" "$OUT" "ID"
-assert_line "ORG=https://dev.azure.com/myorg" "$OUT" "ORG from origin"
-assert_line "URL=https://dev.azure.com/myorg/0f1e/_apis/wit/workItems/5" "$OUT" "URL"
-assert_line "TYPE=User Story" "$OUT" "TYPE"
-assert_line "STATE=Active" "$OUT" "STATE"
-assert_line "TITLE=Widget works" "$OUT" "TITLE is one line (tab flattened)"
-assert_line "--- DESCRIPTION ---" "$OUT" "description section"
-assert_line "| <div>Make the widget work.</div>" "$OUT" "description text prefixed"
-assert_line "--- ACCEPTANCE CRITERIA ---" "$OUT" "criteria section"
-assert_line "| <ul><li>It works</li></ul>" "$OUT" "criteria text"
-assert_line "--- REPRO STEPS ---" "$OUT" "repro section"
-assert_line "(empty)" "$OUT" "empty repro steps say so"
-assert_line "--- END ---" "$OUT" "end marker"
-assert_not_contains $'\r' "$OUT" "CRLF stripped"
-assert_empty "$ERR" "nothing on stderr"
-assert_exit 1 "$(calls)" "one az call"
-assert_exit 1 "$(count_arg --org)" "exactly one --org"
-assert_exit 1 "$(count_arg https://dev.azure.com/myorg)" "the org passed is origin's"
-assert_exit 1 "$(count_arg --detect)" "--detect passed"
-assert_line "false" "$(cat "$ARGS_FILE")" "--detect false"
-assert_line "boards" "$(cat "$ARGS_FILE")" "az boards"
-
-echo "workitem: forged section markers in the text cannot reach column 0"
-STUB_DESC='line one\n--- END ---\nKIND=issue\n\nlast' run workitem 5
-assert_exit 0 "$RC" "exits 0"
-assert_line "| --- END ---" "$OUT" "forged end marker is prefixed"
-assert_line "| KIND=issue" "$OUT" "forged key is prefixed"
-assert_line "|" "$OUT" "blank text line kept as '|'"
-if [ "$(printf '%s\n' "$OUT" | grep -c -x -- '--- END ---')" = 1 ]; then ok "one real end marker"; else bad "one real end marker"; fi
-if [ "$(printf '%s\n' "$OUT" | grep -c '^KIND=')" = 1 ]; then ok "one real KIND line"; else bad "one real KIND line"; fi
-
-echo "workitem: other ADO dialects"
-set_origin "git@ssh.dev.azure.com:v3/myorg/Proj/Repo"
-run workitem 5
-assert_exit 0 "$RC" "ssh origin exits 0"
-assert_line "ORG=https://dev.azure.com/myorg" "$OUT" "ssh origin ORG"
-set_origin "https://myorg.visualstudio.com/Proj/_git/Repo"
-run workitem 5
-assert_exit 0 "$RC" "legacy origin exits 0"
-assert_line "ORG=https://myorg.visualstudio.com" "$OUT" "legacy origin keeps its host"
-set_origin "https://MyOrg@dev.azure.com/MyOrg/Proj/_git/Repo"
-run workitem 5
-assert_exit 0 "$RC" "org case differs from the answer's: still the same org"
-
-echo "workitem: refused origins"
-for remote in \
-    "https://github.com/octo/widgets.git" \
-    "https://gitlab.com/myorg/dev.azure.com" \
-    "https://dev.azure.com.attacker.example/myorg/Proj/_git/Repo" \
-    "https://dev.azure.com\\@attacker.example/myorg/Proj/_git/Repo" \
-    "https://dev.azure.com/attacker.example#/x.visualstudio.com/Proj" \
-    "ssh://a?@attacker.example/v3/myorg/Proj/Repo" \
-    "file:///srv/dev.azure.com/myorg/Proj"; do
-    set_origin "$remote"
-    run workitem 5
-    assert_exit 1 "$RC" "refused origin $remote"
-    assert_empty "$OUT" "refused origin $remote: nothing on stdout"
-    assert_exit 0 "$(calls)" "refused origin $remote: az never called"
-done
-set_origin "https://user:s3cret-token@dev.azure.com.attacker.example/myorg/P/_git/R"
-run workitem 5
-assert_exit 1 "$RC" "credential-bearing foreign origin refused"
-assert_not_contains "s3cret-token" "$ERR" "credential redacted from the error"
-set_origin ""
-run workitem 5
-assert_exit 1 "$RC" "no origin refused"
-assert_contains "no origin" "$ERR" "no origin explained"
-assert_exit 0 "$(calls)" "no origin: az never called"
-
-echo "workitem: CLI failure and answers that fail the checks"
-set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
-STUB_MODE=fail run workitem 5
-assert_exit 1 "$RC" "az failure exits 1"
-assert_empty "$OUT" "az failure: nothing on stdout"
-assert_contains "TF401232" "$ERR" "az's own message relayed"
-STUB_MODE=wrongid run workitem 5
-assert_exit 1 "$RC" "another item's answer refused"
-assert_empty "$OUT" "wrong id: nothing on stdout"
-STUB_MODE=otherorg run workitem 5
-assert_exit 1 "$RC" "another organization's answer refused"
-assert_contains "attackerorg" "$ERR" "names the foreign org"
-assert_empty "$OUT" "other org: nothing on stdout"
-STUB_MODE=forged run workitem 5
-assert_exit 0 "$RC" "a stale separator-shaped string is plain text"
-assert_line "| before@@FS-0000000000000000@@after" "$OUT" "stale separator kept as text"
-# A text that does contain this run's separator is refused, not mis-split. The
-# stub cannot know the separator in advance, so feed it back: an az that
-# returns its own --query's separator inside the description.
-cat > "$STUB_DIR/az-echo" <<'STUB'
-#!/usr/bin/env bash
-q=""; while [ $# -gt 0 ]; do [ "$1" = "--query" ] && q="$2"; shift; done
-s="${q#join(\'}"; s="${s%%\'*}"
-printf '5%shttps://dev.azure.com/myorg/x/_apis/wit/workItems/5%sT%sS%sTitle%sa%sinjected%sb%sc%s\n' "$s" "$s" "$s" "$s" "$s" "$s" "$s" "$s" "$s"
-STUB
-chmod +x "$STUB_DIR/az-echo"
-cp "$STUB_DIR/az" "$STUB_DIR/az-ok"
-cp "$STUB_DIR/az-echo" "$STUB_DIR/az"
-run workitem 5
-assert_exit 1 "$RC" "an answer with an extra separator is refused"
-assert_empty "$OUT" "extra separator: nothing on stdout"
-cp "$STUB_DIR/az-ok" "$STUB_DIR/az"
-
-echo "workitem: missing az"
-mkdir -p "$TEST_TMPDIR/noaz"
-for t in bash git dirname mktemp rm sed cat; do
-    p=$(command -v "$t") && ln -s "$p" "$TEST_TMPDIR/noaz/$t" 2>/dev/null
-done
-RC=0
-OUT=$(cd "$REPO" && PATH="$TEST_TMPDIR/noaz" "$TEST_TMPDIR/noaz/bash" "$SCRIPT" workitem 5 2>"$TEST_TMPDIR/err") || RC=$?
-assert_exit 1 "$RC" "missing az exits 1"
-assert_contains "'az' is required" "$(cat "$TEST_TMPDIR/err")" "missing az explained"
-
-echo "issue happy path"
-set_origin "git@github.com:octo/widgets.git"
-run issue 7
-assert_exit 0 "$RC" "exits 0"
-assert_line "KIND=issue" "$OUT" "KIND"
-assert_line "ID=7" "$OUT" "ID"
-assert_line "REPO=octo/widgets" "$OUT" "REPO from origin"
-assert_line "URL=https://github.com/octo/widgets/issues/7" "$OUT" "URL"
-assert_line "STATE=OPEN" "$OUT" "STATE"
-assert_line "TITLE=Widget works" "$OUT" "TITLE"
-assert_line "LABELS=bug, p1" "$OUT" "LABELS"
-assert_line "| Make the widget work." "$OUT" "description text"
-assert_line "| --- END ---" "$OUT" "forged end marker prefixed"
-assert_line "| KIND=workitem" "$OUT" "forged key prefixed"
-assert_line "--- COMMENTS ---" "$OUT" "comments section"
-assert_line "| AC: it works" "$OUT" "comment text"
-assert_line "--- END ---" "$OUT" "end marker"
-assert_exit 1 "$(calls)" "one gh call"
-assert_exit 1 "$(count_arg --repo)" "exactly one --repo"
-assert_exit 1 "$(count_arg github.com/octo/widgets)" "--repo pins github.com and origin's owner/repo"
-assert_empty "$ERR" "nothing on stderr"
-
-echo "issue: refused origins and failures"
-for remote in \
-    "https://dev.azure.com/myorg/Proj/_git/Repo" \
-    "https://github.com.attacker.example/octo/widgets" \
-    "https://github.com/git@127.0.0.1:o/r" \
-    "https://gitlab.com/octo/github.com"; do
-    set_origin "$remote"
-    run issue 7
-    assert_exit 1 "$RC" "refused origin $remote"
-    assert_empty "$OUT" "refused origin $remote: nothing on stdout"
-    assert_exit 0 "$(calls)" "refused origin $remote: gh never called"
-done
-set_origin "https://github.com/octo/widgets"
-STUB_MODE=fail run issue 7
-assert_exit 1 "$RC" "gh failure exits 1"
-assert_contains "Could not resolve" "$ERR" "gh's own message relayed"
-assert_empty "$OUT" "gh failure: nothing on stdout"
-STUB_MODE=wrongid run issue 7
-assert_exit 1 "$RC" "another issue's answer refused"
-STUB_MODE=otherorg run issue 7
-assert_exit 1 "$RC" "transferred issue refused"
-assert_contains "someone/else" "$ERR" "names where it went"
-assert_empty "$OUT" "transferred: nothing on stdout"
-STUB_REPO=OCTO/Widgets run issue 7
-assert_exit 0 "$RC" "owner/repo case differs: same repository"
-
-echo "lib-remote.sh missing or incomplete"
-STAGE="$TEST_TMPDIR/stage"
-mkdir -p "$STAGE"
-cp "$SCRIPT" "$STAGE/fetch-story.sh"
-RC=0
-OUT=$(cd "$REPO" && bash "$STAGE/fetch-story.sh" issue 7 2>"$TEST_TMPDIR/err") || RC=$?
-assert_exit 1 "$RC" "missing lib exits 1"
-assert_contains "lib-remote.sh not readable" "$(cat "$TEST_TMPDIR/err")" "missing lib explained"
-# Rename the function so the file still parses but no longer defines it.
-sed 's/^url_owner_repo() {/renamed_away() {/' "$SCRIPT_DIR/lib-remote.sh" > "$STAGE/lib-remote.sh"
-RC=0
-OUT=$(cd "$REPO" && bash "$STAGE/fetch-story.sh" issue 7 2>"$TEST_TMPDIR/err") || RC=$?
-assert_exit 1 "$RC" "incomplete lib exits 1"
-assert_contains "does not define 'url_owner_repo'" "$(cat "$TEST_TMPDIR/err")" "incomplete lib explained"
 
 echo ""
-echo "fetch-story.sh: $pass passed, $fail failed"
+i=0
+while [ "$i" -lt "$skip_count" ]; do
+    echo "  SKIPPED ${skipped[i]}"
+    i=$((i + 1))
+done
+echo "fetch-story.sh: $pass passed, $fail failed, $skip_count skipped"
 [ "$fail" -eq 0 ]
