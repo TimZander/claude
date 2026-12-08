@@ -48,6 +48,8 @@ jobs:
         run: bash --version | head -n 1
       - name: resolve-pr.sh syntax check
         run: bash -n plugins/deep-review/scripts/resolve-pr.sh
+      - name: lib-remote.sh syntax check
+        run: bash -n plugins/deep-review/scripts/lib-remote.sh
       - name: workitem-read.sh syntax check
         run: |
           if [ -f plugins/deep-review/scripts/workitem-read.sh ]; then
@@ -57,6 +59,8 @@ jobs:
           fi
       - name: sdd-mode.sh syntax check
         run: bash -n plugins/deep-review/scripts/sdd-mode.sh
+      - name: lib-remote unit test
+        run: bash plugins/deep-review/scripts/test_lib-remote.sh
       - name: resolve-pr smoke test
         run: bash plugins/deep-review/scripts/test_resolve-pr.sh
       - name: sdd-mode smoke test
