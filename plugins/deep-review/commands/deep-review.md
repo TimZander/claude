@@ -88,16 +88,14 @@ Your final output MUST follow the exact template in Step 11. Violations that wil
 
 An earlier version skipped this step on empty arguments, which was a defect: the script resolves the **story** as well as the review target, and a bare `/deep-review` is precisely the invocation with no explicit reference to fall back on. Skipping it meant the branch name — the one signal always available — was never read, and the review reported "no linked story found" while standing on `branches/<id>-<slug>`. With no arguments there is simply no PR to resolve (`KIND=none`, no network calls), but `WORKITEM_KIND` still comes back.
 
-**Locate the script — ask the registry, do not guess.** Read `~/.claude/plugins/installed_plugins.json` (resolve `~` to an absolute path) and look up `deep-review@tzander-skills` under `plugins`. That file is the installer's own record of which copy is active, so it is an answer rather than an inference. The script is at `<installPath>/scripts/resolve-pr.sh`, where `installPath` comes from the entry you pick:
+**Locate the script in this copy of the plugin.** It is `${CLAUDE_PLUGIN_ROOT}/scripts/resolve-pr.sh`: the `scripts/` folder of the copy whose instructions you are reading, so the script and these steps are always the same version. Several copies can be installed at once (one per scope, an older one a running session still uses, a marketplace clone), and a script from another copy may not match these steps.
 
-- In the current format (`"version": 2`) the value is a **list** of installs, one per scope, each with its own `scope` and `installPath`. Drop any entry whose `installPath` does not exist. If one is left, use it. If several are left, prefer a `local` or `project` install that belongs to the repository under review over the `user` install; if you cannot tell which project an entry belongs to, use the `user` entry.
-- In the older format the value is a single object; use its `installPath`.
+Only if that path still reads literally `${CLAUDE_PLUGIN_ROOT}` (it was not substituted) or the file does not exist, fall back to Glob with the pattern `**/deep-review/**/scripts/resolve-pr.sh` rooted at `~/.claude/plugins/cache` (resolve `~` to an absolute path first). In that case:
 
-Only if the registry is unreadable, has no entry for the plugin, or none of its paths exist, fall back to Glob with the pattern `**/deep-review/**/resolve-pr.sh` rooted at `~/.claude/plugins`. In that case:
+- Skip any candidate whose plugin folder (the parent of `scripts/`) contains a `.orphaned_at` marker (check with Glob).
+- If exactly one remains, use it. **Do not rank** several: Glob's order is not by modification time, file size says nothing about version, and folder names are commit hashes or version numbers that need not match these steps. Ask the user which install to use; in a run where nobody can answer, stop and list the candidates.
 
-- Skip any candidate whose parent-of-`scripts/` directory contains a `.orphaned_at` marker (check with Read).
-- **Do not assume Glob's ordering is meaningful** — it is not sorted by modification time, and installs routinely include `vendored/` and `marketplaces/` copies that the `.orphaned_at` convention does not cover. A stub or truncated script is a real install state and has been observed first in the list.
-- **Do not rank by file size.** An earlier version of this step said to prefer the largest candidate; that silently assumed the script only ever grows, and it does not — extracting shared code into `scripts/lib-remote.sh` made the current script *smaller* than its predecessor, so size ranking selects the stalest copy present. Do not rank by directory name either: install directories are named after a commit hash, which has no order. If more than one candidate remains, ask the user which install to use rather than guessing; in a run where nobody can answer, stop and list the candidates.
+The path goes inside single quotes in the commands below; write any `'` in it as `'\''`.
 
 If nothing resolves, tell the user the plugin may need reinstalling and stop. Whichever path you took, confirm the choice by the output check below rather than by how it was found.
 
