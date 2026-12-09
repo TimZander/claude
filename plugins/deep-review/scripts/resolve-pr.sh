@@ -970,9 +970,10 @@ if [[ "$WORKITEM_KIND" == "none" && "$KIND" == "pr" ]]; then
         # @tsv, and a multi-line description would shift every field — the
         # branch names silently become garbage. The ADO arm has the same
         # hazard with its line-wise `read -r` parse.
-        # --repo for the same reason as the branch lookup above; GH_SLUG is set
+        # --repo github.com/... for the same reason as the branch lookup above
+        # (this call once passed a bare owner/repo, which GH_HOST redirects); GH_SLUG is set
         # there, on the only path that reaches this line (KIND=pr on GitHub).
-        PR_BODY=$(gh pr view "$REF_ID" --repo "${GH_SLUG:-}" --json body --jq '.body' 2>"$ERR_FILE") || PR_BODY_OK=false
+        PR_BODY=$(gh pr view "$REF_ID" --repo "github.com/${GH_SLUG:-}" --json body --jq '.body' 2>"$ERR_FILE") || PR_BODY_OK=false
     else
         PR_BODY=$(az repos pr show --id "$REF_ID" --org "${ORG:-}" \
             --query "description" -o tsv 2>"$ERR_FILE") || PR_BODY_OK=false
