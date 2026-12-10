@@ -185,6 +185,22 @@ mkdir -p "$NOCLI_DIR"
 for t in bash git dirname mktemp rm sed cat grep tr; do
     p=$(command -v "$t") && ln -s "$p" "$NOCLI_DIR/$t" 2>/dev/null
 done
+# Git Bash's `ln -s` copies the file, and a copied bash.exe cannot load its
+# DLLs once PATH holds only this directory, so it exits 127 before the script
+# under test runs. Where the trimmed PATH cannot even start bash and git, the
+# missing-CLI tests are skipped, and named as skipped, rather than failed.
+NOCLI_UNUSABLE=""
+if ! PATH="$NOCLI_DIR" "$NOCLI_DIR/bash" -c 'git --version' >/dev/null 2>&1; then
+    NOCLI_UNUSABLE="bash and git do not start from a PATH holding only linked copies"
+fi
+
+# skip_without_nocli <test name>: returns 0 (and records the skip) when the
+# trimmed PATH is unusable here.
+skip_without_nocli() {
+    [ -n "$NOCLI_UNUSABLE" ] || return 1
+    skipped[skip_count]="$1 ($NOCLI_UNUSABLE)"; skip_count=$((skip_count + 1))
+    return 0
+}
 
 # ── Fixture and runner ───────────────────────────────────────────────
 REPO="$TEST_TMPDIR/repo"
@@ -563,6 +579,7 @@ FetchStory_CrlfAndNoTrailingNewline_ReadTheSame() {
 FetchStory_MissingAz_SaysSoAndPrintsNothing() {
     local -r EXIT_FAILURE=1
     local out rc=0
+    if skip_without_nocli FetchStory_MissingAz_SaysSoAndPrintsNothing; then return 0; fi
     # Arrange
     set_origin "https://dev.azure.com/myorg/Proj/_git/Repo"
     # Act
@@ -736,6 +753,7 @@ FetchStory_IssueOwnerCaseDiffers_IsTheSameRepository() {
 FetchStory_MissingGh_SaysSoAndPrintsNothing() {
     local -r EXIT_FAILURE=1
     local out rc=0
+    if skip_without_nocli FetchStory_MissingGh_SaysSoAndPrintsNothing; then return 0; fi
     # Arrange
     set_origin "https://github.com/octo/widgets"
     # Act

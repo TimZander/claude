@@ -46,6 +46,8 @@ SCRIPT="$SCRIPT_DIR/resolve-pr.sh"
 
 fail=0
 pass=0
+# Cases this platform cannot express, named in the summary.
+skipped=()
 
 TEST_TMPDIR=""
 # INT/TERM exit rather than falling through. Without the explicit exit, bash
@@ -1329,6 +1331,16 @@ for entry in "${crafted_remotes[@]}"; do
     crafted_n=$((crafted_n + 1))
     crafted_repo="$TEST_TMPDIR/crafted-remote-$crafted_n"
     setup_repo "$crafted_repo" "$remote" || exit 1
+    # A remote git rewrites on the way in does not exist on this platform:
+    # Git for Windows stores `\` as `/`, so `host\@evil` becomes a URL whose
+    # host really is `host`, and the resolver rightly reads it that way.
+    # Checking what git stored, not the OS, keeps the case live wherever git
+    # keeps the remote as written.
+    stored_remote=$(git -C "$crafted_repo" config --get remote.origin.url)
+    if [[ "$stored_remote" != "$remote" ]]; then
+        skipped+=("crafted remote '$remote' (git stored it as '$stored_remote')")
+        continue
+    fi
     crafted_log="$TEST_TMPDIR/crafted-az-args-$crafted_n"
     : > "$crafted_log"
 
@@ -1785,5 +1797,8 @@ assert_exit "$exit_failure" "$rc" "--fetch-story without fetch-story.sh exits 1"
 assert_contains "fetch-story.sh not readable" "$out" "--fetch-story without fetch-story.sh says so"
 
 echo
-echo "  $pass passed, $fail failed"
+for s in "${skipped[@]+"${skipped[@]}"}"; do
+    echo "  SKIPPED $s"
+done
+echo "  $pass passed, $fail failed, ${#skipped[@]} skipped"
 [ "$fail" -eq 0 ] || exit 1
