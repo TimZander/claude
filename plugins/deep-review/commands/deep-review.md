@@ -88,15 +88,16 @@ Your final output MUST follow the exact template in Step 11. Violations that wil
 
 An earlier version skipped this step on empty arguments, which was a defect: the script resolves the **story** as well as the review target, and a bare `/deep-review` is precisely the invocation with no explicit reference to fall back on. Skipping it meant the branch name — the one signal always available — was never read, and the review reported "no linked story found" while standing on `branches/<id>-<slug>`. With no arguments there is simply no PR to resolve (`KIND=none`, no network calls), but `WORKITEM_KIND` still comes back.
 
-**Locate the script — ask the registry, do not guess.** Read `~/.claude/plugins/installed_plugins.json` (resolve `~` to an absolute path) and take the `installPath` recorded for `deep-review@tzander-skills`; the script is at `<installPath>/scripts/resolve-pr.sh`. That file is the installer's own record of which copy is active, so it is an answer rather than an inference.
+**Locate the script in this copy of the plugin.** It is `${CLAUDE_PLUGIN_ROOT}/scripts/resolve-pr.sh`, in the same copy as these instructions, so the two match. Several copies can be installed at once, and a script from another copy may not.
 
-Only if the registry is unreadable, has no entry for the plugin, or names a path that does not exist, fall back to Glob with the pattern `**/deep-review/**/resolve-pr.sh` rooted at `~/.claude/plugins`. In that case:
+Only if that path still reads literally `${CLAUDE_PLUGIN_ROOT}` (it was not substituted) or the file does not exist, fall back to Glob with the pattern `*/scripts/resolve-pr.sh` rooted at `~/.claude/plugins/cache/tzander-skills/deep-review` (resolve `~` to an absolute path first). The copy found this way may be a different version from these instructions; the output check below is what catches that, and a stub script. In that case:
 
-- Skip any candidate whose parent-of-`scripts/` directory contains a `.orphaned_at` marker (check with Read).
-- **Do not assume Glob's ordering is meaningful** — it is not sorted by modification time, and installs routinely include `vendored/` and `marketplaces/` copies that the `.orphaned_at` convention does not cover. A stub or truncated script is a real install state and has been observed first in the list.
-- **Do not rank by file size.** An earlier version of this step said to prefer the largest candidate; that silently assumed the script only ever grows, and it does not — extracting shared code into `scripts/lib-remote.sh` made the current script *smaller* than its predecessor, so size ranking selects the stalest copy present. Prefer instead the candidate whose directory name matches the newest version marker, and failing that, ask the user which install to use rather than guessing.
+- Skip any candidate whose plugin folder (the parent of `scripts/`) holds a `.orphaned_at` file. Check with Read on that exact path: Glob does not list it.
+- If exactly one remains, use it. If several remain, do not pick by Glob order, file size or folder name; ask the user which to use, or, in a run where nobody can answer, stop and list them.
 
-If nothing resolves, tell the user the plugin may need reinstalling and stop. Whichever path you took, confirm the choice by the output check below rather than by how it was found.
+If nothing resolves, tell the user the plugin may need reinstalling and stop.
+
+The path goes inside single quotes in the commands below; write any `'` in it as `'\''`.
 
 **Run it,** passing the arguments verbatim:
 

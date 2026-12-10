@@ -1242,6 +1242,15 @@ ARGS_LOG="$TEST_TMPDIR/gh-args.txt"
 STUB_ARGS_FILE="$ARGS_LOG" run_in "$GH_REPO" --args "pr 170" >/dev/null 2>&1
 assert_contains "--repo github.com/TimZander/claude " "$(cat "$ARGS_LOG")" "gh pr view is scoped with --repo"
 
+# ResolvePr_EveryGhCall_PinsTheGitHubHost
+# The check above passes if any one call is pinned. Each call must be: a bare
+# owner/repo is sent to GH_HOST when that is set, and the PR-body lookup once
+# passed exactly that.
+gh_calls=$(grep -c '^pr view ' "$ARGS_LOG" || true)
+unpinned=$(grep '^pr view ' "$ARGS_LOG" | grep -vc -- '--repo github.com/TimZander/claude ' || true)
+assert_exit "2" "$gh_calls" "pr 170 makes both gh pr view calls (branches and body)"
+assert_exit "0" "$unpinned" "every gh pr view call pins --repo github.com/<owner>/<repo>"
+
 # --- ORG is derived, never inherited ---------------------------------
 
 out=$(ORG="https://dev.azure.com/ATTACKER" run_in "$ADO_REPO" --args "focus on tests")
