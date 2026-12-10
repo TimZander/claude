@@ -71,6 +71,8 @@ cc-census-smoke          | python3 | python3 plugins/cc-census/scripts/test_smok
 craft-pr-syntax          | -       | for f in plugins/craft-pr/scripts/*.sh; do bash -n "$f" || exit 1; done
 craft-pr-create-pr       | -       | bash plugins/craft-pr/scripts/test_create-pr.sh
 craft-pr-sdd-pr          | -       | bash plugins/craft-pr/scripts/test_sdd-pr.sh
+release-syntax           | -       | for f in plugins/release/scripts/*.sh; do bash -n "$f" || exit 1; done
+release-preflight        | -       | bash plugins/release/scripts/test_preflight.sh
 har-parse                | python3 | python3 plugins/har-investigate/scripts/test_har_parse.py
 appinsights-timeline     | -       | bash plugins/investigate-appinsights-logs/scripts/test_build_timeline.sh
 appinsights-queries      | -       | bash plugins/investigate-appinsights-logs/scripts/test_discover_queries.sh

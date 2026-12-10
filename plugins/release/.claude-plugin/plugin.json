@@ -1,0 +1,8 @@
+{
+  "name": "release",
+  "version": "0.1.0",
+  "description": "Guide a release of a BGV E41 app: read-only pre-checks (main run, Test readiness, prod-config pre-flight, pending merges), the hand-off to ReleaseNotesGenerator, then the tag's run, the prod gate and New Relic. Never pushes a tag, posts or approves",
+  "author": {
+    "name": "Tim Zander"
+  }
+}

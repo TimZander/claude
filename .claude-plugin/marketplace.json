@@ -173,6 +173,14 @@
       "author": { "name": "Tim Zander" },
       "source": "./plugins/ci",
       "category": "deployment"
+    },
+    {
+      "name": "release",
+      "description": "Guide a release of a BGV E41 app (ROC, STC, Pre Tour Survey, Room Charge, Grand Central, PreArrival): read-only pre-checks, the hand-off to ReleaseNotesGenerator, then the run, the prod gate and New Relic; never pushes a tag, posts or approves",
+      "author": { "name": "Tim Zander" },
+      "source": "./plugins/release",
+      "category": "deployment",
+      "strict": false
     }
   ]
 }
