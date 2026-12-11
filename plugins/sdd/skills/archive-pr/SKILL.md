@@ -200,19 +200,21 @@ Act on its last line, `archive-pr: <state>`:
   keeps ending `behind` (or `timeout`, waiting for the merge to be computed against the tip)
   while the branch isn't behind, `origin` may be a mirror that lags Azure DevOps: report it
   rather than pushing anything.
-- `review`: only "Minimum number of reviewers" is unmet, still waiting for approvals (one a
-  vote rejected is `refused`). Leave the PR open and report that it needs one approval; after
-  it, running `/sdd:archive-pr` again checks everything again, and
+- `review`: only reviewer policies are unmet, still waiting for approvals (one a vote rejected
+  is `refused`). Leave the PR open and report that it needs an approval: from the reviewers its
+  "Required reviewers" policy names when the output says so (a group: any member's approval),
+  else from anyone who counts. After it, running `/sdd:archive-pr` again checks everything again, and
   completes the PR if it still may. **Never approve or vote on the PR yourself.** If
   `archiveBypassReviewers` is `true`, you may run it again with `--bypass-reviewers`: it then
-  bypasses only when the reviewer count is still the only unmet blocking policy and no reviewer
+  bypasses only when the reviewer count is still the only unmet blocking policy (never a
+  Required reviewers policy) and no reviewer
   stands against the PR. The bypass skips every policy at the moment Azure DevOps completes,
   so anything that changes in the seconds after its last read is bypassed too; say in the report
   that it was used. It needs the "Bypass policies when completing pull requests" permission.
 - `refused`: report the `- ` lines above it. A failed verify means the PR isn't a mechanical
   archive of the default branch: the owner reviews it. A failed or expired `sdd-checks` build,
-  a vote against, or another unmet policy (Required reviewers, a linked work item, comments, a
-  status) is the owner's to resolve; it is refused at once, since waiting won't meet it. A push
+  a vote against, or another unmet policy (a linked work item, comments, a status) is the
+  owner's to resolve; it is refused at once, since waiting won't meet it. A push
   to the PR's branch after it was verified is refused too: someone is still working on it, so
   leave it to its owner, and never push to it or reset it yourself.
 - `timeout`: Azure DevOps was still computing something (a merge, a build, the completion).

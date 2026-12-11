@@ -61,8 +61,10 @@
 #                      merge is being recomputed or was computed against another commit: merge
 #                      the default branch into the branch if it is behind, push, and run again;
 #                      otherwise just run again
-#         review       only "Minimum number of reviewers" is unmet, still waiting for approvals:
-#                      it needs one (a vote rejecting it is `refused`)
+#         review       only reviewer policies are unmet, still waiting for approvals: it needs
+#                      one, from the reviewers a "Required reviewers" policy names when one is
+#                      unmet (a vote rejecting it is `refused`; --bypass-reviewers never skips
+#                      a Required reviewers policy)
 #         refused      the PR can't be adopted, or verify, a reviewer, the policies or the
 #                      settings refuse it
 #         timeout      still waiting on Azure DevOps (a merge, a build, the completion), or for
@@ -536,6 +538,10 @@ case "$POLICIES" in
         sed '/^policies=/d' "$TMP/policies.out"
         say "a blocking policy isn't met, and waiting won't meet it"
         finish refused ;;
+    approval)
+        sed '/^policies=/d' "$TMP/policies.out"
+        say "the PR needs an approval from the reviewers its Required reviewers policy names (a group: any member's approval): run again once it has one; --bypass-reviewers never skips this policy"
+        finish review ;;
     reviewers)
         if [ $BYPASS -eq 0 ]; then
             sed '/^policies=/d' "$TMP/policies.out"

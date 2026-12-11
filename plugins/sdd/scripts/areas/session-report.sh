@@ -23,6 +23,7 @@ node -e '
   if (!c.endsWith(" bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-report.sh\"")) throw "command: " + c
   if (/scripts\/sdd|CLAUDE_PROJECT_DIR\//.test(c)) throw "names a checkout path: " + c
   if (!(hooks[0].timeout > 0 && hooks[0].timeout <= 30)) throw "timeout: " + hooks[0].timeout
+  if (hooks[0].shell !== "bash") throw "shell must be bash: Claude Code runs a hook in PowerShell on Windows without Git Bash otherwise"
 ' "$PLUGIN" || fail "hooks.json"
 # Run exactly what hooks.json says, as Claude Code does: the plugin root substituted, run by a
 # POSIX shell (not bash, which would itself read BASH_ENV), from the checkout, with the

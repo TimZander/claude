@@ -6,6 +6,7 @@
         "hooks": [
           {
             "type": "command",
+            "shell": "bash",
             "command": "env -i PATH=\"$PATH\" HOME=\"$HOME\" SYSTEMROOT=\"$SYSTEMROOT\" CLAUDE_PROJECT_DIR=\"$CLAUDE_PROJECT_DIR\" bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-report.sh\"",
             "timeout": 15
           }

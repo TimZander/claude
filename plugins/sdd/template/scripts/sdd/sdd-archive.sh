@@ -227,8 +227,11 @@ EOF
 $added
 EOF
 
-    local outside
-    outside="$(git diff --no-renames --name-only "$base" "$result" | grep -v '^openspec/' || true)"
+    # git's status apart from grep's: a failed diff must never read as "nothing outside".
+    local changed outside
+    changed="$(git diff --no-renames --name-only "$base" "$result")" \
+        || internal "git diff $base $result failed, so what the PR changes outside openspec/ is unknown"
+    outside="$(printf '%s\n' "$changed" | grep -v '^openspec/' || true)"
     if [ -n "$outside" ]; then
         problems="$problems$(printf '%s\n' "$outside" | sed 's/^/- changed outside openspec\/: /')"$'\n'
     fi

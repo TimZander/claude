@@ -305,7 +305,13 @@ for (const [what, input, want] of [
   ['a queued build', [pol(BUILD, 'queued')], 'pending'],
   ['a failed build', [pol(MR, 'approved'), pol(BUILD, 'rejected')], 'blocked'],
   // Waiting changes nothing for any policy but a build.
-  ['a queued Required reviewers policy', [pol(RR, 'queued')], 'blocked'],
+  // A Required reviewers policy still waiting is met by an approval: not blocked, and never
+  // the bypassable reviewer count. Rejected, or next to anything blocked, it blocks.
+  ['a queued Required reviewers policy', [pol(RR, 'queued')], 'approval'],
+  ['Required reviewers and the reviewer count, queued', [pol(RR, 'queued'), pol(MR, 'queued'), pol(BUILD, 'approved')], 'approval'],
+  ['a rejected Required reviewers policy', [pol(RR, 'rejected')], 'blocked'],
+  ['Required reviewers queued next to a failed build', [pol(RR, 'queued'), pol(BUILD, 'rejected')], 'blocked'],
+  ['Required reviewers queued next to a running build', [pol(RR, 'queued'), pol(BUILD, 'running')], 'pending'],
   ['a running status policy', [pol(STATUS_POLICY, 'running')], 'blocked'],
   ['an expired build', [pol(BUILD, 'approved', { context: { isExpired: true } })], 'blocked'],
   ['the REST shape', { value: [pol(BUILD, 'notApplicable')] }, 'approved'],
@@ -566,6 +572,8 @@ for (const [what, policies, pr, want] of [
   // Nor past the target pin.
   ['a moved target', [pol(MR, 'queued'), pol(BUILD, 'approved')], prVotes(sha_a, [], sha_b), `merge was computed against ${sha_b}`],
   ['an unapproved required reviewer', [pol(MR, 'queued')], prVotes(sha_a, [{ displayName: 'Cy', vote: 0, isRequired: true }]), 'required reviewer'],
+  // Nor past a Required reviewers policy still waiting for its group's approval.
+  ['a Required reviewers policy', [pol(RR, 'queued'), pol(MR, 'queued')], prVotes(sha_a), 'needs an approval from the reviewers it names'],
 ]) {
   test(`run_completeBody_bypassPast_${what}_refused`, t => {
     // Arrange
