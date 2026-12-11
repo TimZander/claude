@@ -44,6 +44,11 @@ esac
 absolute() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
 src="$(absolute "$src")"; dest="$(absolute "$dest")"
 [ -z "$patch" ] || patch="$(absolute "$patch")"
+# Out of the starting directory before running any git: even `git config --file` and
+# `git --version` look for a repository around them, and in a linked Windows worktree (the .git
+# file holds a Windows path, which WSL's git takes as relative) that search dies. Every path is
+# absolute by now.
+cd / || { echo "wsl-sync.sh: could not leave $PWD" >&2; exit 1; }
 
 # None of the caller's git variables (GIT_DIR, GIT_CONFIG_*, GIT_DEFAULT_HASH, ...) apply.
 for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
@@ -87,7 +92,7 @@ else
         || { echo "wsl-sync.sh: could not create $dest" >&2; exit 1; }
 fi
 # Every step runs from inside the clone: git apply takes the patch's paths from the current
-# directory, even with --work-tree, and this is usually started from the Windows checkout.
+# directory, even with --work-tree.
 cd "$dest" || { echo "wsl-sync.sh: could not enter $dest" >&2; exit 1; }
 
 clone_git -c safe.directory='*' fetch -q -f --tags --no-recurse-submodules "$src" "$commit" \

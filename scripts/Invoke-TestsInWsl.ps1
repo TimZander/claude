@@ -137,7 +137,10 @@ try {
     Write-Host "== Syncing $repoRootWindows ($($commit.Substring(0, 7)) and its working copy) into WSL at $CloneDir"
     New-WorkingTreePatch -RepoRoot $repoRoot -OutFile $patch -Base $commit
     $patchWsl = Get-FromWsl @('-e', 'wslpath', '-a', $patch)
-    $code = Invoke-InWsl @('-e', 'bash', "$srcWsl/scripts/wsl-sync.sh", $commonDirWsl, $commit, $CloneDir, $patchWsl)
+    # Started at /, not in the checkout: in a linked worktree WSL's git can't follow the .git file
+    # around it (it holds a Windows path) and stops at the first command. wsl-sync.sh leaves its
+    # starting directory too; every path here is absolute.
+    $code = Invoke-InWsl @('--cd', '/', '-e', 'bash', "$srcWsl/scripts/wsl-sync.sh", $commonDirWsl, $commit, $CloneDir, $patchWsl)
     if ($code -ne 0) { Stop-Run "the sync failed (exit $code); nothing was tested" }
 }
 finally {

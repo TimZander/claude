@@ -142,6 +142,20 @@ COMMON="$(cd "$TEST_TMPDIR/wt" && cd "$(git rev-parse --git-common-dir)" && pwd)
 run_sync "$COMMON" "$WT_HEAD" "$DEST"
 check "exits 0" [ "$CODE" = 0 ]
 check "the clone is at the worktree's commit, which no branch points to" [ "$(git -C "$DEST" rev-parse HEAD)" = "$WT_HEAD" ]
+# Started from inside a Windows worktree, as WSL sees it: its .git file holds a Windows path,
+# which git here takes as relative and cannot follow. The sync must not depend on it.
+WINWT="$TEST_TMPDIR/winwt"
+mkdir -p "$WINWT/sub"
+echo 'gitdir: C:/Users/u/repo/.git/worktrees/winwt' > "$WINWT/.git"
+OUT="$(cd "$WINWT/sub" && bash "$SUT" "$COMMON" "$WT_HEAD" "$DEST" 2>&1)"; CODE=$?
+check "started inside a worktree whose .git file git cannot follow, exits 0" [ "$CODE" = 0 ]
+check "and syncs the clone" [ "$(git -C "$DEST" rev-parse HEAD)" = "$WT_HEAD" ]
+check "and says nothing about the worktree around it" eval '! contains "$OUT" "not a git repository"'
+mkdir -p "$TEST_TMPDIR/winwt-rel"
+cp "$TEST_TMPDIR/p.patch" "$WINWT/rel.patch"
+OUT="$(cd "$WINWT" && bash "$SUT" "$COMMON" "$HEAD2" ../winwt-rel rel.patch 2>&1)"; CODE=$?
+check "relative paths from there still exit 0" [ "$CODE" = 0 ]
+check "and name places from the start" [ "$(cat "$TEST_TMPDIR/winwt-rel/new.txt" 2>/dev/null)" = untracked ]
 
 echo "7) refusals"
 mkdir -p "$TEST_TMPDIR/precious"; echo mine > "$TEST_TMPDIR/precious/work.txt"

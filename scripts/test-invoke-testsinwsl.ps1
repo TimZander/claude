@@ -113,6 +113,9 @@ try {
     Assert ($r.Code -eq 0) "a worktree run exits 0"
     Assert ((Get-Call '*wsl-sync.sh*') -like "*/wt/scripts/wsl-sync.sh /w/*/repo/.git $wtHead *") "a worktree syncs its own commit from the main repository's git directory"
     Assert ((Get-Call '*wsl-sync.sh*') -match '/run-all-tests/wt-[0-9a-f]{8} ') "and gets its own clone"
+    # WSL's git can't follow the worktree's .git file (a Windows path), so the sync must not start
+    # in the worktree, where wsl.exe would otherwise put it.
+    Assert ((Get-Call '*wsl-sync.sh*') -like '--cd / -e bash *') "the sync starts at /, outside the worktree"
 }
 finally {
     $env:GIT_CONFIG_GLOBAL = $savedGlobal
