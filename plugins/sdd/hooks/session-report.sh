@@ -16,7 +16,8 @@
 #     install-state.mjs, the one parser, reads at most 16 MiB a file and is stopped after 8
 #     seconds, so a branch can't stall a session start (Claude Code's own limit is 15 seconds);
 #   - change folder names are printed only when they are plain names, marked as names.
-# The only programs it runs are this plugin's own (this script, install-state.mjs under node)
+# The only programs it runs are this plugin's own (this script, install-state.mjs under node),
+# a few text tools (head, tr, sed, grep, mktemp, sleep)
 # and `git ls-files`, to tell whether node_modules is committed. Installing is a person's
 # decision (README, "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
 #
@@ -95,27 +96,30 @@ if [[ "$want" =~ $VERSION_RE ]]; then
     fi
 fi
 
-# The pinned OpenSpec CLI: is it installed here, from this lock file? install-state.mjs is
-# stopped after LIMIT seconds; the sleeper left behind holds no output and ends on its own.
+# The pinned OpenSpec CLI: is it installed here, from this lock file? install-state.mjs writes
+# its one line to a file, not a pipe, so nothing it leaves behind can hold this hook open, and
+# is stopped after LIMIT seconds; the sleeper left behind holds no output and ends on its own.
 LIMIT=8
-check_install() {
-    node "$here/install-state.mjs" "$root" 2>/dev/null &
-    local pid=$! status
-    (sleep "$LIMIT"; kill "$pid") >/dev/null 2>&1 &
-    local dog=$!
-    wait "$pid"
-    status=$?
-    kill "$dog" 2>/dev/null
-    return $status
-}
 how="A person installs, after reading this branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`."
-if command -v node >/dev/null 2>&1; then
-    began=$SECONDS
-    state="$(check_install)" || state="error"
-    [ -n "$state" ] || state="error"
-    [ $((SECONDS - began)) -lt "$LIMIT" ] || state="slow"
-else
+if ! command -v node >/dev/null 2>&1; then
     state=nonode
+elif ! result="$(mktemp 2>/dev/null)"; then
+    state="error"
+else
+    began=$SECONDS
+    node "$here/install-state.mjs" "$root" >"$result" 2>/dev/null </dev/null &
+    pid=$!
+    (sleep "$LIMIT"; kill "$pid") >/dev/null 2>&1 </dev/null &
+    dog=$!
+    if wait "$pid"; then
+        state="$(head -c 200 "$result" | head -n 1)"
+        [ -n "$state" ] || state="error"
+    else
+        state="error"
+    fi
+    kill "$dog" 2>/dev/null
+    rm -f "$result"
+    [ $((SECONDS - began)) -lt "$LIMIT" ] || state="slow"
 fi
 file="${state#* }"
 case "$file" in
