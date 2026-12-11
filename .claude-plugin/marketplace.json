@@ -176,7 +176,7 @@
     },
     {
       "name": "release",
-      "description": "Guide a release of a BGV E41 app (ROC, STC, Pre Tour Survey, Room Charge, Grand Central, PreArrival): read-only pre-checks, the hand-off to ReleaseNotesGenerator, then the run, the prod gate and New Relic; never pushes a tag, posts or approves",
+      "description": "Guide a release of a BGV E41 app (ROC, STC, Pre Tour Survey, Room Charge, Grand Central, PreArrival; not Medallion): read-only pre-checks over every PR merged since the last release (its main run, Test readiness, prod-config pre-flight, pending merges), the hand-off to ReleaseNotesGenerator, then the run, the prod gate and New Relic. Never pushes a tag, posts to Teams or approves a deploy",
       "author": { "name": "Tim Zander" },
       "source": "./plugins/release",
       "category": "deployment",
