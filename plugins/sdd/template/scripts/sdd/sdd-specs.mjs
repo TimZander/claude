@@ -100,7 +100,7 @@ function item(text) {
 export async function loadParser(cliRoot) {
   const dist = join(cliRoot, 'node_modules', '@fission-ai', 'openspec', 'dist')
   if (!existsSync(dist)) {
-    throw new InternalError(`OpenSpec is not installed in ${cliRoot}: run \`npm ci\` there first`)
+    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's step, once they have read the branch's package.json and package-lock.json: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)`)
   }
   let blocks, tasks
   try {
@@ -585,7 +585,7 @@ function describeOpenTasks(open) {
 function openspec(cliRoot, cwd, args) {
   const bin = join(cliRoot, 'node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js')
   if (!existsSync(bin)) {
-    throw new InternalError(`OpenSpec is not installed in ${cliRoot}: run \`npm ci\` there first`)
+    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's step, once they have read the branch's package.json and package-lock.json: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)`)
   }
   const run = spawnSync(process.execPath, [bin, ...args], {
     cwd, env: childEnv(), encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,

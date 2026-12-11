@@ -119,15 +119,24 @@ if (mode === 'package') {
 // Before 0.5.0, sdd added a SessionStart hook here that ran the checkout's own
 // scripts/sdd/session-start.sh, which installed packages and ran OpenSpec from whatever branch
 // was checked out. The plugin's own hook (hooks/hooks.json) reports instead, so that entry is
-// removed: only a command that runs scripts/sdd/session-start.sh, keeping the repo's own hooks,
-// and the groups and keys it leaves empty.
+// removed: only the exact command sdd wrote, and the groups and keys it leaves empty. Any other
+// SessionStart command that mentions scripts/sdd/session-start.sh is the repository's own
+// (a wrapper, a compound command): kept, with a warning, since it still runs checkout code.
+const OLD_SESSION_HOOK = 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"'
 function removeOldSessionHook(settings) {
   const hooks = settings.hooks
   if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks) || !Array.isArray(hooks.SessionStart)) {
     return
   }
-  const isOld = hook => hook !== null && typeof hook === 'object' && typeof hook.command === 'string'
-    && hook.command.includes('scripts/sdd/session-start.sh')
+  const isHook = hook => hook !== null && typeof hook === 'object' && typeof hook.command === 'string'
+  const isOld = hook => isHook(hook) && hook.command.trim() === OLD_SESSION_HOOK
+  for (const group of hooks.SessionStart) {
+    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      if (isHook(hook) && !isOld(hook) && /scripts[\\/]sdd[\\/]session-start\.sh/.test(hook.command)) {
+        console.log(`warning: hooks.SessionStart command ${JSON.stringify(hook.command)} runs the checkout's scripts/sdd/session-start.sh, kept (sdd's own hook only reports now; a hook that runs checkout code at session start runs an unreviewed branch's code)`)
+      }
+    }
+  }
   let removed = 0
   const groups = []
   for (const group of hooks.SessionStart) {

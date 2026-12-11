@@ -32,7 +32,9 @@ The installer script does the work; you run it, then report.
      with `npm run spec:pin -- <name>` only after checking its deltas still hold the main spec's
      current text of every requirement they modify (pinning blesses that text);
    - invalid `sdd` settings in `package.json`: quote the message; the scripts fail until fixed;
-   - no `package-lock.json`: CI's `npm ci` needs one, so run `npm install` and commit the lock.
+   - no `package-lock.json`: CI's `npm ci` needs one, so create it with
+     `npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no scripts)
+     and commit it.
    - `removed the sdd opt-out from CLAUDE.md`: not a warning, but name it, since the repository
      had opted out of sdd before.
    - `removed hooks.SessionStart (scripts/sdd/session-start.sh)`: not a warning, but name it: the
@@ -49,7 +51,7 @@ The installer script does the work; you run it, then report.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);
    - in every other checkout of the repository, installing the pinned OpenSpec CLI is a person's
-     step, once they have read the branch: `npm ci --ignore-scripts`, then
+     step, once they have read the branch: `npm ci --ignore-scripts --include=dev`, then
      `node scripts/sdd/setup-agent-skills.mjs`. Nothing installs at session start;
    - `openspec/specs/` is empty: describe the first capability with `/opsx:propose`;
    - on GitHub: the `sdd-checks` workflow uses `pull_request_target`, so it runs from the

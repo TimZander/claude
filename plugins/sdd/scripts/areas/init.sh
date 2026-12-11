@@ -125,3 +125,27 @@ node -e '
   if (s.env.X !== "1") throw "env lost"
 ' "$r4" || fail "init left an empty hooks object, or dropped other settings"
 pass "init removes the pre-0.5.0 SessionStart hook, keeps the repo's own hooks and drops what it empties"
+
+# A repository's own command that runs the script (a compound, a wrapper) is kept, with a
+# warning; a matcher group keeps its matcher when only sdd's hook leaves it.
+r5="$(fresh_repo)"
+mkdir -p "$r5/.claude"
+cat > "$r5/.claude/settings.json" <<JSON
+{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"$old"},{"type":"command","command":"bash scripts/sdd/session-start.sh && ./my-setup.sh"}]}]}}
+JSON
+out="$(bash "$INIT" --repo "$r5" --no-install)"
+printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart' || { echo "$out"; fail "sdd's own hook next to a compound one not removed"; }
+printf '%s\n' "$out" | grep -qF "warning: hooks.SessionStart command \"bash scripts/sdd/session-start.sh && ./my-setup.sh\" runs the checkout's scripts/sdd/session-start.sh, kept" \
+    || { echo "$out"; fail "a repo's own command that runs session-start.sh not warned about"; }
+node -e '
+  const s = require(process.argv[1] + "/.claude/settings.json")
+  const want = [{ matcher: "startup", hooks: [{ type: "command", command: "bash scripts/sdd/session-start.sh && ./my-setup.sh" }] }]
+  if (JSON.stringify(s.hooks.SessionStart) !== JSON.stringify(want)) throw JSON.stringify(s.hooks)
+' "$r5" || fail "init removed a repo's own command, or dropped a matcher"
+# Shapes it doesn't own are left alone.
+r6="$(fresh_repo)"
+mkdir -p "$r6/.claude"
+echo '{"hooks":{"SessionStart":{"not":"an array"}}}' > "$r6/.claude/settings.json"
+out="$(bash "$INIT" --repo "$r6" --no-install)" || { echo "$out"; fail "init failed on an unusual hooks shape"; }
+grep -q '"not": "an array"' "$r6/.claude/settings.json" || fail "init changed a hooks shape it doesn't own"
+pass "init keeps a repo's own session-start command with a warning, keeps matchers, and leaves unusual shapes alone"

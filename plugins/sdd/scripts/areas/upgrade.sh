@@ -17,7 +17,14 @@ else
     echo "note: $V036 isn't in this checkout; the 0.3.6 upgrade test uses a stand-in"
     bash "$INIT" --repo "$ru" --no-install >/dev/null
     rm "$ru/scripts/sdd/sdd-azure.mjs" "$ru/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$ru/.claude/sdd-version"
+    # 0.3.6 wrote this hook; this installer no longer does.
+    node -e '
+      const fs = require("fs"), f = process.argv[1] + "/.claude/settings.json", s = JSON.parse(fs.readFileSync(f, "utf8"))
+      s.hooks = { SessionStart: [{ hooks: [{ type: "command", command: "bash \"$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh\"" }] }] }
+      fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n")
+    ' "$ru"
 fi
+grep -q 'scripts/sdd/session-start.sh' "$ru/.claude/settings.json" || fail "the 0.3.6 setup has no session hook to remove"
 echo '{}' > "$ru/package-lock.json"
 git -C "$ru" add -A && git -C "$ru" commit -q -m "sdd 0.3.6"
 out="$(bash "$INIT" --repo "$ru" --no-install)"
@@ -40,9 +47,11 @@ node -e '
   if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
     ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts to bash.mjs"
 fi
-# .claude/settings.json only where 0.5.0 removes the SessionStart hook sdd added before it.
-if ! git -C "$ru" diff --quiet -- .claude/settings.json; then
-    printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart (scripts/sdd/session-start.sh)' || { echo "$out"; fail "settings.json changed without the old hook's removal"; }
+# .claude/settings.json changes only by 0.5.0 removing the SessionStart hook sdd added before it,
+# and that removal always happens.
+printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart (scripts/sdd/session-start.sh)' || { echo "$out"; fail "the upgrade didn't remove the old session hook"; }
+grep -q 'scripts/sdd/session-start.sh' "$ru/.claude/settings.json" && fail "the old session hook is still in settings.json"
+{
     git -C "$ru" show HEAD:.claude/settings.json > "$TMP_ROOT/ru-settings-before.json"
 node -e '
   const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
@@ -50,7 +59,7 @@ node -e '
   delete before.hooks
   if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("settings.json changed beyond the old hook") }
     ' "$TMP_ROOT/ru-settings-before.json" "$ru/.claude/settings.json" || fail "the upgrade changed settings.json beyond removing the old hook"
-fi
+}
 changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|\.claude/settings\.json$|package\.json$)' || true)"
 [ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
 [ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"

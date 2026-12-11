@@ -419,7 +419,7 @@ for name in npm-shrinkwrap.json package-lock.json; do
     fi
 done
 if [ -z "$lock_name" ]; then
-    say "$DEFAULT has no package-lock.json, so nothing pins the OpenSpec CLI that would verify: run \`npm install\` with npm 7 or later, commit the lock file, and run again"
+    say "$DEFAULT has no package-lock.json, so nothing pins the OpenSpec CLI that would verify: create one with \`npm install --package-lock-only --ignore-scripts\` (npm 7 or later; it installs nothing and runs no scripts), commit it, and run again"
     finish failed
 fi
 git -C "$ROOT" show "$TIP:$lock_name" > "$TMP/lock.json" 2> "$TMP/git.err" \

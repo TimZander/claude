@@ -33,13 +33,13 @@ fi
 
 # 1. The pinned OpenSpec CLI.
 if [ ! -f package-lock.json ]; then
-    echo "sdd: warning: no package-lock.json, so OpenSpec wasn't installed; run \`npm install\` and commit the lock file."
+    echo "sdd: warning: no package-lock.json, so OpenSpec wasn't installed; the owner creates one with \`npm install --package-lock-only --ignore-scripts\` on a branch and commits it."
 elif [ -f node_modules/.package-lock.json ] && [ node_modules/.package-lock.json -nt package-lock.json ]; then
     : # current
 elif ! command -v npm >/dev/null 2>&1; then
     echo "sdd: warning: npm not found, so OpenSpec wasn't installed."
-elif OPENSPEC_TELEMETRY=0 npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1; then
-    echo "sdd: installed the pinned OpenSpec CLI (npm ci --ignore-scripts; no install scripts ran, so run \`npm rebuild\` once you trust the lock file if the project needs them)."
+elif OPENSPEC_TELEMETRY=0 npm ci --ignore-scripts --include=dev --no-audit --no-fund >/dev/null 2>&1; then
+    echo "sdd: installed the pinned OpenSpec CLI (npm ci --ignore-scripts --include=dev; no install scripts ran: if the project needs them, a person runs \`npm rebuild\` once they trust the lock file)."
     if ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null 2>&1; then
         echo "sdd: warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` to see why."
     fi
@@ -50,7 +50,7 @@ fi
 # 2. State.
 active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
 if [ -n "$active" ]; then
-    echo "sdd: active change(s) on this branch: $active. Before new work from the default branch, archive them with /sdd:archive-pr."
+    echo "sdd: active change(s) on this branch: $active."
 fi
 if grep -qiE '^[^a-z]*ADR detail: *learning' CLAUDE.md 2>/dev/null; then
     echo "sdd: learning mode is on (ADR detail: learning): record decisions in full and add lessons."

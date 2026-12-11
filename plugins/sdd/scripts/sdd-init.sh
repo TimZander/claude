@@ -20,7 +20,8 @@
 #                                       settings, the GitHub CI reporter, the Azure DevOps
 #                                       archive-PR helpers, and session-start.sh, the
 #                                       setup a person (or /start-work, at the default
-#                                       branch's tip) runs: npm ci --ignore-scripts, skills
+#                                       branch's tip) runs: npm ci --ignore-scripts
+#                                       --include=dev, then the skills
 #     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md
 #     .github/workflows/sdd-checks.yml  the PR checks on GitHub (skipped with --no-ci)
 #     .azure-pipelines/sdd-checks.yml   the PR checks on Azure DevOps (skipped with --no-ci)
@@ -43,9 +44,12 @@
 # `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
 #
 # Nothing installs the pinned OpenSpec CLI at session start: a person does, with
-# `npm ci --ignore-scripts` then `node scripts/sdd/setup-agent-skills.mjs`, once they have
-# read the branch. This script's own `npm install` (skipped with --no-install) is that step,
-# for the repository the owner is setting up.
+# `npm ci --ignore-scripts --include=dev` then `node scripts/sdd/setup-agent-skills.mjs`, once
+# they have read the branch. This script's own install (skipped with --no-install) is
+# `npm install --ignore-scripts --include=dev`, which also brings the lock file in line with
+# the OpenSpec pin it just added, then the same skill setup. Neither runs a dependency's
+# install scripts; both run the OpenSpec the lock names, so run this only on a branch whose
+# package.json and package-lock.json you have read.
 #
 # Last line: `sdd-init: done` (with `, N warnings`), or `sdd-init: failed`.
 # Exit status: 0 done, 1 failed, 2 usage error.
@@ -289,10 +293,6 @@ Guidance for agents working in this repository.
 
 $import
 
-Setup is a person's step, never a session's: nothing installs at session start. Once you have
-read the branch's \`package.json\`, \`package-lock.json\` and \`scripts/sdd/\`, run
-\`npm ci --ignore-scripts\` and then \`node scripts/sdd/setup-agent-skills.mjs\` in the checkout.
-
 ## Project
 
 <!-- Stack, commands, and rules specific to this repository. -->
@@ -309,8 +309,13 @@ fi
 if [ $install -eq 1 ]; then
     command -v npm >/dev/null || fail "npm is required (or pass --no-install)"
     echo "Installing the pinned OpenSpec CLI:"
-    OPENSPEC_TELEMETRY=0 npm install --no-audit --no-fund >/dev/null || fail "npm install failed"
-    note "npm install done"
+    # --ignore-scripts: no dependency's install scripts, and no `prepare`; the skills are
+    # generated explicitly instead, from the OpenSpec just installed.
+    OPENSPEC_TELEMETRY=0 npm install --ignore-scripts --include=dev --no-audit --no-fund >/dev/null \
+        || fail "npm install --ignore-scripts failed"
+    OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null \
+        || note "warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` to see why"
+    note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev) and generated its skills"
 fi
 
 if ! node scripts/sdd/sdd-config.mjs --root . --json >/dev/null 2>"$TMPDIR_INIT/config.err"; then
@@ -327,7 +332,7 @@ elif [ "$(node scripts/sdd/sdd-config.mjs --root . pins)" = true ] && [ -d opens
 fi
 
 if [ $ci -eq 1 ] && [ ! -f package-lock.json ]; then
-    note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; run \`npm install\` and commit it"
+    note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; create it with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it"
 fi
 
 # The other host's checks, from an earlier run or a move: they no longer run, or never could.
