@@ -32,9 +32,15 @@ The installer script does the work; you run it, then report.
      with `npm run spec:pin -- <name>` only after checking its deltas still hold the main spec's
      current text of every requirement they modify (pinning blesses that text);
    - invalid `sdd` settings in `package.json`: quote the message; the scripts fail until fixed;
-   - no `package-lock.json`: CI's `npm ci` needs one, so run `npm install` and commit the lock.
+   - no `package-lock.json`: CI's `npm ci` needs one, so create it with
+     `npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no scripts)
+     and commit it.
    - `removed the sdd opt-out from CLAUDE.md`: not a warning, but name it, since the repository
      had opted out of sdd before.
+   - `removed hooks.SessionStart (scripts/sdd/session-start.sh)`: not a warning, but name it: the
+     hook sdd added before 0.5.0 ran the checkout's own script (an `npm ci` and OpenSpec) at
+     every session start, including in checkouts of unreviewed branches. The plugin's own hook
+     only reports now, so installing is a person's decision (below).
    - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
      already in the repository (sdd's own pre-0.4.7 `bash scripts/sdd/...`, now run through
      `scripts/sdd/bash.mjs` so it works from cmd.exe on Windows);
@@ -44,6 +50,11 @@ The installer script does the work; you run it, then report.
    - the other host's `sdd-checks` file: it no longer runs; offer to delete it in the same PR.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);
+   - restart Claude Code here so the `/opsx:*` commands `/sdd:init` generated load;
+   - in every other checkout of the repository, installing the pinned OpenSpec CLI is a person's
+     decision, once they have read the branch's `package.json`, `package-lock.json`, `.npmrc`
+     and `scripts/sdd/`: `npm ci --ignore-scripts --include=dev`, then
+     `node scripts/sdd/setup-agent-skills.mjs`. Nothing installs at session start;
    - `openspec/specs/` is empty: describe the first capability with `/opsx:propose`;
    - on GitHub: the `sdd-checks` workflow uses `pull_request_target`, so it runs from the
      default branch only after this PR merges; to gate merging, require its `checks` job in

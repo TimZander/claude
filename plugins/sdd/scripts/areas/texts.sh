@@ -36,3 +36,27 @@ pass "sdd-workflow.md covers open tasks where no CI runs sdd-checks"
 V=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../.claude-plugin/plugin.json")
 grep -qF -- "## Upgrading to $V" "$SCRIPT_DIR/../README.md" || fail "README has no '## Upgrading to $V' section"
 pass "README has an upgrade note for $V"
+
+# 0.5.0: no remedy anywhere in the plugin tells the agent to run a plain `npm install` or `npm ci`
+# (they run install scripts, and `prepare` runs the checkout's OpenSpec), or to run an install
+# itself. The lock-file remedy is `npm install --package-lock-only --ignore-scripts`; the install
+# step is `npm ci --ignore-scripts --include=dev`, a person's decision. Shell and JS strings
+# escape their backticks (\`npm install\`), so each backtick may follow a backslash. The README
+# is scanned up to its upgrade notes (history); tests are exempt.
+P="$SCRIPT_DIR/.."
+BT='\\?`'
+plain="run ${BT}npm (install|ci)${BT}|${BT}npm (install|ci)${BT} (first|there|yourself|and commit)|run it yourself to see|npm ci --ignore-scripts${BT}|\(or ${BT}npm ci${BT}\)"
+current_readme() { awk '/^## Upgrading/ { exit } { print FILENAME ":" FNR ":" $0 }' "$1"; }
+bad="$( {
+    grep -rnE -- "$plain" "$P/hooks" "$P/template" "$P/commands" "$P/skills" "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" \
+        "$P/../start-work/commands" "$P/../start-work/scripts" 2>/dev/null
+    current_readme "$P/README.md" | grep -E -- "$plain"
+    current_readme "$P/../start-work/README.md" | grep -E -- "$plain"
+} | grep -v '/start-work/scripts/test_' || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "a remedy tells the agent to run a plain npm install or npm ci, or to install itself"; }
+for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.sh" "$P/template/scripts/sdd/sdd-archive.sh" \
+    "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.sh" "$P/template/scripts/sdd/session-start.sh" "$P/hooks/session-report.sh"; do
+    grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
+done
+grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-workflow.md" || fail "sdd-workflow.md lost the install rule"
+pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"

@@ -95,7 +95,7 @@ else
     commit="$(git -C "$root" rev-parse --verify --quiet "$rev^{commit}")" || internal "$rev is not a commit"
 fi
 [ -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ] \
-    || internal "OpenSpec is not installed: run \`npm install\` first"
+    || internal "OpenSpec is not installed. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
 
 if [ -n "$(git -C "$root" ls-tree --name-only "$commit" node_modules)" ]; then
     echo "- $rev tracks node_modules/: refusing to check it"

@@ -33,7 +33,17 @@ expect_exit 1 apr merge --default main --pr 7 --bypass-reviewers
 grep -q 'archiveBypassReviewers is not true' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "--bypass-reviewers bypassed without the setting"; }
 ends refused "a bypass without the setting"
 no_patch "a bypass without the setting"
-for unmet in "$(pol $BUILD rejected)" "$(pol $RR queued)" "$(pol $STATUS_POLICY running)"; do
+# A Required reviewers policy still waiting (BgvMore: one approval from a group) is met by an
+# approval: `review`, saying whose approval and to run again, and never "waiting won't meet it".
+ado_scenario "$ahead"
+printf '[%s,%s]' "$(pol $RR queued)" "$(pol $BUILD approved)" > "$AZ_FIX/policies.json"
+expect_exit 1 apr merge --default main --pr 7
+ends review "a Required reviewers policy waiting for an approval"
+grep -q 'needs an approval from the reviewers its Required reviewers policy names' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the Required reviewers message"; }
+grep -q 'run again once it has one' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no re-run said"; }
+grep -q "waiting won't meet it" "$TMP_ROOT/out" && { cat "$TMP_ROOT/out"; fail "a Required reviewers policy said waiting won't meet it"; }
+no_patch "a Required reviewers policy"
+for unmet in "$(pol $BUILD rejected)" "$(pol $RR rejected)" "$(pol $STATUS_POLICY running)"; do
     ado_scenario "$ahead"
     printf '[%s]' "$unmet" > "$AZ_FIX/policies.json"
     expect_exit 1 apr merge --default main --pr 7

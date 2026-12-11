@@ -30,6 +30,56 @@ symlinked `CLAUDE.md` is followed to its target. The line is matched exactly, as
 [`scripts/optout-line.txt`](scripts/optout-line.txt) (a quote inside a code fence doesn't count),
 and running `/sdd:init` later removes it again.
 
+### Installing the pinned OpenSpec CLI
+
+Installing is a person's decision, in each checkout: a person runs the two commands below, or
+asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `.npmrc`
+and `scripts/sdd/` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
+The one exception is `/sdd:archive-pr`, which installs by itself in a clean checkout of the
+default branch's tip, from that tip's lock, reviewed when it merged. A session never installs
+on its own initiative, and nothing installs at session start, because a session can start in a
+checkout of a branch nobody has reviewed yet (a PR worktree for a review, say), and anything run
+from it would run that branch's code with your credentials.
+
+```
+npm ci --ignore-scripts --include=dev
+node scripts/sdd/setup-agent-skills.mjs
+```
+
+The first installs the pinned OpenSpec CLI; the second generates OpenSpec's `/opsx:*` commands and
+`openspec-*` skills from it (they are gitignored). `bash scripts/sdd/session-start.sh` does both,
+skipping the install when `node_modules` is current. `--ignore-scripts` keeps dependencies' install
+scripts from running, and nothing more: it doesn't make an unread lock file safe, since the lock
+decides what OpenSpec is and the second step runs it. Restart Claude Code afterwards to pick up the
+`/opsx:*` commands.
+
+### The session hook
+
+The plugin's SessionStart hook (`hooks/hooks.json`, running `hooks/session-report.sh` from the
+installed plugin) only reports, as `sdd:` lines in the session's context, and only in a
+spec-driven repository (`.claude/sdd-workflow.md` at the top of the git checkout that holds the
+folder the session opened in); anywhere else it prints nothing. In one, it says so, then
+reports: its sdd files' version when it isn't the plugin's (and which side needs updating);
+OpenSpec not installed, or `node_modules` not installed from this lock file (compared both ways
+with npm's install record, as `sdd-azure.mjs installed` does), with the install step above;
+`node_modules` committed to the branch; the active change folders in `openspec/changes/`, read
+from the folder and marked as folder names; and learning mode.
+
+It reads files and runs nothing from the checkout: no npm, nothing in `node_modules`, no script in
+`scripts/sdd/`, no OpenSpec; besides its own scripts it runs only text tools and `git ls-files`.
+It reads only regular files, never through a symlink, and at most a fixed size (16 MiB for the
+JSON it parses), and its parser is stopped after 8 seconds, so a branch can't stall a session
+start; Claude Code's own limit is 15 seconds. It runs in bash (Git Bash on Windows), starting from
+`/` with an empty environment plus `PATH`, `HOME`, `SYSTEMROOT` and `CLAUDE_PROJECT_DIR`, so
+`BASH_ENV`, `NODE_OPTIONS`, exported functions and relative `PATH` entries don't reach it. It
+doesn't tell the agent to install, archive or complete anything.
+
+What it can't close: a branch's own `.claude/settings.json`. Claude Code applies a checked-out
+branch's project settings when a session starts there, so a branch can add a hook of its own,
+set `env` for the shell that launches every hook (`BASH_ENV`, `PATH`), or repoint
+`enabledPlugins` and `extraKnownMarketplaces` at other plugins. Read a branch's
+`.claude/settings.json` before opening Claude Code in its checkout.
+
 ### In cloud sessions
 
 Use one cloud environment for all sdd work: **Add cloud environment…**, then paste
@@ -52,8 +102,12 @@ and `/pickup`, for resuming work across a `/clear` or in a new session; `ci` add
 
 Every step is non-fatal and it always exits 0, because a failing setup script fails the session;
 problems show as `WARNING` lines in `/root/setup-script.log`. The default "Trusted" network level
-allows the access it needs. Each repository's npm packages are installed by its own SessionStart
-hook (below), not by the setup script, whose result is cached for the whole environment.
+allows the access it needs. It doesn't install a repository's npm packages (its result is cached
+for the whole environment), and nothing else does at session start, so a cloud session in a
+spec-driven repository starts without OpenSpec: the sdd scripts that need it fail, and
+`/opsx:*` is missing. Once you have read the branch, ask the session to run the
+[install step](#installing-the-pinned-openspec-cli); it never does so on its own initiative.
+Commands generated mid-session (`/opsx:*`) appear only in a new session.
 
 ## Decisions and learning mode
 
@@ -107,7 +161,7 @@ session:
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub CI only: posts commit statuses and the main-spec diff comment, when the settings ask. Inert on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
-| `scripts/sdd/session-start.sh` | plugin | SessionStart hook: `npm ci --ignore-scripts` when `node_modules` is stale and OpenSpec's skills generated, then one-line status (active changes to archive, learning mode) |
+| `scripts/sdd/session-start.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` when `node_modules` is older than the lock file, and OpenSpec's skills generated, then one-line status. Not a hook, despite its name, kept so `/start-work` finds it |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | `prepare` script: generates OpenSpec's skills from the pinned version, for the tools in the settings |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
@@ -124,8 +178,9 @@ the other files:
   `spec:pin`, `prepare`), and `"sdd": { "host": "azure-devops" }` on Azure DevOps. The one
   exception to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
   wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`;
-- `.claude/settings.json`: telemetry off, the plugin enabled, the SessionStart hook (added next
-  to any hooks the repo already has);
+- `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
+  hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
+  repository's own hooks are kept);
 - `.gitignore`;
 - `CLAUDE.md`: the import line.
 
@@ -277,6 +332,43 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.0
+
+Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you), then re-run
+`/sdd:init` in each repository, on a branch, and merge its PR. What changes:
+
+- **The session hook moves into the plugin, and only reports.** Before 0.5.0, `/sdd:init` added a
+  SessionStart hook to the repository's `.claude/settings.json` that ran the checkout's
+  `scripts/sdd/session-start.sh`, which ran `npm ci` from the checkout's lock file and then the
+  OpenSpec it installed. Opening Claude Code in a checkout of an unreviewed branch (a PR worktree
+  for `/deep-review pr <n>`, say) ran that branch's code on your machine, with your credentials,
+  before anyone read it. `--ignore-scripts` never prevented that. The plugin's own hook
+  ([above](#the-session-hook)) reads files and runs nothing from the checkout, and prints
+  nothing outside a spec-driven repository. Re-running `/sdd:init` removes the exact hook sdd
+  wrote from `.claude/settings.json`; any other SessionStart command that runs
+  `scripts/sdd/session-start.sh` is the repository's own, kept with a warning.
+- **Installing is a person's decision** ([above](#installing-the-pinned-openspec-cli)). A new
+  worktree, a cloud session, or a lock file that changed has no OpenSpec until someone installs
+  it; the `sdd:` line says so. `/start-work` still runs `scripts/sdd/session-start.sh` in a
+  checkout at the default branch's tip with nothing changed. `/sdd:init`'s own install is now
+  `npm install --ignore-scripts --include=dev` and then the skill setup.
+- **No sdd text tells the agent to run a plain `npm install` or `npm ci`.** The "OpenSpec is not
+  installed" errors of `openspec.sh`, `check-specs.sh`, `sdd-archive.sh` and `sdd-specs.mjs` give
+  the install step as a person's decision; a missing lock file is created with
+  `npm install --package-lock-only --ignore-scripts`, which installs nothing.
+- **No `sdd:` line tells the agent to run `/sdd:archive-pr`.** The hook and
+  `scripts/sdd/session-start.sh` name the active changes; the workflow's "Start clean" step still
+  says what to do about them.
+- `.claude/sdd-workflow.md`, `scripts/sdd/session-start.sh` and `scripts/sdd/setup-agent-skills.mjs`
+  describe the install step, and no longer say `--ignore-scripts` makes an unreviewed lock file
+  safe.
+
+Until a repository's re-init PR merges, its `.claude/settings.json` still carries the old hook, so
+a session there runs both, and the old one still runs the checkout's script. A branch cut before
+that merge keeps the old hook too, until it is updated from the default branch. While both run
+(in parallel), the old hook's `npm ci` rebuilds `node_modules` as the new one reads it, so the new
+one can report OpenSpec missing or not installed from the lock in a checkout that is installed.
 
 ## Upgrading to 0.4.11
 
@@ -450,7 +542,7 @@ Re-run `/sdd:init`. Then:
 - **Private repositories:** 0.1.0's `sdd-checks` couldn't fetch the merge commit, and failed on
   every PR without running a check. 0.2.0 fixes it.
 - **The session hook no longer runs install scripts.** If a project needs its dependencies'
-  install scripts, run `npm rebuild` (or `npm ci`) yourself once you trust the lock file.
+  install scripts, a person runs `npm rebuild` once they trust the lock file.
 - **Retiring a repository's own copies.** A repository with its own pin script, requirements
   check, main-spec diff or archive check can drop them once the new checks have run on a PR.
   Pins written by timzander.com's `spec:pin` are already in this format.

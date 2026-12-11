@@ -18,8 +18,10 @@
 #   Owned by the plugin, overwritten on every run (each says so at its top):
 #     scripts/sdd/*                     OpenSpec runner, archive and spec checks, base pins,
 #                                       settings, the GitHub CI reporter, the Azure DevOps
-#                                       archive-PR helpers, and the SessionStart hook
-#                                       (npm ci --ignore-scripts when stale, sdd status)
+#                                       archive-PR helpers, and session-start.sh, the
+#                                       setup a person (or /start-work, at the default
+#                                       branch's tip) runs: npm ci --ignore-scripts
+#                                       --include=dev, then the skills
 #     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md
 #     .github/workflows/sdd-checks.yml  the PR checks on GitHub (skipped with --no-ci)
 #     .azure-pipelines/sdd-checks.yml   the PR checks on Azure DevOps (skipped with --no-ci)
@@ -30,14 +32,24 @@
 #
 # And edits that only ever add: package.json (pinned OpenSpec, scripts, and sdd.host on Azure
 # DevOps or when --host is given),
-# .claude/settings.json (telemetry off, the plugin enabled, the SessionStart hook),
-# .gitignore, and
+# .claude/settings.json (telemetry off, the plugin enabled), .gitignore, and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
-# already set differently is kept and reported as a warning. The one removal: the
+# already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
-# deleted from CLAUDE.md, since running this is the owner's decision to use sdd. The one
-# rewrite: an npm script still set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7
-# is moved to `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
+# deleted from CLAUDE.md, since running this is the owner's decision to use sdd; and the
+# SessionStart hook sdd added to .claude/settings.json before 0.5.0, which ran the checkout's
+# scripts/sdd/session-start.sh, is deleted, since the plugin's own hook (hooks/hooks.json)
+# reports instead and runs nothing from the checkout. The one rewrite: an npm script still
+# set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
+# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
+#
+# Nothing installs the pinned OpenSpec CLI at session start: a person does, with
+# `npm ci --ignore-scripts --include=dev` then `node scripts/sdd/setup-agent-skills.mjs`, once
+# they have read the branch. This script's own install (skipped with --no-install) is
+# `npm install --ignore-scripts --include=dev`, which also brings the lock file in line with
+# the OpenSpec pin it just added, then the same skill setup. Neither runs a dependency's
+# install scripts; both run the OpenSpec the lock names, so run this only on a branch whose
+# package.json and package-lock.json you have read.
 #
 # Last line: `sdd-init: done` (with `, N warnings`), or `sdd-init: failed`.
 # Exit status: 0 done, 1 failed, 2 usage error.
@@ -297,8 +309,16 @@ fi
 if [ $install -eq 1 ]; then
     command -v npm >/dev/null || fail "npm is required (or pass --no-install)"
     echo "Installing the pinned OpenSpec CLI:"
-    OPENSPEC_TELEMETRY=0 npm install --no-audit --no-fund >/dev/null || fail "npm install failed"
-    note "npm install done"
+    # --ignore-scripts: no dependency's install scripts, and no `prepare`; the skills are
+    # generated explicitly instead, from the OpenSpec just installed.
+    OPENSPEC_TELEMETRY=0 npm install --ignore-scripts --include=dev --no-audit --no-fund >/dev/null \
+        || fail "npm install --ignore-scripts failed"
+    note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev): no install scripts ran, the repository's own included; if it needs them, a person runs \`npm rebuild\` once they trust the lock file"
+    if ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null; then
+        note "warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` here to see why"
+    else
+        note "ran OpenSpec's skill setup (setup-agent-skills.mjs, which skips in CI and without dev dependencies)"
+    fi
 fi
 
 if ! node scripts/sdd/sdd-config.mjs --root . --json >/dev/null 2>"$TMPDIR_INIT/config.err"; then
@@ -315,7 +335,7 @@ elif [ "$(node scripts/sdd/sdd-config.mjs --root . pins)" = true ] && [ -d opens
 fi
 
 if [ $ci -eq 1 ] && [ ! -f package-lock.json ]; then
-    note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; run \`npm install\` and commit it"
+    note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; create it with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it"
 fi
 
 # The other host's checks, from an earlier run or a move: they no longer run, or never could.

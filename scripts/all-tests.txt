@@ -49,7 +49,7 @@ start-work-smoke         | -       | bash plugins/start-work/scripts/test_start-
 start-work-origin-info   | -       | bash plugins/start-work/scripts/test_origin-info.sh
 
 # --- CI: test-sdd-scripts ---
-sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f" || exit 1; done; for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f" || exit 1; done
+sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/hooks/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f" || exit 1; done; for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/hooks/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f" || exit 1; done
 sdd-unit                 | node22  | node --test "plugins/sdd/scripts/unit/*.test.mjs"
 sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
 

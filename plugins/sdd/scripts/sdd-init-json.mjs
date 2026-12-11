@@ -1,19 +1,23 @@
 // JSON edits for sdd-init.sh. Adds what is missing and never overwrites a value the repo
-// already set: a different value is reported as a warning for the owner to reconcile. The one
-// exception: an npm script still holding the `bash scripts/sdd/...` value sdd itself wrote
-// before 0.4.7 is moved to `node scripts/sdd/bash.mjs ...` (printed as `updated ...`).
+// already set: a different value is reported as a warning for the owner to reconcile. The
+// exceptions undo what sdd itself wrote before: an npm script still holding the
+// `bash scripts/sdd/...` value of sdd before 0.4.7 is moved to `node scripts/sdd/bash.mjs ...`
+// (printed as `updated ...`), and the SessionStart hook sdd added to .claude/settings.json
+// before 0.5.0 is removed (printed as `removed ...`).
 //
 //   node sdd-init-json.mjs package  <package.json>  <openspec-version> [<host> [explicit|detected]]
 //       Records "sdd": { "host": <host> } for azure-devops, and for any host given explicitly
 //       (--host), so a later run without --host keeps it. github found by default isn't written.
 //   node sdd-init-json.mjs settings <settings.json> <marketplace-repo>
 //
-// Prints one line per edit (`added ...`, `updated ...`) or conflict (`warning: ...`).
+// Prints one line per edit (`added ...`, `updated ...`, `removed ...`) or conflict (`warning: ...`).
 // Exit status: 0 done, 2 usage error, 3 the file is not valid JSON.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 
 const [mode, file, arg, host = 'github', how = 'detected'] = process.argv.slice(2)
+// The SessionStart command sdd wrote into .claude/settings.json before 0.5.0 (removed below).
+const OLD_SESSION_HOOK = 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"'
 if (!['package', 'settings'].includes(mode) || !file || !arg || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
@@ -111,18 +115,54 @@ if (mode === 'package') {
     { source: { source: 'github', repo: arg } }, 'extraKnownMarketplaces["tzander-skills"]')
   ensure(section(data, 'enabledPlugins'), 'sdd@tzander-skills', true, 'enabledPlugins["sdd@tzander-skills"]')
 
-  // The SessionStart hook: added once, next to any hooks the repo already has.
-  const hooks = section(data, 'hooks')
-  if (!Array.isArray(hooks.SessionStart)) {
-    hooks.SessionStart = []
+  removeOldSessionHook(data)
+}
+
+// Before 0.5.0, sdd added a SessionStart hook here that ran the checkout's own
+// scripts/sdd/session-start.sh, which installed packages and ran OpenSpec from whatever branch
+// was checked out. The plugin's own hook (hooks/hooks.json) reports instead, so that entry is
+// removed: only the exact command sdd wrote, and the groups and keys it leaves empty. Any other
+// SessionStart command that mentions scripts/sdd/session-start.sh is the repository's own
+// (a wrapper, a compound command): kept, with a warning, since it still runs checkout code.
+function removeOldSessionHook(settings) {
+  const hooks = settings.hooks
+  if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks) || !Array.isArray(hooks.SessionStart)) {
+    return
   }
-  const present = JSON.stringify(hooks.SessionStart).includes('scripts/sdd/session-start.sh')
-  if (!present) {
-    hooks.SessionStart.push({
-      hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"' }],
-    })
-    console.log('added hooks.SessionStart (scripts/sdd/session-start.sh)')
+  const isHook = hook => hook !== null && typeof hook === 'object' && typeof hook.command === 'string'
+  const isOld = hook => isHook(hook) && hook.command.trim() === OLD_SESSION_HOOK
+  for (const group of hooks.SessionStart) {
+    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      if (isHook(hook) && !isOld(hook) && /scripts[\\/]sdd[\\/]session-start\.sh/.test(hook.command)) {
+        console.log(`warning: hooks.SessionStart command ${JSON.stringify(hook.command)} runs the checkout's scripts/sdd/session-start.sh, kept (sdd's own hook only reports now; a hook that runs checkout code at session start runs an unreviewed branch's code)`)
+      }
+    }
   }
+  let removed = 0
+  const groups = []
+  for (const group of hooks.SessionStart) {
+    if (group === null || typeof group !== 'object' || !Array.isArray(group.hooks)) {
+      groups.push(group)
+      continue
+    }
+    const kept = group.hooks.filter(x => !isOld(x))
+    removed += group.hooks.length - kept.length
+    if (kept.length > 0) {
+      groups.push(kept.length === group.hooks.length ? group : { ...group, hooks: kept })
+    }
+  }
+  if (removed === 0) {
+    return
+  }
+  if (groups.length > 0) {
+    hooks.SessionStart = groups
+  } else {
+    delete hooks.SessionStart
+  }
+  if (Object.keys(hooks).length === 0) {
+    delete settings.hooks
+  }
+  console.log('removed hooks.SessionStart (scripts/sdd/session-start.sh): the sdd plugin\'s own hook reports the repository\'s state now, and runs nothing from the checkout')
 }
 
 const out = JSON.stringify(data, null, 2) + '\n'

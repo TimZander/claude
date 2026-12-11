@@ -227,15 +227,18 @@ EOF
 $added
 EOF
 
-    local outside
-    outside="$(git diff --no-renames --name-only "$base" "$result" | grep -v '^openspec/' || true)"
+    # git's status apart from grep's: a failed diff must never read as "nothing outside".
+    local changed outside
+    changed="$(git diff --no-renames --name-only "$base" "$result")" \
+        || internal "git diff $base $result failed, so what the PR changes outside openspec/ is unknown"
+    outside="$(printf '%s\n' "$changed" | grep -v '^openspec/' || true)"
     if [ -n "$outside" ]; then
         problems="$problems$(printf '%s\n' "$outside" | sed 's/^/- changed outside openspec\/: /')"$'\n'
     fi
 
     if [ -z "$problems" ]; then
         if [ ! -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ]; then
-            internal "OpenSpec is not installed: run \`npm ci --ignore-scripts\` first"
+            internal "OpenSpec is not installed. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
         fi
         # The gate's notes (unfinished tasks) come back through their own file, never
         # through the problems, so no line in them can hide or stand in for a problem.
