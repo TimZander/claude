@@ -34,8 +34,7 @@ node -e '
   if (s.env.OPENSPEC_TELEMETRY !== "0") throw "telemetry"
   if (s.enabledPlugins["sdd@tzander-skills"] !== true) throw "enabled"
   if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"
-  const cmds = JSON.stringify(s.hooks.SessionStart)
-  if (!cmds.includes("$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh")) throw "session hook"
+  if (s.hooks !== undefined) throw "init wrote hooks into the repo: the plugin carries its own"
 ' "$r" || fail "package.json or settings.json content"
 pass "init sets up a fresh repo"
 
@@ -44,7 +43,6 @@ out="$(bash "$INIT" --repo "$r" --no-install)"
 if printf '%s\n' "$out" | grep -Eq '^  (added|updated|set) '; then echo "$out"; fail "second run changed files"; fi
 [ "$(grep -c 'sdd-workflow.md' "$r/CLAUDE.md")" = 1 ] || fail "import line duplicated"
 
-[ "$(grep -o 'session-start.sh' "$r/.claude/settings.json" | wc -l | tr -d ' ')" = 1 ] || fail "session hook duplicated"
 pass "init is idempotent"
 
 # --- sdd-init: removes an earlier opt-out ------------------------------------------
@@ -92,8 +90,38 @@ grep -q '"1.14.0"' "$r2/package.json" || fail "overwrote the repo's OpenSpec pin
 [ "$(cat "$r2/openspec/conventions.md")" = mine ] || fail "overwrote repo-owned conventions"
 head -n 1 "$r2/CLAUDE.md" | grep -q '# Mine' || fail "rewrote CLAUDE.md"
 grep -q '"echo mine"' "$r2/.claude/settings.json" || fail "dropped the repo's own SessionStart hook"
-grep -q 'session-start.sh' "$r2/.claude/settings.json" || fail "sdd hook not added next to the repo's own"
+grep -q 'session-start.sh' "$r2/.claude/settings.json" && fail "init added a hook that runs the checkout's session-start.sh"
 echo tampered > "$r2/.claude/sdd-workflow.md"
 out="$(bash "$INIT" --repo "$r2" --no-install)"
 printf '%s\n' "$out" | grep -q 'updated .claude/sdd-workflow.md' || fail "owned file not restored"
 pass "init keeps repo values and restores plugin files"
+
+# --- sdd-init: removes the pre-0.5.0 SessionStart hook, keeps the repo's own -----------
+old='bash \"$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh\"'
+r3="$(fresh_repo)"
+mkdir -p "$r3/.claude"
+cat > "$r3/.claude/settings.json" <<JSON
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo mine"},{"type":"command","command":"$old"}]},
+ {"matcher":"startup","hooks":[{"type":"command","command":"$old"}]}],
+ "Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]}}
+JSON
+out="$(bash "$INIT" --repo "$r3" --no-install)"
+printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart (scripts/sdd/session-start.sh)' || { echo "$out"; fail "init did not report removing the old hook"; }
+node -e '
+  const s = require(process.argv[1] + "/.claude/settings.json")
+  const want = { SessionStart: [{ hooks: [{ type: "command", command: "echo mine" }] }], Stop: [{ hooks: [{ type: "command", command: "echo stop" }] }] }
+  if (JSON.stringify(s.hooks) !== JSON.stringify(want)) throw JSON.stringify(s.hooks)
+' "$r3" || fail "init removed more or less than the old hook"
+out="$(bash "$INIT" --repo "$r3" --no-install)"
+if printf '%s\n' "$out" | grep -q 'removed hooks'; then echo "$out"; fail "second run removed something again"; fi
+# Only the old hook: its group, SessionStart and hooks all go; other settings stay.
+r4="$(fresh_repo)"
+mkdir -p "$r4/.claude"
+printf '{"env":{"X":"1"},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' "$old" > "$r4/.claude/settings.json"
+bash "$INIT" --repo "$r4" --no-install >/dev/null
+node -e '
+  const s = require(process.argv[1] + "/.claude/settings.json")
+  if ("hooks" in s) throw "hooks left: " + JSON.stringify(s.hooks)
+  if (s.env.X !== "1") throw "env lost"
+' "$r4" || fail "init left an empty hooks object, or dropped other settings"
+pass "init removes the pre-0.5.0 SessionStart hook, keeps the repo's own hooks and drops what it empties"

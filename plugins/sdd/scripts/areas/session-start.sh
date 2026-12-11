@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sdd smoke test, area session-start: session-start.sh: npm ci only when stale, status lines, never fails.
+# sdd smoke test, area session-start: scripts/sdd/session-start.sh, the install step a person runs
+# (no longer a hook): npm ci only when stale, status lines, never fails.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh session-start
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"

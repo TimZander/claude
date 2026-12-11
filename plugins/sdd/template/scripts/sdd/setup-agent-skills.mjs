@@ -1,8 +1,9 @@
 // Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 // Generates OpenSpec's agent skills and commands from the pinned OpenSpec version, for the
 // tools in package.json's "sdd": { "tools": [...] } (default ["claude"]; see sdd-config.mjs).
-// Runs as the `prepare` script on `npm install`, and from the SessionStart hook after it
-// installs; skipped in CI and when dev dependencies are absent.
+// Runs as the `prepare` script on `npm install`, and by hand after `npm ci --ignore-scripts`
+// (as scripts/sdd/session-start.sh does); skipped in CI and when dev dependencies are absent.
+// It runs the OpenSpec the lock file installed, so run it only once you have read the lock.
 // The generated files are gitignored and never edited.
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'

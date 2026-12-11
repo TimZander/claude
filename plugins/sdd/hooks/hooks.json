@@ -1,0 +1,15 @@
+{
+  "description": "sdd: report the repository's spec-driven state at session start. Reads files only: it installs nothing and runs nothing from the checkout.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-report.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

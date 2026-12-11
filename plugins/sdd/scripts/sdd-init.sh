@@ -18,8 +18,9 @@
 #   Owned by the plugin, overwritten on every run (each says so at its top):
 #     scripts/sdd/*                     OpenSpec runner, archive and spec checks, base pins,
 #                                       settings, the GitHub CI reporter, the Azure DevOps
-#                                       archive-PR helpers, and the SessionStart hook
-#                                       (npm ci --ignore-scripts when stale, sdd status)
+#                                       archive-PR helpers, and session-start.sh, the
+#                                       setup a person (or /start-work, at the default
+#                                       branch's tip) runs: npm ci --ignore-scripts, skills
 #     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md
 #     .github/workflows/sdd-checks.yml  the PR checks on GitHub (skipped with --no-ci)
 #     .azure-pipelines/sdd-checks.yml   the PR checks on Azure DevOps (skipped with --no-ci)
@@ -30,14 +31,21 @@
 #
 # And edits that only ever add: package.json (pinned OpenSpec, scripts, and sdd.host on Azure
 # DevOps or when --host is given),
-# .claude/settings.json (telemetry off, the plugin enabled, the SessionStart hook),
-# .gitignore, and
+# .claude/settings.json (telemetry off, the plugin enabled), .gitignore, and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
-# already set differently is kept and reported as a warning. The one removal: the
+# already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
-# deleted from CLAUDE.md, since running this is the owner's decision to use sdd. The one
-# rewrite: an npm script still set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7
-# is moved to `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
+# deleted from CLAUDE.md, since running this is the owner's decision to use sdd; and the
+# SessionStart hook sdd added to .claude/settings.json before 0.5.0, which ran the checkout's
+# scripts/sdd/session-start.sh, is deleted, since the plugin's own hook (hooks/hooks.json)
+# reports instead and runs nothing from the checkout. The one rewrite: an npm script still
+# set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
+# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
+#
+# Nothing installs the pinned OpenSpec CLI at session start: a person does, with
+# `npm ci --ignore-scripts` then `node scripts/sdd/setup-agent-skills.mjs`, once they have
+# read the branch. This script's own `npm install` (skipped with --no-install) is that step,
+# for the repository the owner is setting up.
 #
 # Last line: `sdd-init: done` (with `, N warnings`), or `sdd-init: failed`.
 # Exit status: 0 done, 1 failed, 2 usage error.
@@ -280,6 +288,10 @@ Guidance for agents working in this repository.
 ## Spec-driven workflow
 
 $import
+
+Setup is a person's step, never a session's: nothing installs at session start. Once you have
+read the branch's \`package.json\`, \`package-lock.json\` and \`scripts/sdd/\`, run
+\`npm ci --ignore-scripts\` and then \`node scripts/sdd/setup-agent-skills.mjs\` in the checkout.
 
 ## Project
 
