@@ -16,6 +16,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 
 const [mode, file, arg, host = 'github', how = 'detected'] = process.argv.slice(2)
+// The SessionStart command sdd wrote into .claude/settings.json before 0.5.0 (removed below).
+const OLD_SESSION_HOOK = 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"'
 if (!['package', 'settings'].includes(mode) || !file || !arg || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
@@ -122,7 +124,6 @@ if (mode === 'package') {
 // removed: only the exact command sdd wrote, and the groups and keys it leaves empty. Any other
 // SessionStart command that mentions scripts/sdd/session-start.sh is the repository's own
 // (a wrapper, a compound command): kept, with a warning, since it still runs checkout code.
-const OLD_SESSION_HOOK = 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"'
 function removeOldSessionHook(settings) {
   const hooks = settings.hooks
   if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks) || !Array.isArray(hooks.SessionStart)) {
