@@ -25,7 +25,7 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' |
 [ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
-# Only plugin-owned files change: settings, CLAUDE.md, .gitignore and the workflow don't, and
+# Only plugin-owned files change: CLAUDE.md, .gitignore and the workflow don't, and
 # package.json only where 0.4.7 moves sdd's own npm scripts to bash.mjs.
 # (The stand-in above is this installer, so its package.json has nothing to move.)
 if ! git -C "$ru" diff --quiet -- package.json; then
@@ -40,10 +40,21 @@ node -e '
   if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
     ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts to bash.mjs"
 fi
-changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|package\.json$)' || true)"
+# .claude/settings.json only where 0.5.0 removes the SessionStart hook sdd added before it.
+if ! git -C "$ru" diff --quiet -- .claude/settings.json; then
+    printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart (scripts/sdd/session-start.sh)' || { echo "$out"; fail "settings.json changed without the old hook's removal"; }
+    git -C "$ru" show HEAD:.claude/settings.json > "$TMP_ROOT/ru-settings-before.json"
+node -e '
+  const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
+  if (!JSON.stringify(before.hooks).includes("scripts/sdd/session-start.sh")) { throw new Error("the 0.3.6 settings had no sdd hook") }
+  delete before.hooks
+  if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("settings.json changed beyond the old hook") }
+    ' "$TMP_ROOT/ru-settings-before.json" "$ru/.claude/settings.json" || fail "the upgrade changed settings.json beyond removing the old hook"
+fi
+changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|\.claude/settings\.json$|package\.json$)' || true)"
 [ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
 [ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"
-pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed"
+pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed, and its old session hook removed"
 
 # A repository set up by 0.3.6 whose origin is Azure Repos moves to Azure DevOps, with a warning;
 # with GitHub-only settings, it is refused rather than left with settings every script rejects.
