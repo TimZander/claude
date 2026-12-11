@@ -197,6 +197,7 @@ if ln -s /dev/zero "$TMP_ROOT/linkprobe" 2>/dev/null && [ -L "$TMP_ROOT/linkprob
     timed "$g"
     printf '%s\n' "$out" | grep -q "sdd-version is missing or unreadable" || { echo "$out"; fail "a symlinked sdd-version was read"; }
     rm "$g/CLAUDE.md" && mv "$g/CLAUDE.md.real" "$g/CLAUDE.md"
+    rm "$g/.claude/sdd-version" && echo "$VERSION" > "$g/.claude/sdd-version"
     for f in package-lock.json node_modules/.package-lock.json node_modules/@fission-ai/openspec/package.json; do
         mv "$g/$f" "$g/$f.real" && ln -s /dev/zero "$g/$f"
         timed "$g"

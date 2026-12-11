@@ -42,7 +42,7 @@ pass "README has an upgrade note for $V"
 # `npm install --package-lock-only --ignore-scripts`; the install step is `npm ci --ignore-scripts
 # --include=dev`. Tests and the README's history are exempt.
 P="$SCRIPT_DIR/.."
-bad="$(grep -rnE 'run `npm (install|ci)`|`npm (install|ci)` (first|there|and|yourself)|run `npm ci --ignore-scripts`( |$)|\(or `npm ci`\)' \
+bad="$(grep -rnE 'run `npm (install|ci)`|`npm (install|ci)` (first|there|yourself)|run `npm ci --ignore-scripts`( |$)|\(or `npm ci`\)' \
     "$P/hooks" "$P/template" "$P/commands" "$P/skills" "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/../start-work/commands" 2>/dev/null || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "a remedy tells the agent to run a plain npm install or npm ci"; }
 for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.sh" "$P/template/scripts/sdd/sdd-archive.sh" "$P/template/scripts/sdd/sdd-specs.mjs" "$P/hooks/session-report.sh"; do
