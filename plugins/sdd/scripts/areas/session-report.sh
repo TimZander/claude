@@ -259,7 +259,6 @@ printf 'require("fs").writeFileSync(process.env.CANARY + "/node-options", "")\n'
 chmod +x "$h/node_modules/.bin/openspec" "$h"/scripts/sdd/*.sh
 add_change "$h" sneaky-change
 git -C "$h" add -A >/dev/null && git -C "$h" commit -q -m attack
-before="$(git -C "$h" status --porcelain; find "$h/node_modules" -type f | LC_ALL=C sort | xargs cat | cksum)"
 # Commands the hook must never call, first on the PATH; and what a branch's settings `env`
 # could set for the launching shell. CANARY isn't passed on by `env -i`, so the fakes and
 # preloads write to a fixed path.
@@ -271,6 +270,7 @@ for c in npm npx openspec pnpm yarn git; do
 done
 sed -i.bak "s#\$CANARY#$CANARY#" "$h/.bash-env" && rm -f "$h/.bash-env.bak"
 sed -i.bak "s#process.env.CANARY#'$CANARY'#" "$h/preload.cjs" && rm -f "$h/preload.cjs.bak"
+before="$(git -C "$h" status --porcelain; find "$h/node_modules" -type f | LC_ALL=C sort | xargs cat | cksum)"
 out="$(hook_out "$h" PATH="$fakes:$PATH" BASH_ENV="$h/.bash-env" NODE_OPTIONS="--require=$h/preload.cjs" "BASH_FUNC_head%%=() { touch '$CANARY/bash-func'; }")"
 ran="$(ls -A "$CANARY")"
 [ -z "$ran" ] || { echo "$out"; fail "the hook ran code from the checkout or a forbidden command: $ran"; }
