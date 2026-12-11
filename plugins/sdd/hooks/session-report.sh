@@ -16,10 +16,10 @@
 #     install-state.mjs, the one parser, reads at most 16 MiB a file and is stopped after 8
 #     seconds, so a branch can't stall a session start (Claude Code's own limit is 15 seconds);
 #   - change folder names are printed only when they are plain names, marked as names.
-# The only programs it runs are this plugin's own (this script, install-state.mjs under node),
-# a few text tools (head, tr, sed, grep, mktemp, sleep)
-# and `git ls-files`, to tell whether node_modules is committed. Installing is a person's
-# decision (README, "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
+# Besides its own scripts (this one, install-state.mjs under node) it runs only text tools
+# (head, tr, sed, grep, mktemp, sleep) and `git ls-files`, to tell whether node_modules is
+# committed. Installing is a person's decision (README, "Installing the pinned OpenSpec
+# CLI"); the lines below say how, as facts.
 #
 # What it reports, for a spec-driven repository (.claude/sdd-workflow.md at the top of the git
 # checkout that holds the folder; for anything else it prints nothing):

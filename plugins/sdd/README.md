@@ -66,7 +66,7 @@ with npm's install record, as `sdd-azure.mjs installed` does), with the install 
 from the folder and marked as folder names; and learning mode.
 
 It reads files and runs nothing from the checkout: no npm, nothing in `node_modules`, no script in
-`scripts/sdd/`, no OpenSpec; besides its own scripts, the one program it runs is `git ls-files`.
+`scripts/sdd/`, no OpenSpec; besides its own scripts it runs only text tools and `git ls-files`.
 It reads only regular files, never through a symlink, and at most a fixed size (16 MiB for the
 JSON it parses), and its parser is stopped after 8 seconds, so a branch can't stall a session
 start; Claude Code's own limit is 15 seconds. It runs in bash (Git Bash on Windows), starting from
