@@ -26,7 +26,7 @@ ss() { CI= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/session-start.sh" "$r6"; }
 
 : > "$NPM_LOG"
 out="$(NPM_FAILS=1 ss)" || fail "session-start exited non-zero when npm failed"
-printf '%s\n' "$out" | grep -q 'warning: `npm ci --ignore-scripts` failed' || { echo "$out"; fail "npm failure not reported"; }
+printf '%s\n' "$out" | grep -qF 'warning: `npm ci --ignore-scripts --include=dev` failed; a person runs it in this checkout to see why.' || { echo "$out"; fail "npm failure not reported"; }
 install_stub "$r6"
 export STUB_INIT_LOG="$TMP_ROOT/init.log"
 : > "$STUB_INIT_LOG"

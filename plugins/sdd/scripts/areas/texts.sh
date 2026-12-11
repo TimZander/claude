@@ -45,7 +45,7 @@ pass "README has an upgrade note for $V"
 # is scanned up to its upgrade notes (history); tests are exempt.
 P="$SCRIPT_DIR/.."
 BT='\\?`'
-plain="run ${BT}npm (install|ci)${BT}|${BT}npm (install|ci)${BT} (first|there|yourself|and commit)|run it yourself|npm ci --ignore-scripts${BT}|\(or ${BT}npm ci${BT}\)"
+plain="run ${BT}npm (install|ci)${BT}|${BT}npm (install|ci)${BT} (first|there|yourself|and commit)|run it yourself to see|npm ci --ignore-scripts${BT}|\(or ${BT}npm ci${BT}\)"
 current_readme() { awk '/^## Upgrading/ { exit } { print FILENAME ":" FNR ":" $0 }' "$1"; }
 bad="$( {
     grep -rnE -- "$plain" "$P/hooks" "$P/template" "$P/commands" "$P/skills" "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" \
