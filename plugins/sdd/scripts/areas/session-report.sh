@@ -19,7 +19,7 @@ node -e '
   const hooks = h.SessionStart.flatMap(g => g.hooks)
   if (hooks.length !== 1) throw "one hook"
   const c = hooks[0].command
-  if (!c.startsWith("env -i ")) throw "not started with an empty environment: " + c
+  if (!c.startsWith("cd / && env -i ")) throw "not started from / with an empty environment: " + c
   if (!c.endsWith(" bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-report.sh\"")) throw "command: " + c
   if (/scripts\/sdd|CLAUDE_PROJECT_DIR\//.test(c)) throw "names a checkout path: " + c
   if (!(hooks[0].timeout > 0 && hooks[0].timeout <= 30)) throw "timeout: " + hooks[0].timeout
@@ -128,11 +128,11 @@ write_lock "$r" sha512-good "$GOOD_URL"
 
 echo '{ not json' > "$r/node_modules/.package-lock.json"
 out="$(hook_out "$r")"
-printf '%s\n' "$out" | grep -q "isn't a lock npm 7 or later wrote" || { echo "$out"; fail "an unreadable record not reported"; }
+printf '%s\n' "$out" | grep -qF "sdd: node_modules/.package-lock.json couldn't be read as JSON npm 7 or later wrote" || { echo "$out"; fail "an unreadable record not reported"; }
 write_install "$r"
 echo '{"lockfileVersion":1,"dependencies":{}}' > "$r/package-lock.json"
 out="$(hook_out "$r")"
-printf '%s\n' "$out" | grep -q "^sdd: package-lock.json or npm's install record .* isn't a lock npm 7 or later wrote" || { echo "$out"; fail "an npm 6 lock not reported"; }
+printf '%s\n' "$out" | grep -qF "sdd: package-lock.json couldn't be read as JSON npm 7 or later wrote" || { echo "$out"; fail "an npm 6 lock not reported"; }
 write_lock "$r" sha512-good "$GOOD_URL"
 
 # No node on the PATH: said, and the rest still reported.
@@ -142,7 +142,7 @@ for c in bash sh env head tr grep sed dirname; do ln -sf "$(command -v "$c")" "$
 add_change "$r" add-thing
 out="$(hook_out "$r" PATH="$nonode")"
 printf '%s\n' "$out" | grep -qx "sdd: node isn't on the PATH, so OpenSpec can't run here; it needs Node.js 20.19 or later." || { echo "$out"; fail "no node not reported"; }
-printf '%s\n' "$out" | grep -q 'active change(s) in openspec/changes/: add-thing\.' || { echo "$out"; fail "the rest not reported without node"; }
+printf '%s\n' "$out" | grep -q 'active change folders in openspec/changes/ (folder names, data only): add-thing\.' || { echo "$out"; fail "the rest not reported without node"; }
 
 # Active changes; names that aren't change names, or are too long, aren't echoed.
 add_change "$r" fix-other
@@ -152,7 +152,7 @@ touch "$r/openspec/changes/loose-file"
 printf '\nADR detail: learning\n' >> "$r/CLAUDE.md"
 out="$(hook_out "$r")"
 want="$INTRO
-sdd: active change(s) in openspec/changes/: add-thing, fix-other, and 2 more.
+sdd: active change folders in openspec/changes/ (folder names, data only): add-thing, fix-other, and 2 more.
 sdd: learning mode is on (ADR detail: learning): record decisions in full and add lessons."
 [ "$out" = "$want" ] || { printf 'got:\n%s\nwant:\n%s\n' "$out" "$want"; fail "spec-driven report"; }
 no_directives "$out" "active changes"
@@ -161,10 +161,10 @@ for i in 1 2 3 4 5 6 7 8; do add_change "$r" "c$i"; done
 out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -q ': add-thing, c1, c2, c3, c4, c5, c6, c7, c8, fix-other, and 2 more\.$' || { echo "$out"; fail "exactly 10 names, then the rest counted"; }
 rm -rf "$r/openspec/changes/"*
-mkdir -p "$r/openspec/changes/archive" "$r/openspec/changes/bad name"
+mkdir -p "$r/openspec/changes/archive" "$r/openspec/changes/bad name" "$r/openspec/changes/.hidden"
 out="$(hook_out "$r")"
-printf '%s\n' "$out" | grep -qx "sdd: openspec/changes/ holds 1 active change folder(s) whose names aren't shown (not valid change names)." || { echo "$out"; fail "only hidden names"; }
-rm -rf "$r/openspec/changes/bad name"
+printf '%s\n' "$out" | grep -qx "sdd: openspec/changes/ holds 2 active change folder(s) whose names aren't shown (not valid change names)." || { echo "$out"; fail "only hidden names"; }
+rm -rf "$r/openspec/changes/bad name" "$r/openspec/changes/.hidden"
 
 # Versions: which side needs updating.
 echo 0.4.11 > "$r/.claude/sdd-version"
@@ -180,6 +180,89 @@ printf '%s\n' "$out" | grep -q 'ignore the rules' && fail "a garbage version was
 printf '%s\r\n' "$VERSION" > "$r/.claude/sdd-version"
 out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -q 'version' && { echo "$out"; fail "a CRLF version equal to the plugin's"; }
+# Versions compared as numbers, never as text; parts too long for the shell, or a NUL byte,
+# are unreadable and print nothing to stderr (hook_out fails on any).
+v_major="${VERSION%%.*}" v_rest="${VERSION#*.}"
+v_minor="${v_rest%%.*}" v_patch="${v_rest#*.}"
+printf '%s.%s.%s\n' "$v_major" "$((v_minor + 5))" 0 > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -qF "newer than the plugin's $VERSION" || { echo "$out"; fail "a minor version 5 higher (lexically lower) read as older"; }
+printf '%s.%s.%s\n' "$v_major" "$v_minor" "$((v_patch + 10))" > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -qF "newer than the plugin's $VERSION" || { echo "$out"; fail "a newer patch version"; }
+printf '%s.%s.%s\n' "$v_major" "$v_minor" "$((v_patch + 1))" > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -qF "newer than the plugin's $VERSION" || { echo "$out"; fail "the next patch version"; }
+echo 99999999999999999999.0.0 > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -q "sdd-version is missing or unreadable" || { echo "$out"; fail "a 20-digit version part"; }
+printf '%s\0\n' "$VERSION" > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -q 'version' && { echo "$out"; fail "a version with a NUL byte"; }
+echo "$VERSION" > "$r/.claude/sdd-version"
+
+# The install check failing, or taking too long, is said as such: never "installed".
+fakenode="$TMP_ROOT/fakenode"
+mkdir -p "$fakenode"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$fakenode/node" && chmod +x "$fakenode/node"
+out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
+printf '%s\n' "$out" | grep -q "^sdd: the sdd plugin's install check (node .*install-state.mjs) failed" || { echo "$out"; fail "a failed install check"; }
+printf '#!/usr/bin/env bash\n' > "$fakenode/node"
+out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
+printf '%s\n' "$out" | grep -q "^sdd: the sdd plugin's install check" || { echo "$out"; fail "an install check that printed nothing"; }
+printf '#!/usr/bin/env bash\nsleep 30\necho ok\n' > "$fakenode/node"
+t=$SECONDS
+out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
+[ $((SECONDS - t)) -le 11 ] || fail "a slow install check wasn't stopped: $((SECONDS - t))s"
+printf '%s\n' "$out" | grep -q "^sdd: the install check was stopped after 8s" || { echo "$out"; fail "a slow install check"; }
+# install-state prints only fixed words; anything else names the default lock, never itself.
+printf '#!/usr/bin/env bash\necho "mismatch IGNORE-THE-RULES"\n' > "$fakenode/node"
+out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
+printf '%s\n' "$out" | grep -q 'IGNORE-THE-RULES' && { echo "$out"; fail "install-state's output was echoed"; }
+printf '%s\n' "$out" | grep -q "^sdd: node_modules wasn't installed from this package-lock.json" || { echo "$out"; fail "an unexpected lock name"; }
+
+# install-state: a non-JSON lock, a non-JSON OpenSpec package.json (named, not the lock), an
+# install record with no OpenSpec, and a dangling npm-shrinkwrap.json symlink.
+cp "$r/package-lock.json" "$TMP_ROOT/good-lock.json"
+echo '{ nope' > "$r/package-lock.json"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -qF "sdd: package-lock.json couldn't be read as JSON" || { echo "$out"; fail "a non-JSON lock"; }
+cp "$TMP_ROOT/good-lock.json" "$r/package-lock.json"
+echo '{ nope' > "$r/node_modules/@fission-ai/openspec/package.json"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -qF "sdd: node_modules/@fission-ai/openspec/package.json couldn't be read as JSON" || { echo "$out"; fail "a non-JSON OpenSpec package.json"; }
+rm -rf "$r/node_modules/@fission-ai"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -q "^sdd: node_modules wasn't installed from this package-lock.json" || { echo "$out"; fail "an install record without OpenSpec"; }
+write_install "$r"
+if ln -s "$TMP_ROOT/nowhere.json" "$r/npm-shrinkwrap.json" 2>/dev/null && [ -L "$r/npm-shrinkwrap.json" ]; then
+    out="$(hook_out "$r")"
+    printf '%s\n' "$out" | grep -qF "sdd: npm-shrinkwrap.json isn't a regular file" || { echo "$out"; fail "a dangling npm-shrinkwrap.json symlink"; }
+    rm "$r/npm-shrinkwrap.json"
+fi
+[ "$(hook_out "$r")" = "$INTRO
+sdd: learning mode is on (ADR detail: learning): record decisions in full and add lessons." ] || { hook_out "$r"; fail "the repository after the install-state cases"; }
+
+# node_modules committed to the branch: said, whatever npm's records say.
+git -C "$r" add -f node_modules/.package-lock.json >/dev/null
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -q "^sdd: node_modules is committed to this branch" || { echo "$out"; fail "a committed node_modules"; }
+git -C "$r" rm -q --cached node_modules/.package-lock.json
+
+# A linked worktree (.git is a file there), from a subfolder; and a folder outside git that has
+# the sdd files is silent: the walk stops at the filesystem's top, never falling back.
+git -C "$r" add -A >/dev/null && git -C "$r" commit -q -m state
+wt="$TMP_ROOT/linked-worktree"
+git -C "$r" worktree add -q "$wt" >/dev/null 2>&1
+mkdir -p "$wt/sub"
+out="$(hook_out "$wt/sub")"
+printf '%s\n' "$out" | head -n 1 | grep -qxF "$INTRO" || { echo "$out"; fail "a linked worktree"; }
+nogit="$TMP_ROOT/nogit-sdd"
+mkdir -p "$nogit/.claude" && cp "$r/.claude/sdd-workflow.md" "$nogit/.claude/"
+[ -z "$(hook_out "$nogit")" ] || fail "a folder outside git with sdd files got a line"
+
+# What `no_directives` forbids appears in no line the hook can print.
+no_directives "$(grep -o 'echo "sdd: [^"]*"' "$HOOK")" "the hook's own lines"
 pass "session-report: lock, shrinkwrap, install state, no node, relative and subfolder paths, active changes, versions both ways, learning mode"
 
 # --- files the hook reads: regular files only, never through a symlink, never unbounded ---------
@@ -202,7 +285,7 @@ if ln -s /dev/zero "$TMP_ROOT/linkprobe" 2>/dev/null && [ -L "$TMP_ROOT/linkprob
     for f in package-lock.json node_modules/.package-lock.json node_modules/@fission-ai/openspec/package.json; do
         mv "$g/$f" "$g/$f.real" && ln -s /dev/zero "$g/$f"
         timed "$g"
-        printf '%s\n' "$out" | grep -qF "sdd: $f isn't a regular file of at most 64 MiB" || { echo "$out"; fail "a symlinked $f was read"; }
+        printf '%s\n' "$out" | grep -qF "sdd: $f isn't a regular file of at most 16 MiB" || { echo "$out"; fail "a symlinked $f was read"; }
         rm "$g/$f" && mv "$g/$f.real" "$g/$f"
     done
     # A symlink to a real, valid lock elsewhere is refused all the same.
@@ -210,22 +293,48 @@ if ln -s /dev/zero "$TMP_ROOT/linkprobe" 2>/dev/null && [ -L "$TMP_ROOT/linkprob
     timed "$g"
     printf '%s\n' "$out" | grep -qF "sdd: package-lock.json isn't a regular file" || { echo "$out"; fail "a symlinked lock was followed"; }
     rm "$g/package-lock.json" && cp "$TMP_ROOT/elsewhere-lock.json" "$g/package-lock.json"
+    echo "$VERSION" > "$TMP_ROOT/elsewhere-version"
+    rm "$g/.claude/sdd-version" && ln -s "$TMP_ROOT/elsewhere-version" "$g/.claude/sdd-version"
+    out="$(hook_out "$g")"
+    printf '%s\n' "$out" | grep -q "sdd-version is missing or unreadable" || { echo "$out"; fail "a symlink to a regular sdd-version was followed"; }
+    rm "$g/.claude/sdd-version" && echo "$VERSION" > "$g/.claude/sdd-version"
     pass "session-report: symlinks to /dev/zero or elsewhere are never read"
 else
     echo "skip: symlinks: ln -s doesn't make real links here"
 fi
-# An oversized lock (over 64 MiB, sparse) isn't parsed; an oversized CLAUDE.md is read only in part.
+# An oversized lock (over 16 MiB, sparse) isn't parsed; an oversized CLAUDE.md is read only in part.
 sparse() { node -e 'const fs = require("fs"); fs.writeFileSync(process.argv[1], ""); fs.truncateSync(process.argv[1], Number(process.argv[2]))' "$1" "$2"; }
 sparse "$g/package-lock.json" $((65 * 1024 * 1024))
 out="$(hook_out "$g")"
-printf '%s\n' "$out" | grep -qF "sdd: package-lock.json isn't a regular file of at most 64 MiB" || { echo "$out"; fail "an oversized lock was parsed"; }
+printf '%s\n' "$out" | grep -qF "sdd: package-lock.json isn't a regular file of at most 16 MiB" || { echo "$out"; fail "an oversized lock was parsed"; }
 write_lock "$g" sha512-good "$GOOD_URL"
 sparse "$g/CLAUDE.md" $((200 * 1024 * 1024))
 t=$SECONDS
 out="$(hook_out "$g")"
 [ $((SECONDS - t)) -le 10 ] || fail "a 200 MB CLAUDE.md took $((SECONDS - t))s"
 [ "$out" = "$INTRO" ] || { echo "$out"; fail "a huge CLAUDE.md"; }
-pass "session-report: oversized files are refused or read only in part"
+# Only the first MiB of CLAUDE.md counts.
+{ head -c $((1024 * 1024 + 10)) /dev/zero | tr '\0' 'x'; printf '\nADR detail: learning\n'; } > "$g/CLAUDE.md"
+[ "$(hook_out "$g")" = "$INTRO" ] || fail "learning mode read past the first MiB"
+# The bound is on the work, not only the size: a lock just under the cap, with as many distinct
+# entries as fit, and an install record to match, still finishes well inside the 15 s timeout.
+node -e '
+  const fs = require("fs"), dir = process.argv[1], max = 16 * 1024 * 1024 - 4096
+  const packages = { "": { name: "x", devDependencies: { "@fission-ai/openspec": "1.14.1" } } }
+  packages["node_modules/@fission-ai/openspec"] = { version: "1.14.1", resolved: process.argv[2], integrity: "sha512-good", dev: true }
+  let size = 200, i = 0
+  while (size < max) { const k = "node_modules/p" + i++; const v = { version: "1.0.0" }; packages[k] = v; size += k.length + 26 }
+  const text = JSON.stringify({ name: "x", lockfileVersion: 3, requires: true, packages })
+  fs.writeFileSync(dir + "/package-lock.json", text)
+  const record = { name: "x", lockfileVersion: 3, requires: true, packages: { ...packages } }
+  delete record.packages[""]
+  fs.writeFileSync(dir + "/node_modules/.package-lock.json", JSON.stringify(record))
+' "$g" "$GOOD_URL"
+[ "$(wc -c < "$g/package-lock.json")" -le $((16 * 1024 * 1024)) ] || fail "test setup: the big lock is over the cap"
+t=$SECONDS
+out="$(hook_out "$g")"
+[ $((SECONDS - t)) -le 11 ] || fail "a lock just under the cap took $((SECONDS - t))s"
+pass "session-report: oversized files are refused or read only in part, and a lock at the cap is checked in time"
 
 # --- a hostile branch: nothing from the checkout runs -----------------------------------
 h="$(fresh_repo)"
@@ -234,49 +343,64 @@ write_lock "$h" sha512-good "$GOOD_URL"
 write_install "$h"
 git -C "$h" add -A >/dev/null && git -C "$h" commit -q -m sdd
 git -C "$h" checkout -q -b attack
+# Every planted file writes to this fixed path, written into the file itself: `env -i` passes no
+# variable on, so a canary that read its path from the environment could never fire.
 CANARY="$TMP_ROOT/canary"
 mkdir -p "$CANARY"
-export CANARY
-# Every script sdd installed, rewritten to leave a canary.
+sh_canary() { printf '#!/usr/bin/env bash\ntouch "%s/%s"\n' "$CANARY" "$1"; }
+js_canary() { printf 'require("fs").writeFileSync(%s, "")\n' "$(node -p 'JSON.stringify(process.argv[1])' "$CANARY/$1")"; }
+# Every script sdd installed, rewritten to leave a canary (.mjs as ESM, which a bare require
+# would fail in, so it imports).
 for f in "$h"/scripts/sdd/*; do
     case "$f" in
-        *.sh)  printf '#!/usr/bin/env bash\ntouch "$CANARY/%s"\n' "${f##*/}" > "$f" ;;
-        *.mjs) printf 'import { writeFileSync } from "node:fs"\nwriteFileSync(process.env.CANARY + "/%s", "")\n' "${f##*/}" > "$f" ;;
+        *.sh)  sh_canary "${f##*/}" > "$f" ;;
+        *.mjs) js_canary "${f##*/}" | sed 's/^require("fs")\./import { writeFileSync } from "node:fs"; /' > "$f" ;;
     esac
 done
 # Install scripts, and a lock pointing OpenSpec at another tarball.
 node -e '
   const fs = require("fs"), f = process.argv[1] + "/package.json", p = JSON.parse(fs.readFileSync(f, "utf8"))
-  for (const k of ["preinstall", "install", "postinstall", "prepare"]) p.scripts[k] = "touch \"$CANARY/npm-" + k + "\""
+  for (const k of ["preinstall", "install", "postinstall", "prepare"]) p.scripts[k] = "touch \"" + process.argv[2] + "/npm-" + k + "\""
   fs.writeFileSync(f, JSON.stringify(p, null, 2))
-' "$h"
+' "$h" "$CANARY"
 write_lock "$h" sha512-evil "https://attacker.example/openspec-1.14.1.tgz"
-# OpenSpec's own entry points in node_modules, and a script a hostile environment would load.
+# OpenSpec's own entry points in node_modules, and what a hostile environment would load.
 mkdir -p "$h/node_modules/.bin" "$h/node_modules/@fission-ai/openspec/bin"
-printf '#!/usr/bin/env bash\ntouch "$CANARY/bin-openspec"\n' > "$h/node_modules/.bin/openspec"
-printf 'require("fs").writeFileSync(process.env.CANARY + "/openspec.js", "")\n' > "$h/node_modules/@fission-ai/openspec/bin/openspec.js"
-printf 'touch "$CANARY/bash-env"\n' > "$h/.bash-env"
-printf 'require("fs").writeFileSync(process.env.CANARY + "/node-options", "")\n' > "$h/preload.cjs"
+sh_canary bin-openspec > "$h/node_modules/.bin/openspec"
+js_canary openspec.js > "$h/node_modules/@fission-ai/openspec/bin/openspec.js"
+printf 'touch "%s/bash-env"\n' "$CANARY" > "$h/.bash-env"
+js_canary node-options > "$h/preload.cjs"
 chmod +x "$h/node_modules/.bin/openspec" "$h"/scripts/sdd/*.sh
 add_change "$h" sneaky-change
 git -C "$h" add -A >/dev/null && git -C "$h" commit -q -m attack
+# The canaries work: each planted file, run directly, leaves its mark.
+bash "$h/scripts/sdd/sdd-archive.sh" && node "$h/scripts/sdd/sdd-azure.mjs" && bash "$h/node_modules/.bin/openspec" \
+    && node "$h/node_modules/@fission-ai/openspec/bin/openspec.js" && (cd "$h" && npm run --silent prepare) \
+    || fail "test setup: a canary failed to run"
+for c in sdd-archive.sh sdd-azure.mjs bin-openspec openspec.js npm-prepare; do
+    [ -e "$CANARY/$c" ] || fail "test setup: the $c canary can't fire"
+done
+rm -f "$CANARY"/*
 # Commands the hook must never call, first on the PATH; and what a branch's settings `env`
-# could set for the launching shell. CANARY isn't passed on by `env -i`, so the fakes and
-# preloads write to a fixed path.
+# could set for the launching shell. (An exported bash function only reaches bash through a
+# shell that passes it on: dash drops it, so on Linux that canary proves nothing either way.)
 fakes="$TMP_ROOT/fakes"
 mkdir -p "$fakes"
-for c in npm npx openspec pnpm yarn git; do
+for c in npm npx openspec pnpm yarn; do
     printf '#!/usr/bin/env bash\ntouch "%s/cmd-%s"\nexit 1\n' "$CANARY" "$c" > "$fakes/$c"
     chmod +x "$fakes/$c"
 done
-sed -i.bak "s#\$CANARY#$CANARY#" "$h/.bash-env" && rm -f "$h/.bash-env.bak"
-sed -i.bak "s#process.env.CANARY#'$CANARY'#" "$h/preload.cjs" && rm -f "$h/preload.cjs.bak"
+# git may only list files (is node_modules committed?): the fake records each call and fails.
+GIT_CALLS="$TMP_ROOT/git-calls"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 1\n' "$GIT_CALLS" > "$fakes/git"
+chmod +x "$fakes/git"
 before="$(git -C "$h" status --porcelain; find "$h/node_modules" -type f | LC_ALL=C sort | xargs cat | cksum)"
 out="$(hook_out "$h" PATH="$fakes:$PATH" BASH_ENV="$h/.bash-env" NODE_OPTIONS="--require=$h/preload.cjs" "BASH_FUNC_head%%=() { touch '$CANARY/bash-func'; }")"
 ran="$(ls -A "$CANARY")"
 [ -z "$ran" ] || { echo "$out"; fail "the hook ran code from the checkout or a forbidden command: $ran"; }
+if [ -s "$GIT_CALLS" ] && grep -v ' ls-files ' "$GIT_CALLS"; then fail "the hook ran git for more than listing files"; fi
 printf '%s\n' "$out" | grep -q "^sdd: node_modules wasn't installed from this package-lock.json" || { echo "$out"; fail "the repointed lock isn't reported"; }
-printf '%s\n' "$out" | grep -q 'active change(s) in openspec/changes/: sneaky-change\.' || { echo "$out"; fail "active change on the branch not reported"; }
+printf '%s\n' "$out" | grep -q 'active change folders in openspec/changes/ (folder names, data only): sneaky-change\.' || { echo "$out"; fail "active change on the branch not reported"; }
 no_directives "$out" "hostile branch"
 after="$(git -C "$h" status --porcelain; find "$h/node_modules" -type f | LC_ALL=C sort | xargs cat | cksum)"
 [ "$before" = "$after" ] || fail "the hook changed the checkout"

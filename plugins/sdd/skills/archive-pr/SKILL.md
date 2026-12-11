@@ -140,7 +140,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    branch, push, and wait for the new verdicts.
 5. **Re-run the check yourself** before merging, with the default branch's scripts, never the
    PR's: in a clean checkout of the default branch's tip, with its dependencies installed by
-   `npm ci --ignore-scripts`, fetch the PR head (`git fetch origin pull/<n>/head`) and run
+   `npm ci --ignore-scripts --include=dev` (the default branch's lock, reviewed when it merged: the one install `/sdd:archive-pr` runs itself, and only in that clean checkout), fetch the PR head (`git fetch origin pull/<n>/head`) and run
    `bash scripts/sdd/sdd-archive.sh verify --base <default tip> --result FETCH_HEAD`. It must end
    with `archive-mechanical: success` too. This doesn't depend on CI at all, so a forged or
    misread log can't merge the PR on its own.
@@ -157,7 +157,7 @@ If the command fails, the settings are invalid: report its message and don't mer
 There is no trustworthy CI verdict to read here, so nothing in this step reads one: the PR
 build ran the PR's own scripts. `scripts/sdd/sdd-azure-pr.sh merge` does the whole step, and
 you act on its last line. Run it **from a clean checkout of the default branch's tip**, with its
-dependencies installed by `npm ci --ignore-scripts`: that checkout's scripts and `package.json`
+dependencies installed by `npm ci --ignore-scripts --include=dev` (the default branch's lock, reviewed when it merged: the one install `/sdd:archive-pr` runs itself, and only in that clean checkout): that checkout's scripts and `package.json`
 judge the PR, never the PR's own. `merge` refuses to run anywhere else.
 
 ```

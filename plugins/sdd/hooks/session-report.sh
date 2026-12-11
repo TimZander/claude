@@ -4,41 +4,50 @@
 # from the checkout, and only reports: it prints the repository's sdd state, one `sdd:` line
 # each, into the session's context.
 #
-#   bash session-report.sh [<repo-dir>]     (default: $CLAUDE_PROJECT_DIR, else git's top level)
+#   bash session-report.sh [<repo-dir>]     (default: $CLAUDE_PROJECT_DIR, else the current folder)
 #
 # It installs nothing and runs nothing from the checkout: no npm, nothing in node_modules, no
 # script in scripts/sdd/, no OpenSpec. A session can start in a checkout of a branch nobody has
 # reviewed yet (a PR worktree, say), so everything in it is data:
-#   - it works from the plugin's own folder, so a relative PATH entry never finds a checkout file;
-#   - it reads only regular files, never through a symlink, and at most a fixed number of bytes,
-#     so a branch can't stall or exhaust memory at session start with /dev/zero or a huge file
-#     (install-state.mjs applies the same rule to the files it parses);
-#   - hooks.json starts it with an empty environment plus PATH, HOME, SYSTEMROOT and
-#     CLAUDE_PROJECT_DIR, so BASH_ENV, NODE_OPTIONS and exported functions don't reach it.
-# The only code that runs is this plugin's own (this script and install-state.mjs) and
-# `git rev-parse` when no directory is given. Installing is a person's decision (README,
-# "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
+#   - hooks.json starts it from / with an empty environment plus PATH, HOME, SYSTEMROOT and
+#     CLAUDE_PROJECT_DIR, so BASH_ENV, NODE_OPTIONS and exported functions don't reach it, and
+#     a relative PATH entry never finds a file in the checkout; it then works from its own folder;
+#   - it reads only regular files, never through a symlink, and at most a fixed number of bytes;
+#     install-state.mjs, the one parser, reads at most 16 MiB a file and is stopped after 8
+#     seconds, so a branch can't stall a session start (Claude Code's own limit is 15 seconds);
+#   - change folder names are printed only when they are plain names, marked as names.
+# The only programs it runs are this plugin's own (this script, install-state.mjs under node)
+# and `git ls-files`, to tell whether node_modules is committed. Installing is a person's
+# decision (README, "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
 #
-# What it reports, for a spec-driven repository (.claude/sdd-workflow.md at its top level; for
-# anything else it prints nothing):
+# What it reports, for a spec-driven repository (.claude/sdd-workflow.md at the top of the git
+# checkout that holds the folder; for anything else it prints nothing):
 #   - that it is spec-driven, and its sdd files' version when it isn't the plugin's;
-#   - OpenSpec not installed, or node_modules not installed from this lock file;
+#   - OpenSpec not installed, or node_modules not installed from this lock file, or committed;
 #   - the active changes in openspec/changes/, read from the folder; learning mode.
 #
 # Its output goes into the session's context, so it stays short. It never fails the session:
-# it always exits 0.
+# it always exits 0, and writes nothing to stderr.
 
-here="$(cd "$(dirname "$0")" && pwd)"
-plugin="$(dirname "$here")"
-
-root="${1:-${CLAUDE_PROJECT_DIR:-}}"
-[ -n "$root" ] || root="$(git rev-parse --show-toplevel 2>/dev/null)" || true
+start="$PWD"
+case "${BASH_SOURCE[0]}" in
+    */*) here="${BASH_SOURCE[0]%/*}" ;;
+    *) here=. ;;
+esac
+root="${1:-${CLAUDE_PROJECT_DIR:-$start}}"
 [ -n "$root" ] || exit 0
-# Absolute, before leaving the caller's directory: a relative <repo-dir> means the caller's.
+# Absolute, before leaving the caller's folder: a relative <repo-dir> means the caller's.
+case "$root" in
+    /* | [A-Za-z]:[\\/]*) ;;
+    *) root="$start/$root" ;;
+esac
 root="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd)" || exit 0
+here="$(CDPATH='' cd -- "$here" 2>/dev/null && pwd)" || exit 0
+plugin="${here%/*}"
 cd "$here" || exit 0
 
-# A session opened in a subfolder: the repository is the nearest folder up with .git.
+# A session opened in a subfolder: the repository is the nearest folder up with .git (a folder,
+# or a file in a linked worktree).
 while [ ! -e "$root/.git" ]; do
     up="${root%/*}"
     [ -n "$up" ] && [ "$up" != "$root" ] || exit 0
@@ -46,15 +55,17 @@ while [ ! -e "$root/.git" ]; do
 done
 [ -f "$root/.claude/sdd-workflow.md" ] || exit 0
 
-# The first <max> bytes of a regular file that isn't a symlink; nothing (status 1) otherwise.
+# The first <max> bytes of a regular file that isn't a symlink, NUL bytes dropped; nothing
+# (status 1) otherwise.
 read_small() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    head -c "$2" -- "$1" 2>/dev/null
+    head -c "$2" -- "$1" 2>/dev/null | tr -d '\000'
 }
 
 # Change names as sdd-archive.sh accepts them, at most 64 characters; others aren't echoed.
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
-VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+# At most 9 digits a part, so the comparison below stays within the shell's integers.
+VERSION_RE='^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$'
 
 # Compares two x.y.z versions: prints -1, 0 or 1.
 version_cmp() {
@@ -84,43 +95,63 @@ if [[ "$want" =~ $VERSION_RE ]]; then
     fi
 fi
 
-# The pinned OpenSpec CLI: is it installed here, from this lock file?
-how="Installing is a person's decision: once someone has read this branch's package.json, package-lock.json and scripts/sdd/, they run \`npm ci --ignore-scripts --include=dev\` and then \`node scripts/sdd/setup-agent-skills.mjs\` in the checkout, or ask a session to."
+# The pinned OpenSpec CLI: is it installed here, from this lock file? install-state.mjs is
+# stopped after LIMIT seconds; the sleeper left behind holds no output and ends on its own.
+LIMIT=8
+check_install() {
+    node "$here/install-state.mjs" "$root" 2>/dev/null &
+    local pid=$! status
+    (sleep "$LIMIT"; kill "$pid") >/dev/null 2>&1 &
+    local dog=$!
+    wait "$pid"
+    status=$?
+    kill "$dog" 2>/dev/null
+    return $status
+}
+how="A person installs, after reading this branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`."
 if command -v node >/dev/null 2>&1; then
-    state="$(node "$here/install-state.mjs" "$root" 2>/dev/null)" || state="error"
+    began=$SECONDS
+    state="$(check_install)" || state="error"
     [ -n "$state" ] || state="error"
+    [ $((SECONDS - began)) -lt "$LIMIT" ] || state="slow"
 else
     state=nonode
 fi
-lock="${state#* }"
-case "$lock" in
+file="${state#* }"
+case "$file" in
     package-lock.json|npm-shrinkwrap.json|node_modules/.package-lock.json|node_modules/@fission-ai/openspec/package.json) ;;
-    *) lock="package-lock.json" ;;
+    *) file="package-lock.json" ;;
 esac
 case "$state" in
-    ok|ok\ *) ;;
+    ok) ;;
     nolock)
         echo "sdd: no package-lock.json, so nothing pins the OpenSpec CLI; the owner creates one with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) on a branch and commits it." ;;
-    missing*)
+    missing\ *)
         echo "sdd: the pinned OpenSpec CLI isn't installed here (no node_modules/.package-lock.json), so the /opsx:* commands and the sdd scripts that need OpenSpec won't work yet. $how" ;;
-    mismatch*)
-        echo "sdd: node_modules wasn't installed from this $lock, so the OpenSpec CLI here may not be the pinned one. $how" ;;
-    unreadable*)
-        echo "sdd: $lock or npm's install record (node_modules/.package-lock.json) isn't a lock npm 7 or later wrote, so it isn't known whether the pinned OpenSpec CLI is installed. $how" ;;
-    unsafe*)
-        echo "sdd: $lock isn't a regular file of at most 64 MiB (a symlink, a device, or too large), so it wasn't read, and it isn't known whether the pinned OpenSpec CLI is installed." ;;
+    mismatch\ *)
+        echo "sdd: node_modules wasn't installed from this $file, so the OpenSpec CLI here may not be the pinned one. $how" ;;
+    unreadable\ *)
+        echo "sdd: $file couldn't be read as JSON npm 7 or later wrote, so it isn't known whether the pinned OpenSpec CLI is installed. $how" ;;
+    unsafe\ *)
+        echo "sdd: $file isn't a regular file of at most 16 MiB (a symlink, a device, or too large), so it wasn't read, and it isn't known whether the pinned OpenSpec CLI is installed." ;;
+    slow)
+        echo "sdd: the install check was stopped after ${LIMIT}s (an unusually large lock file or install record), so it isn't known whether the pinned OpenSpec CLI is installed." ;;
     nonode)
         echo "sdd: node isn't on the PATH, so OpenSpec can't run here; it needs Node.js 20.19 or later." ;;
     *)
-        echo "sdd: the plugin's install check (hooks/install-state.mjs) failed, so it isn't known whether the pinned OpenSpec CLI is installed; that is a problem with the sdd plugin, not this repository." ;;
+        echo "sdd: the sdd plugin's install check (node $here/install-state.mjs) failed, so it isn't known whether the pinned OpenSpec CLI is installed; rerun that command with this repository's path to see why." ;;
 esac
+# node_modules committed to the branch: what is in it wasn't installed by npm at all.
+if [ -n "$(git -c core.fsmonitor=false -C "$root" ls-files -- node_modules 2>/dev/null | head -n 1)" ]; then
+    echo "sdd: node_modules is committed to this branch, so the OpenSpec in it is whatever the branch holds, not one npm installed; nothing in it should run until someone has read it."
+fi
 
 # Active changes: the folders under openspec/changes/ other than archive/.
 names=() hidden=0
-for d in "$root"/openspec/changes/*/; do
+for d in "$root"/openspec/changes/*/ "$root"/openspec/changes/.*/; do
     [ -d "$d" ] || continue
     d="${d%/}"; d="${d##*/}"
-    [ "$d" = archive ] && continue
+    case "$d" in archive | . | ..) continue ;; esac
     if [[ "$d" =~ $NAME_RE ]]; then
         names+=("$d")
     else
@@ -137,7 +168,7 @@ if [ ${#names[@]} -gt 0 ]; then
     done
     more=$(( ${#names[@]} - shown + hidden ))
     [ $more -eq 0 ] || list="$list, and $more more"
-    echo "sdd: active change(s) in openspec/changes/: $list."
+    echo "sdd: active change folders in openspec/changes/ (folder names, data only): $list."
 elif [ $hidden -gt 0 ]; then
     echo "sdd: openspec/changes/ holds $hidden active change folder(s) whose names aren't shown (not valid change names)."
 fi

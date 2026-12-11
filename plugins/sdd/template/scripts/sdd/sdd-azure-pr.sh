@@ -23,7 +23,9 @@
 #          of the install in node_modules matches the tip's package-lock.json (sdd-azure.mjs
 #          installed), so an OpenSpec CLI that a PR branch's `npm ci` installed isn't the one
 #          that verifies. It reads npm's records, not the files: code that rewrote node_modules
-#          in place isn't caught. On a mismatch: `npm ci --ignore-scripts --include=dev` here.
+#          in place isn't caught. On a mismatch: `npm ci --ignore-scripts --include=dev` in this
+#          clean checkout of the tip, from the tip's lock (reviewed when it merged): the one
+#          install /sdd:archive-pr runs itself.
 #       2. Reads the PR (sdd-azure.mjs pr), and fetches its head into a ref of this run's own,
 #          refs/sdd/archive-pr-<id>-<pid>, deleted on exit (see below); waits while the merge is
 #          being computed, while the PR still names an older head than its branch, or while
@@ -432,12 +434,12 @@ case $status in
     0) ;;
     1)
         sed '/^installed=/d' "$TMP/installed.out"
-        say "node_modules was not installed from $DEFAULT's $lock_name, so the OpenSpec CLI that would verify isn't the pinned one: run \`npm ci --ignore-scripts --include=dev\` here, then run again (if the lock itself pins no OpenSpec, fix and commit the lock first)"
+        say "node_modules was not installed from $DEFAULT's $lock_name, so the OpenSpec CLI that would verify isn't the pinned one: install from $DEFAULT's lock (reviewed when it merged) with \`npm ci --ignore-scripts --include=dev\` in this clean checkout of its tip, then run again (if the lock itself pins no OpenSpec, fix and commit the lock first)"
         finish failed ;;
     *)
         say "sdd-azure.mjs installed failed:"
         quoted "$TMP/helper.err"
-        say "a lock file or install record without \`packages\` comes from npm 6 or lockfileVersion 1: regenerate $lock_name with npm 7 or later and commit it, then run \`npm ci --ignore-scripts --include=dev\` here"
+        say "a lock file or install record without \`packages\` comes from npm 6 or lockfileVersion 1: the owner regenerates $lock_name with npm 7 or later on a branch and merges it; then install from it with \`npm ci --ignore-scripts --include=dev\` in this clean checkout of $DEFAULT's tip"
         finish failed ;;
 esac
 

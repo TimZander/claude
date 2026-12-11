@@ -22,14 +22,24 @@ updating the plugin. It works for repositories on GitHub and on Azure DevOps (Az
 host decides which CI template it installs and how `/sdd:archive-pr` merges (see
 [Azure DevOps](#azure-devops)).
 
+`/sdd:opt-out` does the opposite for a repository that won't use sdd: it adds *This repository
+doesn't use spec-driven development (sdd).* to its `CLAUDE.md` (creating the file if needed) and
+commits it, so an sdd environment works there normally and never asks to set it up. It refuses
+a repository that is already set up for sdd, and a `CLAUDE.md` with uncommitted changes; a
+symlinked `CLAUDE.md` is followed to its target. The line is matched exactly, as written in
+[`scripts/optout-line.txt`](scripts/optout-line.txt) (a quote inside a code fence doesn't count),
+and running `/sdd:init` later removes it again.
+
 ### Installing the pinned OpenSpec CLI
 
 Installing is a person's decision, in each checkout: a person runs the two commands below, or
-asks a session to, once they have read the branch's `package.json`, `package-lock.json` and
-`scripts/sdd/`. A session never installs on its own initiative, and nothing installs at session
-start, because a session can start in a checkout of a branch nobody has reviewed yet (a PR
-worktree for a review, say), and anything run from it would run that branch's code with your
-credentials.
+asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `.npmrc`
+and `scripts/sdd/` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
+The one exception is `/sdd:archive-pr`, which installs by itself in a clean checkout of the
+default branch's tip, from that tip's lock, reviewed when it merged. A session never installs
+on its own initiative, and nothing installs at session start, because a session can start in a
+checkout of a branch nobody has reviewed yet (a PR worktree for a review, say), and anything run
+from it would run that branch's code with your credentials.
 
 ```
 npm ci --ignore-scripts --include=dev
@@ -47,33 +57,28 @@ decides what OpenSpec is and the second step runs it. Restart Claude Code afterw
 
 The plugin's SessionStart hook (`hooks/hooks.json`, running `hooks/session-report.sh` from the
 installed plugin) only reports, as `sdd:` lines in the session's context, and only in a
-spec-driven repository (`.claude/sdd-workflow.md` at the top of the git checkout the session
-opened in, or above it); anywhere else it prints nothing. In one, it says so, then reports: its
-sdd files' version when it isn't the plugin's (and which side needs updating); OpenSpec not
-installed, or `node_modules` not installed from this lock file (compared both ways with npm's
-install record, as `sdd-azure.mjs installed` does), with the install step above; the active
-changes in `openspec/changes/`, read from the folder; and learning mode.
+spec-driven repository (`.claude/sdd-workflow.md` at the top of the git checkout that holds the
+folder the session opened in); anywhere else it prints nothing. In one, it says so, then
+reports: its sdd files' version when it isn't the plugin's (and which side needs updating);
+OpenSpec not installed, or `node_modules` not installed from this lock file (compared both ways
+with npm's install record, as `sdd-azure.mjs installed` does), with the install step above;
+`node_modules` committed to the branch; the active change folders in `openspec/changes/`, read
+from the folder and marked as folder names; and learning mode.
 
 It reads files and runs nothing from the checkout: no npm, nothing in `node_modules`, no script in
-`scripts/sdd/`, no OpenSpec. It reads only regular files, never through a symlink, and at most a
-fixed size, so a branch can't stall a session start with `/dev/zero` or a huge file; Claude Code
-stops it after 15 seconds regardless. It starts with an empty environment plus `PATH`, `HOME`,
-`SYSTEMROOT` and `CLAUDE_PROJECT_DIR`, so `BASH_ENV`, `NODE_OPTIONS` and exported functions
-don't reach it. It doesn't tell the agent to install, archive or complete anything.
+`scripts/sdd/`, no OpenSpec; besides its own scripts, the one program it runs is `git ls-files`.
+It reads only regular files, never through a symlink, and at most a fixed size (16 MiB for the
+JSON it parses), and its parser is stopped after 8 seconds, so a branch can't stall a session
+start; Claude Code's own limit is 15 seconds. It runs in bash (Git Bash on Windows), starting from
+`/` with an empty environment plus `PATH`, `HOME`, `SYSTEMROOT` and `CLAUDE_PROJECT_DIR`, so
+`BASH_ENV`, `NODE_OPTIONS`, exported functions and relative `PATH` entries don't reach it. It
+doesn't tell the agent to install, archive or complete anything.
 
 What it can't close: a branch's own `.claude/settings.json`. Claude Code applies a checked-out
 branch's project settings when a session starts there, so a branch can add a hook of its own,
 set `env` for the shell that launches every hook (`BASH_ENV`, `PATH`), or repoint
 `enabledPlugins` and `extraKnownMarketplaces` at other plugins. Read a branch's
 `.claude/settings.json` before opening Claude Code in its checkout.
-
-`/sdd:opt-out` does the opposite for a repository that won't use sdd: it adds *This repository
-doesn't use spec-driven development (sdd).* to its `CLAUDE.md` (creating the file if needed) and
-commits it, so an sdd environment works there normally and never asks to set it up. It refuses
-a repository that is already set up for sdd, and a `CLAUDE.md` with uncommitted changes; a
-symlinked `CLAUDE.md` is followed to its target. The line is matched exactly, as written in
-[`scripts/optout-line.txt`](scripts/optout-line.txt) (a quote inside a code fence doesn't count),
-and running `/sdd:init` later removes it again.
 
 ### In cloud sessions
 

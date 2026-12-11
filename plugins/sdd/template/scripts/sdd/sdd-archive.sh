@@ -238,7 +238,7 @@ EOF
 
     if [ -z "$problems" ]; then
         if [ ! -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ]; then
-            internal "OpenSpec is not installed. Installing is a person's step, once they have read the branch's package.json and package-lock.json: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
+            internal "OpenSpec is not installed. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
         fi
         # The gate's notes (unfinished tasks) come back through their own file, never
         # through the problems, so no line in them can hide or stand in for a problem.

@@ -43,7 +43,7 @@ if [ -z "$cli_root" ]; then
 fi
 bin="$cli_root/node_modules/@fission-ai/openspec/bin/openspec.js"
 if [ ! -f "$bin" ]; then
-    echo "openspec.sh: OpenSpec is not installed in $cli_root. Installing is a person's step, once they have read the branch's package.json and package-lock.json: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)" >&2
+    echo "openspec.sh: OpenSpec is not installed in $cli_root. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)" >&2
     exit 3
 fi
 

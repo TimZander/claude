@@ -313,9 +313,12 @@ if [ $install -eq 1 ]; then
     # generated explicitly instead, from the OpenSpec just installed.
     OPENSPEC_TELEMETRY=0 npm install --ignore-scripts --include=dev --no-audit --no-fund >/dev/null \
         || fail "npm install --ignore-scripts failed"
-    OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null \
-        || note "warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` to see why"
-    note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev) and generated its skills"
+    note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev): no install scripts ran, the repository's own included; if it needs them, a person runs \`npm rebuild\` once they trust the lock file"
+    if ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null; then
+        note "warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` here to see why"
+    else
+        note "ran OpenSpec's skill setup (setup-agent-skills.mjs, which skips in CI and without dev dependencies)"
+    fi
 fi
 
 if ! node scripts/sdd/sdd-config.mjs --root . --json >/dev/null 2>"$TMPDIR_INIT/config.err"; then
