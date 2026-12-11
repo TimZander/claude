@@ -61,8 +61,8 @@ no_directives() {
 # Runs the hook, failing on a non-zero exit or anything on stderr.
 hook_out() {
     local err="$TMP_ROOT/hook.err" o
-    o="$(run_hook "$@" 2>"$err")" || { cat "$err"; fail "the hook exited non-zero"; }
-    [ ! -s "$err" ] || { cat "$err"; fail "the hook wrote to stderr"; }
+    o="$(run_hook "$@" 2>"$err")" || { cat "$err" >&2; fail "the hook exited non-zero"; }
+    [ ! -s "$err" ] || { cat "$err" >&2; fail "the hook wrote to stderr"; }
     printf '%s' "$o"
 }
 

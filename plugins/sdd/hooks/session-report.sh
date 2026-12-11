@@ -111,7 +111,10 @@ else
     pid=$!
     (sleep "$LIMIT"; kill "$pid") >/dev/null 2>&1 </dev/null &
     dog=$!
-    if wait "$pid"; then
+    # Some shells (macOS's bash 3.2) report a killed job on stderr: the watchdog is disowned,
+    # and a stopped check's report goes nowhere.
+    disown 2>/dev/null
+    if { wait "$pid"; } 2>/dev/null; then
         state="$(head -c 200 "$result" | head -n 1)"
         [ -n "$state" ] || state="error"
     else
