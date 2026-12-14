@@ -22,7 +22,8 @@
 #                                       setup a person (or /start-work, at the default
 #                                       branch's tip) runs: npm ci --ignore-scripts
 #                                       --include=dev, then the skills
-#     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md
+#     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md, with
+#                                       only this host's sections (sdd:host markers)
 #     .github/workflows/sdd-checks.yml  the PR checks on GitHub (skipped with --no-ci)
 #     .azure-pipelines/sdd-checks.yml   the PR checks on Azure DevOps (skipped with --no-ci)
 #     .claude/sdd-version               the plugin version installed
@@ -30,16 +31,18 @@
 #   Owned by the repo, created only when absent, then never touched:
 #     openspec/conventions.md, docs/decisions/ (README and template)
 #
-# And edits that only ever add: package.json (pinned OpenSpec, scripts, and sdd.host on Azure
-# DevOps or when --host is given),
+# And edits that only ever add: package.json (pinned OpenSpec, scripts, engines.node, the
+# cross-spawn override under OpenSpec, and sdd.host on Azure DevOps or when --host is given),
 # .claude/settings.json (telemetry off, the plugin enabled), .gitignore, and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
 # already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
-# deleted from CLAUDE.md, since running this is the owner's decision to use sdd; and the
+# deleted from CLAUDE.md, since running this is the owner's decision to use sdd; the
 # SessionStart hook sdd added to .claude/settings.json before 0.5.0, which ran the checkout's
 # scripts/sdd/session-start.sh, is deleted, since the plugin's own hook (hooks/hooks.json)
-# reports instead and runs nothing from the checkout. The one rewrite: an npm script still
+# reports instead and runs nothing from the checkout; and the `prepare` script sdd added to
+# package.json before 0.5.1, which ran OpenSpec on every plain `npm install`, is deleted
+# (its exact value only). The one rewrite: an npm script still
 # set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
 # `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
 #
@@ -168,6 +171,12 @@ note() {
     esac
 }
 
+# --end-of-options, which the installed scripts put before every revision, needs git 2.30: an
+# older git reads it as a revision, so every check fails with "... is not a commit".
+if [[ "$(git version)" =~ ([0-9]+)\.([0-9]+) ]] \
+    && { [ "${BASH_REMATCH[1]}" -lt 2 ] || { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 30 ]; }; }; then
+    note "warning: $(git version) is older than 2.30, which the sdd scripts need (--end-of-options): until git is updated, every check fails with \"... is not a commit\""
+fi
 if [ $switched -eq 1 ]; then
     note "warning: this repository was set up for GitHub, and its origin is Azure Repos: moving it to Azure DevOps. Re-run with --host github to keep it on GitHub"
 fi
@@ -204,6 +213,26 @@ seed() {
     note "added $rel"
 }
 
+# Prints <file> with only this host's sections: a block between `<!-- sdd:host <host> -->`
+# and `<!-- sdd:end -->` is kept, without its markers, only on that host. Fails, naming the
+# line, on a block left open, a nested or stray marker, an unknown host or a malformed marker,
+# any of which would otherwise drop or leak part of the doc. CRLF line ends are read as LF.
+for_host() {
+    awk -v host="$host" '
+        function bad(why) { print why " at line " NR > "/dev/stderr"; failed = 1; exit 1 }
+        { sub(/\r$/, "") }
+        /^<!-- sdd:host [a-z-]+ -->$/ {
+            if (inside) { bad("a nested sdd:host") }
+            if ($3 != "github" && $3 != "azure-devops") { bad("an unknown host " $3) }
+            keep = ($3 == host); inside = 1; next
+        }
+        /^<!-- sdd:end -->$/ { if (!inside) { bad("an sdd:end with no sdd:host") } inside = 0; next }
+        /<!-- *sdd:/ { bad("a malformed sdd marker") }
+        !inside || keep { print }
+        END { if (!failed && inside) { print "an sdd:host block not closed at the end" > "/dev/stderr"; exit 1 } }
+    ' "$1"
+}
+
 echo "Plugin files:"
 for f in openspec.sh sdd-archive.sh check-specs.sh session-start.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
@@ -211,19 +240,10 @@ done
 for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
-# The workflow doc, with only this host's sections: a block between `<!-- sdd:host <host> -->`
-# and `<!-- sdd:end -->` is kept, without its markers, only on that host.
-for_host() {
-    awk -v host="$host" '
-        /^<!-- sdd:host [a-z-]+ -->$/ { keep = ($3 == host); inside = 1; next }
-        /^<!-- sdd:end -->$/ { inside = 0; next }
-        !inside || keep { print }
-    ' "$1"
-}
-host_doc="$(mktemp)"
-for_host "$TEMPLATE/.claude/sdd-workflow.md" > "$host_doc" || fail "cannot write the workflow doc for $host"
-owned_from .claude/sdd-workflow.md "$host_doc"
-rm -f "$host_doc"
+# The workflow doc, with only this host's sections.
+for_host "$TEMPLATE/.claude/sdd-workflow.md" > "$TMPDIR_INIT/sdd-workflow.md" 2>"$TMPDIR_INIT/host.err" \
+    || fail "the plugin's .claude/sdd-workflow.md has $(head -n 1 "$TMPDIR_INIT/host.err") (reinstall the plugin)"
+owned_from .claude/sdd-workflow.md "$TMPDIR_INIT/sdd-workflow.md"
 if [ $ci -eq 1 ]; then
     if [ "$host" = azure-devops ]; then
         owned .azure-pipelines/sdd-checks.yml
@@ -329,10 +349,12 @@ if [ $install -eq 1 ]; then
     OPENSPEC_TELEMETRY=0 npm install --ignore-scripts --include=dev --no-audit --no-fund >/dev/null \
         || fail "npm install --ignore-scripts failed"
     note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev): no install scripts ran, the repository's own included; if it needs them, a person runs \`npm rebuild\` once they trust the lock file"
-    if ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >/dev/null; then
+    if ! skills="$(OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs)"; then
         note "warning: generating OpenSpec's agent skills failed; run \`node scripts/sdd/setup-agent-skills.mjs\` here to see why"
+    elif printf '%s\n' "$skills" | grep -q '^setup-agent-skills: skipped'; then
+        note "skipped OpenSpec's skill setup: $(printf '%s\n' "$skills" | sed -n 's/^setup-agent-skills: skipped: //p' | head -n 1); run \`node scripts/sdd/setup-agent-skills.mjs\` where that isn't so"
     else
-        note "ran OpenSpec's skill setup (setup-agent-skills.mjs, which skips in CI and without dev dependencies)"
+        note "ran OpenSpec's skill setup (setup-agent-skills.mjs)"
     fi
 fi
 
@@ -349,18 +371,10 @@ elif [ "$(node scripts/sdd/sdd-config.mjs --root . pins)" = true ] && [ -d opens
     done
 fi
 
-# A lock written before the cross-spawn override still installs an affected cross-spawn, and
-# `npm ci` refuses it as out of sync with package.json. /sdd:init's own install rewrites it.
-if [ $install -eq 0 ] && [ -f package-lock.json ]; then
-    old_spawn="$(node -e '
-        const v = require(process.argv[1]).packages?.["node_modules/cross-spawn"]?.version
-        const m = /^7\.(\d+)\.(\d+)$/.exec(v ?? "")
-        if (m !== null && (Number(m[1]) === 0 || (Number(m[1]) === 1 && Number(m[2]) === 0))) process.stdout.write(v)
-    ' "$PWD/package-lock.json" 2>/dev/null || true)"
-    if [ -n "$old_spawn" ]; then
-        note "warning: package-lock.json has cross-spawn $old_spawn, which overrides[\"cross-spawn\"] (^7.1.1) replaces: regenerate the lock with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it, or \`npm ci\` refuses it"
-    fi
-fi
+# A lock written before the cross-spawn override still gives OpenSpec an affected cross-spawn,
+# and `npm ci` refuses it as out of sync with package.json. Checked after the install too, which
+# rewrites the lock (an npm too old for `overrides` leaves it as it was).
+while IFS= read -r line; do note "$line"; done < <(node "$SCRIPT_DIR/sdd-init-json.mjs" lock package.json || echo "warning: the lock file's cross-spawn was not checked")
 if [ $ci -eq 1 ] && [ ! -f package-lock.json ]; then
     note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; create it with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it"
 fi

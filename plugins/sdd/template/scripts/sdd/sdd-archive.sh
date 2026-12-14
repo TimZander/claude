@@ -4,8 +4,9 @@
 #
 # Archive helpers for the OpenSpec change lifecycle: an archive PR holds only
 # the output of `openspec archive`. It needs no code review once it is verified
-# mechanical; the repository's own branch protection and policies, required
-# approvals included, still apply.
+# mechanical; the repository's own branch protection and policies still apply,
+# required approvals included, unless `archiveBypassReviewers` lets an Azure
+# DevOps archive PR complete past a minimum-reviewer count.
 #
 #   bash sdd-archive.sh active  [-C <dir>]
 #       Active change names (folders in openspec/changes/ other than archive/),

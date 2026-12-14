@@ -82,7 +82,9 @@ if [ $worktree -eq 1 ]; then
     # Relative in the main worktree; absolute in a linked one, which on Windows is C:/...
     case "$real_index" in /* | [A-Za-z]:[\\/]*) ;; *) real_index="$root/$real_index" ;; esac
     if [ -f "$real_index" ]; then cp "$real_index" "$index"; else rm -f "$index"; fi
-    tree="$(cd "$root" && GIT_INDEX_FILE="$index" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$index" git write-tree)" \
+    # No fsmonitor hook either: it is a command from the repository's config.
+    tree="$(cd "$root" && GIT_INDEX_FILE="$index" git -c core.fsmonitor=false add -A . >/dev/null 2>&1 \
+        && GIT_INDEX_FILE="$index" git -c core.fsmonitor=false write-tree)" \
         || { rm -f "$index"; internal "cannot read the working tree"; }
     rm -f "$index"
     parent=""
@@ -114,7 +116,7 @@ cleanup() {
     rm -rf "$scratch"
 }
 trap cleanup EXIT
-git -C "$root" -c core.hooksPath=/dev/null worktree add -q --detach --end-of-options "$checkout" "$commit" >/dev/null 2>&1 \
+git -C "$root" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add -q --detach --end-of-options "$checkout" "$commit" >/dev/null 2>&1 \
     || internal "cannot check out $rev"
 
 cli() {

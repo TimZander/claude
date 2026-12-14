@@ -4,7 +4,7 @@
 
 > `scripts/sdd/` and this file come from the sdd plugin, at the version in
 > `.claude/sdd-version`. They are tested there, not in this repository: `plugins/sdd/scripts/test_sdd.sh`
-> in [TimZander/claude](https://github.com/TimZander/claude), at the commit whose
+> in [TimZander/claude](https://github.com/TimZander/claude), at the last commit on `main` whose
 > `plugins/sdd/.claude-plugin/plugin.json` has that version. Change them there, then re-run
 > `/sdd:init`.
 
@@ -18,8 +18,9 @@ correct spec as a bug fix. Read `openspec/conventions.md` before writing or chan
 
 0. **Start clean.** If `openspec/changes/` holds an active change (any folder but `archive/`),
    run `/sdd:archive-pr` first: an archive-only PR. It needs no code review once it is verified
-   mechanical; the repository's own branch protection and policies, required approvals
-   included, still apply.
+   mechanical; the repository's own branch protection and policies still apply, required
+   approvals included, unless `archiveBypassReviewers` lets an Azure DevOps archive PR complete
+   past a minimum-reviewer count.
    Then branch the new work from the updated default branch.
 1. **Propose** with `/opsx:propose`: proposal, spec deltas, design (its open questions and the
    assumptions the change proceeds on), tasks. A delta that creates a new capability starts with
