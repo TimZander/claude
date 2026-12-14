@@ -27,7 +27,8 @@ grep -qxF '.claude/skills/openspec-*/' "$r/.gitignore" || fail ".gitignore lacks
 node -e '
   const p = require(process.argv[1] + "/package.json"), s = require(process.argv[1] + "/.claude/settings.json")
   if (p.devDependencies["@fission-ai/openspec"] !== "1.14.1") throw "pin"
-  if (p.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if ("prepare" in p.scripts) throw "init wrote a prepare script: a plain npm install would run OpenSpec"
+  if (p.engines.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") throw "engines.node"
   if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
   if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
   if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
@@ -36,6 +37,13 @@ node -e '
   if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"
   if (s.hooks !== undefined) throw "init wrote hooks into the repo: the plugin carries its own"
 ' "$r" || fail "package.json or settings.json content"
+# The workflow doc has GitHub's sections only, and no markers.
+wf="$r/.claude/sdd-workflow.md"
+grep -qF '**On GitHub, read check verdicts from the job log.**' "$wf" || fail "a GitHub repo's workflow doc lacks the GitHub rules"
+grep -qF '**A prototype comes before the change, never inside it.**' "$wf" || fail "a GitHub repo's workflow doc lacks the prototype rule"
+grep -qF '**On Azure DevOps (' "$wf" && fail "a GitHub repo's workflow doc has the Azure DevOps rule"
+grep -qE '^<!-- sdd:(host|end)' "$wf" && fail "the workflow doc kept its host markers"
+grep -qF 'still apply' "$wf" || fail "the workflow doc lost the archive rule"
 pass "init sets up a fresh repo"
 
 # --- sdd-init: idempotent ---------------------------------------------------------
@@ -82,10 +90,11 @@ printf '# Mine\n\nUse /opsx:propose.\n' > "$r2/CLAUDE.md"
 mkdir -p "$r2/openspec" && echo mine > "$r2/openspec/conventions.md"
 mkdir -p "$r2/.claude" && echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}' > "$r2/.claude/settings.json"
 out="$(bash "$INIT" --repo "$r2" --no-install)"
-[ "$(printf '%s\n' "$out" | tail -n 1)" = 'sdd-init: done, 5 warnings' ] || { echo "$out"; fail "expected 5 warnings"; }
+[ "$(printf '%s\n' "$out" | tail -n 1)" = 'sdd-init: done, 4 warnings' ] || { echo "$out"; fail "expected 4 warnings"; }
 printf '%s\n' "$out" | grep -q 'from 1.14.1, `validate --strict` fails any requirement whose text is over 500 characters' \
     || { echo "$out"; fail "no warning about 1.14.1's requirement-length rule"; }
 grep -q '"node other.mjs"' "$r2/package.json" || fail "overwrote the repo's prepare script"
+printf '%s\n' "$out" | grep -q 'prepare' && { echo "$out"; fail "the repo's own prepare script was reported"; }
 grep -q '"1.14.0"' "$r2/package.json" || fail "overwrote the repo's OpenSpec pin"
 [ "$(cat "$r2/openspec/conventions.md")" = mine ] || fail "overwrote repo-owned conventions"
 head -n 1 "$r2/CLAUDE.md" | grep -q '# Mine' || fail "rewrote CLAUDE.md"
@@ -149,3 +158,24 @@ echo '{"hooks":{"SessionStart":{"not":"an array"}}}' > "$r6/.claude/settings.jso
 out="$(bash "$INIT" --repo "$r6" --no-install)" || { echo "$out"; fail "init failed on an unusual hooks shape"; }
 grep -q '"not": "an array"' "$r6/.claude/settings.json" || fail "init changed a hooks shape it doesn't own"
 pass "init keeps a repo's own session-start command with a warning, keeps matchers, and leaves unusual shapes alone"
+
+# --- sdd-init: removes the prepare script sdd wrote before 0.5.1; engines.node -----------
+# Only the exact value is removed; a repository's own value that runs the skill setup is kept,
+# with a warning; any other is left alone. engines.node is added, or kept with a warning.
+rp5="$(fresh_repo)"
+echo '{"name":"x","scripts":{"prepare":"node scripts/sdd/setup-agent-skills.mjs"}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF '  removed scripts.prepare (node scripts/sdd/setup-agent-skills.mjs)' || { echo "$out"; fail "sdd's old prepare script not removed"; }
+node -e 'const p = require(process.argv[1] + "/package.json"); if ("prepare" in p.scripts) throw "prepare kept"' "$rp5" || fail "prepare still in package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -q 'prepare' && { echo "$out"; fail "the removal is not idempotent"; }
+echo '{"name":"x","scripts":{"prepare":"husky && node scripts/sdd/setup-agent-skills.mjs"},"engines":{"node":">=18"}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: scripts.prepare is "husky && node scripts/sdd/setup-agent-skills.mjs", kept (it runs setup-agent-skills.mjs' || { echo "$out"; fail "a repo prepare that runs the skill setup not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: engines.node is ">=18", kept (sdd expects "^20.19.0 || ^22.13.0 || >=23.5.0"' || { echo "$out"; fail "a different engines.node not warned about"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (p.scripts.prepare !== "husky && node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if (p.engines.node !== ">=18") throw "engines"
+' "$rp5" || fail "the repo's own prepare or engines.node changed"
+pass "init removes only the prepare script sdd wrote, warns about one that runs the skill setup, and adds engines.node"

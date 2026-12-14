@@ -100,7 +100,7 @@ TMPDIR_INIT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_INIT"' EXIT
 
 command -v git >/dev/null || fail "git is required"
-command -v node >/dev/null || fail "node (>= 20.19) is required: OpenSpec runs on it"
+command -v node >/dev/null || fail "node (^20.19.0 || ^22.13.0 || >=23.5.0) is required: OpenSpec runs on it"
 root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || fail "$repo is not inside a git repository"
 cd "$root"
 
@@ -180,8 +180,11 @@ fi
 
 # Copies a plugin-owned file, reporting added/updated/unchanged.
 owned() {
-    local rel="$1" mode="${2:-}"
-    local src="$TEMPLATE/$rel"
+    owned_from "$1" "$TEMPLATE/$1" "${2:-}"
+}
+# The same, from <src>.
+owned_from() {
+    local rel="$1" src="$2" mode="${3:-}"
     [ -f "$src" ] || fail "plugin file missing: $src (reinstall the plugin)"
     mkdir -p "$(dirname "$rel")"
     if [ ! -f "$rel" ]; then
@@ -208,7 +211,19 @@ done
 for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
-owned .claude/sdd-workflow.md
+# The workflow doc, with only this host's sections: a block between `<!-- sdd:host <host> -->`
+# and `<!-- sdd:end -->` is kept, without its markers, only on that host.
+for_host() {
+    awk -v host="$host" '
+        /^<!-- sdd:host [a-z-]+ -->$/ { keep = ($3 == host); inside = 1; next }
+        /^<!-- sdd:end -->$/ { inside = 0; next }
+        !inside || keep { print }
+    ' "$1"
+}
+host_doc="$(mktemp)"
+for_host "$TEMPLATE/.claude/sdd-workflow.md" > "$host_doc" || fail "cannot write the workflow doc for $host"
+owned_from .claude/sdd-workflow.md "$host_doc"
+rm -f "$host_doc"
 if [ $ci -eq 1 ]; then
     if [ "$host" = azure-devops ]; then
         owned .azure-pipelines/sdd-checks.yml
@@ -309,8 +324,8 @@ fi
 if [ $install -eq 1 ]; then
     command -v npm >/dev/null || fail "npm is required (or pass --no-install)"
     echo "Installing the pinned OpenSpec CLI:"
-    # --ignore-scripts: no dependency's install scripts, and no `prepare`; the skills are
-    # generated explicitly instead, from the OpenSpec just installed.
+    # --ignore-scripts: no dependency's install scripts, nor the repository's own; the skills
+    # are generated explicitly instead, from the OpenSpec just installed.
     OPENSPEC_TELEMETRY=0 npm install --ignore-scripts --include=dev --no-audit --no-fund >/dev/null \
         || fail "npm install --ignore-scripts failed"
     note "installed the pinned OpenSpec CLI (npm install --ignore-scripts --include=dev): no install scripts ran, the repository's own included; if it needs them, a person runs \`npm rebuild\` once they trust the lock file"

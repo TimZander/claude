@@ -3,8 +3,9 @@
 # Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 #
 # Archive helpers for the OpenSpec change lifecycle: an archive PR holds only
-# the output of `openspec archive`, and merges without review once it is shown
-# to be mechanical.
+# the output of `openspec archive`. It needs no code review once it is verified
+# mechanical; the repository's own branch protection and policies, required
+# approvals included, still apply.
 #
 #   bash sdd-archive.sh active  [-C <dir>]
 #       Active change names (folders in openspec/changes/ other than archive/),
@@ -238,7 +239,7 @@ EOF
 
     if [ -z "$problems" ]; then
         if [ ! -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ]; then
-            internal "OpenSpec is not installed. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
+            internal "OpenSpec is not installed. Installing is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`"
         fi
         # The gate's notes (unfinished tasks) come back through their own file, never
         # through the problems, so no line in them can hide or stand in for a problem.

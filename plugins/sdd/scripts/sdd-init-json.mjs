@@ -40,6 +40,11 @@ if (existsSync(file)) {
 }
 
 // Sets obj[key] = value when absent; reports a conflict when present and different.
+// The `prepare` script sdd wrote into package.json before 0.5.1 (removed below).
+const OLD_PREPARE = 'node scripts/sdd/setup-agent-skills.mjs'
+// The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
+const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
+
 function ensure(obj, key, value, label, why = '') {
   if (!(key in obj)) {
     obj[key] = value
@@ -98,7 +103,17 @@ if (mode === 'package') {
     ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
   }
   ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
-  ensure(scripts, 'prepare', 'node scripts/sdd/setup-agent-skills.mjs', 'scripts.prepare')
+  // Before 0.5.1 sdd added a `prepare` script that ran setup-agent-skills.mjs, and so the
+  // OpenSpec CLI, on every plain `npm install`. Only the exact value it wrote is removed; a
+  // repository's own value that runs it is kept, with a warning.
+  if (scripts.prepare === OLD_PREPARE) {
+    delete scripts.prepare
+    console.log(`removed scripts.prepare (${OLD_PREPARE}): a plain \`npm install\` ran OpenSpec through it; installing is a person's step, which runs the skill setup itself`)
+  } else if (typeof scripts.prepare === 'string' && scripts.prepare.includes('setup-agent-skills')) {
+    console.log(`warning: scripts.prepare is ${JSON.stringify(scripts.prepare)}, kept (it runs setup-agent-skills.mjs, and so OpenSpec, on every plain \`npm install\`; sdd's install step runs the skill setup itself)`)
+  }
+  // The pinned OpenSpec CLI's @inquirer/* dependencies need one of these.
+  ensure(section(data, 'engines'), 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's @inquirer/* dependencies need it")
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a
   // host given with --host, so a later run doesn't detect it away. GitHub found by default is
   // the default, and isn't written. A non-object "sdd" is left for sdd-config to report.

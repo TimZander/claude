@@ -33,8 +33,8 @@ and running `/sdd:init` later removes it again.
 ### Installing the pinned OpenSpec CLI
 
 Installing is a person's decision, in each checkout: a person runs the two commands below, or
-asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `.npmrc`
-and `scripts/sdd/` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
+asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `scripts/sdd/`
+and any `.npmrc` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
 The one exception is `/sdd:archive-pr`, which installs by itself in a clean checkout of the
 default branch's tip, from that tip's lock, reviewed when it merged. A session never installs
 on its own initiative, and nothing installs at session start, because a session can start in a
@@ -163,7 +163,7 @@ session:
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
 | `scripts/sdd/session-start.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` when `node_modules` is older than the lock file, and OpenSpec's skills generated, then one-line status. Not a hook, despite its name, kept so `/start-work` finds it |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
-| `scripts/sdd/setup-agent-skills.mjs` | plugin | `prepare` script: generates OpenSpec's skills from the pinned version, for the tools in the settings |
+| `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
 | `.claude/sdd-workflow.md` | plugin | The flow agents follow, imported from `CLAUDE.md` with `@.claude/sdd-workflow.md` |
@@ -174,10 +174,12 @@ session:
 Every script is installed on both hosts; only the CI template differs. Plugin-owned files are
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
-- `package.json`: the OpenSpec pin and scripts (`openspec`, `spec:validate`, `spec:check`,
-  `spec:pin`, `prepare`), and `"sdd": { "host": "azure-devops" }` on Azure DevOps. The one
-  exception to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
-  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`;
+- `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
+  `spec:pin`), `engines.node` (`^20.19.0 || ^22.13.0 || >=23.5.0`, which the pinned OpenSpec's
+  `@inquirer/*` dependencies need), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
+  The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
+  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, and the `prepare` script
+  sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
   repository's own hooks are kept);
@@ -271,7 +273,7 @@ for the reasons below.
 
 ## How the CI checks stay trustworthy
 
-The archive check decides whether a PR merges without review, so a PR must not be able to run
+The archive check decides whether a PR merges without code review, so a PR must not be able to run
 code in it or fake its verdict. On GitHub:
 
 - **Only default-branch code runs.** The workflow checks out the base. The PR's merge commit is
@@ -309,7 +311,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | A push after the check can't merge unchecked commits | Merge pinned with `--match-head-commit` | Likely, not proven: completion names the verified commit as `lastMergeSourceCommit`, which should make Azure DevOps refuse a newer head. The target can't be pinned: completion goes ahead only when the tip and the PR's `lastMergeTargetCommit` are still the verified tip, a few seconds before. The source and target commits that landed are confirmed afterwards, and a mismatch is reported as unverified |
 | The CLI that verifies is the pinned one | CI runs `npm ci` on the default branch | Its install record, not its files: `sdd-azure-pr.sh merge` refuses unless npm's record of the install in `node_modules` matches the default branch's lock file both ways, so an OpenSpec a PR branch's `npm ci` installed doesn't verify. Code that rewrote `node_modules` in place (an install script, a PR's script run in that checkout) isn't caught |
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
-| A merge without review | Allowed for a verified archive PR | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
+| A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
 | A reviewer's vote against is respected | n/a | Yes: no completion, bypass or not, goes past a Reject or Waiting-for-author vote, or a required reviewer who hasn't approved |
 | The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |

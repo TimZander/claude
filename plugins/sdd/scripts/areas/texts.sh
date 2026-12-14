@@ -73,3 +73,19 @@ eoo="$eoo$(grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|m
 eoo="$(grep -nE "rev-parse( --quiet)? --end-of-options|'rev-parse', ('--quiet', )?'--end-of-options'" "$T"/*.sh "$T"/*.mjs || true)"
 [ -z "$eoo" ] || { echo "$eoo"; fail "rev-parse --end-of-options without --verify"; }
 pass "every git call given a revision from a variable has --end-of-options before it"
+
+# An archive PR needs no code review once verified mechanical, and the repository's own branch
+# protection and policies still apply: nothing says it merges "without review".
+bad="$(grep -rnF 'merges without review' "$P/template" "$P/skills" "$P/commands" "$P/README.md" || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "text says an archive PR merges without review"; }
+for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.sh" "$P/skills/archive-pr/SKILL.md"; do
+    tr '\n' ' ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF "required approvals included, still apply" || fail "${f##*/} doesn't say the repository's own policies still apply to an archive PR"
+done
+pass "every text says an archive PR is verified mechanical and the repository's policies still apply"
+
+# What the installed scripts point to exists in an installed repository: not the plugin's
+# README, and .npmrc only as "any .npmrc".
+bad="$(grep -rnE 'README: |README\.md#|, \.npmrc and|`\.npmrc` and' "$P/template" || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "an installed file points to something an installed repository doesn't have"; }
+pass "installed files point only to what an installed repository has"
+

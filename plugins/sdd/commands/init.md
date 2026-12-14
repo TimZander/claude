@@ -24,7 +24,11 @@ The installer script does the work; you run it, then report.
    In particular:
    - a CLAUDE.md that already describes an OpenSpec workflow: point out the passages that
      `.claude/sdd-workflow.md` now covers, and offer to remove them (don't edit unasked);
-   - a different pinned OpenSpec version or a different `prepare` script: kept as is. If the
+   - `removed scripts.prepare`: not a warning, but name it: before 0.5.1 a plain `npm install`
+     ran OpenSpec through it. A `prepare` warning means the repository's own value still runs
+     `setup-agent-skills.mjs`; the owner decides whether to drop that part;
+   - a different `engines.node`: kept; say the pinned OpenSpec needs `^20.19.0 || ^22.13.0 || >=23.5.0`;
+   - a different pinned OpenSpec version: kept as is. If the
      repo pins an OpenSpec older than 1.14.1, pass on the warning that 1.14.1's strict validation
      fails requirement text over 500 characters: the owner should split long requirements, on
      the old version, before bumping it in its own PR;
@@ -52,8 +56,8 @@ The installer script does the work; you run it, then report.
    - commit the changes on a branch and open a PR (this is a code-free change);
    - restart Claude Code here so the `/opsx:*` commands `/sdd:init` generated load;
    - in every other checkout of the repository, installing the pinned OpenSpec CLI is a person's
-     decision, once they have read the branch's `package.json`, `package-lock.json`, `.npmrc`
-     and `scripts/sdd/`: `npm ci --ignore-scripts --include=dev`, then
+     decision, once they have read the branch's `package.json`, `package-lock.json`,
+     `scripts/sdd/` and any `.npmrc`: `npm ci --ignore-scripts --include=dev`, then
      `node scripts/sdd/setup-agent-skills.mjs`. Nothing installs at session start;
    - `openspec/specs/` is empty: describe the first capability with `/opsx:propose`;
    - on GitHub: the `sdd-checks` workflow uses `pull_request_target`, so it runs from the

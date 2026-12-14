@@ -7,8 +7,9 @@ argument-hint: "[--no-merge]"
 # Archive PR
 
 A change is archived after its PR merges, in a PR that holds only `openspec archive` output.
-Such a PR merges without review once it is shown to be mechanical against the current tip of
-the default branch. The scripts do the work; you decide and report.
+Such a PR needs no code review once it is verified mechanical against the current tip of the
+default branch; the repository's own branch protection and policies, required approvals
+included, still apply. The scripts do the work; you decide and report.
 
 How it is shown depends on the host (`host` below):
 - **GitHub:** the `sdd-checks` job shows `archive-mechanical: success`, any extra verdicts the
