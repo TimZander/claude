@@ -337,9 +337,25 @@ it, so sdd doesn't ship one.
 
 ## Upgrading to 0.5.1
 
-Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge it:
-0.5.1 changes only files `/sdd:init` copies into a repository (`scripts/sdd/` and
-`.claude/sdd-workflow.md`). What changes:
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge it.
+It updates `scripts/sdd/` and `.claude/sdd-workflow.md`, and changes `package.json` in two
+places. What changes:
+
+- **No `prepare` script.** The one sdd wrote (`node scripts/sdd/setup-agent-skills.mjs`) ran the
+  OpenSpec CLI on every plain `npm install`, against the rule that installing is a person's
+  decision. `/sdd:init` removes exactly that value (`removed scripts.prepare`), and warns about a
+  repository's own `prepare` that still runs the skill setup. The install step runs it itself.
+- **`engines.node` is `^20.19.0 || ^22.13.0 || >=23.5.0`,** which the pinned OpenSpec's
+  `@inquirer/*` dependencies need. It is added, or kept with a warning when the repository sets
+  another value.
+- **`.claude/sdd-workflow.md` has only the host's own rules.** The GitHub-only rules (check
+  verdicts from the job log, CI checking a PR with the default branch's tools, preview-branch
+  prototypes) are left out on Azure DevOps, and the Azure DevOps rule is left out on GitHub.
+- **One archive rule.** An archive PR needs no code review once it is verified mechanical, and the
+  repository's own branch protection and policies, required approvals included, still apply. The
+  workflow doc, `sdd-archive.sh`, `/sdd:archive-pr` and this README now all say that.
+- **The "OpenSpec is not installed" errors point to `.claude/sdd-workflow.md`,** which an
+  installed repository has, instead of this README, and name `.npmrc` only as "any `.npmrc`".
 
 - **`check-specs.sh --worktree` in a linked worktree on Windows** checks tracked files under an
   ignored path again. Git names a linked worktree's index with an absolute `C:/...` path there,
