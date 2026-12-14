@@ -131,7 +131,7 @@ or ask for it on a single change.
 | `/sdd:spec-review <change>` | After proposing, before any code | Fresh-agent, read-only review of the change's meaning: contradictions, dangling references, untestable or ambiguous requirements, coverage, scope, undecided requirements, and three questions the code would otherwise answer by accident (existing requirements that see the new state, cost on the target device, waits that never answer) |
 | `/sdd:conformance-review <change>` | After `/opsx:apply`, before the PR | Fresh-agent review of the code against the spec: every scenario tested, code does what the spec says and nothing unspecified, plus a mutation spot check on the 3 riskiest scenarios. At most 15 findings, each routed to spec, test or code |
 | `/sdd:spec-fix <change>` | On any finding, UAT remark or bug | Triage, then spec delta → check → commit, then failing test, then code |
-| `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged once it is shown to be mechanical against the current tip: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
+| `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged without code review once it is shown to be mechanical against the current tip, within the repository's branch protection: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
 
 `/sdd:archive-pr` and `/sdd:conformance-review` find the default branch with the plugin's
 `scripts/sdd-default-branch.sh`: what origin reports now (`git ls-remote --symref origin HEAD`);
@@ -166,18 +166,20 @@ session:
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
-| `.claude/sdd-workflow.md` | plugin | The flow agents follow, imported from `CLAUDE.md` with `@.claude/sdd-workflow.md` |
+| `.claude/sdd-workflow.md` | plugin | The flow agents follow, imported from `CLAUDE.md` with `@.claude/sdd-workflow.md`. Only the host's own rules are installed |
 | `.claude/sdd-version` | plugin | Plugin version installed |
 | `openspec/conventions.md` | repo | Starter spec conventions, created once |
 | `docs/decisions/` | repo | MADR README and template, created once if absent |
 
-Every script is installed on both hosts; only the CI template differs. Plugin-owned files are
+Every script is installed on both hosts; the CI template differs, and so do the host's own rules
+in `.claude/sdd-workflow.md`. Plugin-owned files are
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
 - `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
   `spec:pin`), `engines.node` (`^20.19.0 || ^22.13.0 || >=23.5.0`, which the pinned OpenSpec's
-  `@inquirer/*` dependencies need), `overrides["cross-spawn"]` (`^7.1.1`, past the Windows
-  command-injection advisories in the 7.0.6 OpenSpec pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
+  `@inquirer/*` dependencies need), `overrides["@fission-ai/openspec"]["cross-spawn"]`
+  (`^7.1.1`, past the Windows command- and argument-injection advisories in the 7.0.6 OpenSpec
+  pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
   wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
@@ -187,7 +189,10 @@ the other files:
 - `.gitignore`;
 - `CLAUDE.md`: the import line.
 
-A value the repo already set differently is kept and reported as a warning.
+A value the repo already set differently, or a non-object where sdd adds a key, is kept and
+reported as a warning. `engines.node` constrains the whole package, not only OpenSpec: npm warns
+on another Node version, fails on one with `engine-strict`, and some hosts choose the runtime
+from it, so a repository that deploys from this `package.json` should check the range.
 
 Options: `--openspec-version <x.y.z>` (default `1.14.1`), `--host github|azure-devops`,
 `--no-ci`, `--no-install`. Without `--host`, the host is `package.json`'s `sdd.host`, else read
@@ -338,22 +343,27 @@ it, so sdd doesn't ship one.
 
 ## Upgrading to 0.5.1
 
-Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch, regenerate the
-lock with `npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no
-scripts), and merge both. It updates `scripts/sdd/` and `.claude/sdd-workflow.md`, and changes
-`package.json` in three places. What changes:
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR,
+lock file included. It updates `scripts/sdd/`, `.claude/sdd-workflow.md` and
+`.claude/sdd-version`, and changes `package.json` in three places (the `cross-spawn` override,
+the `prepare` removal, `engines.node`). With `--no-install`, also regenerate the lock with
+`npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no scripts).
+What changes:
 
-- **`cross-spawn` is overridden to `^7.1.1`** (`"overrides": { "cross-spawn": "^7.1.1" }`).
-  OpenSpec 1.14.1 pins `cross-spawn` 7.0.6, which has three Windows command- and
-  argument-injection advisories, one critical (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
-  GHSA-w3gc-668g-rf8f), fixed in 7.1.1. `npm audit` on a lock generated with the override finds
-  no vulnerabilities, and the real OpenSpec 1.14.1 passes the `real-cli` tests on `cross-spawn`
-  7.1.2. It is an override, not an OpenSpec bump, because sdd's scripts read OpenSpec's `dist/`
-  files, which npm's own fix (OpenSpec 2.4.1, a major version) may move. A lock written before
-  the override still has 7.0.6, and `npm ci` refuses it as out of sync, so `/sdd:init
-  --no-install` warns until the lock is regenerated; `/sdd:init`'s own install rewrites it. A
-  repository's own `cross-spawn` override is kept, with a warning.
-
+- **`cross-spawn` is overridden to `^7.1.1` under OpenSpec**
+  (`"overrides": { "@fission-ai/openspec": { "cross-spawn": "^7.1.1" } }`). OpenSpec 1.14.1 pins
+  `cross-spawn` 7.0.6, which has three Windows command- and argument-injection advisories, one
+  critical (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), fixed in 7.1.1.
+  `npm audit` on a lock generated with the override finds no vulnerabilities, and the real
+  OpenSpec 1.14.1 passes the `real-cli` tests on `cross-spawn` 7.1.2. It is an override, not an
+  OpenSpec bump, because sdd's scripts read OpenSpec's `dist/` files, which npm's own fix
+  (OpenSpec 2.4.1, a major version) may move. It is scoped to OpenSpec: a global override fails
+  with EOVERRIDE in a repository that depends on `cross-spawn` itself, and would move every other
+  dependency's copy too. A lock written before the override still gives OpenSpec 7.0.6, and
+  `npm ci` refuses it as out of sync, so `/sdd:init` warns about any `cross-spawn` the override
+  replaces anywhere under OpenSpec in `npm-shrinkwrap.json` or `package-lock.json` (and about a
+  lock it can't read or a lockfileVersion 1 lock) until the lock is regenerated. A repository's
+  own value for the override is kept, with a warning. `overrides` needs npm 8.3 or later.
 - **No `prepare` script.** The one sdd wrote (`node scripts/sdd/setup-agent-skills.mjs`) ran the
   OpenSpec CLI on every plain `npm install`, against the rule that installing is a person's
   decision. `/sdd:init` removes exactly that value (`removed scripts.prepare`), and warns about a
@@ -364,24 +374,27 @@ scripts), and merge both. It updates `scripts/sdd/` and `.claude/sdd-workflow.md
 - **`.claude/sdd-workflow.md` has only the host's own rules.** The GitHub-only rules (check
   verdicts from the job log, CI checking a PR with the default branch's tools, preview-branch
   prototypes) are left out on Azure DevOps, and the Azure DevOps rule is left out on GitHub.
-- **One archive rule.** An archive PR needs no code review once it is verified mechanical, and the
-  repository's own branch protection and policies, required approvals included, still apply. The
-  workflow doc, `sdd-archive.sh`, `/sdd:archive-pr` and this README now all say that.
+- **One archive rule.** An archive PR needs no code review once it is verified mechanical; the
+  repository's own branch protection and policies still apply, required approvals included,
+  unless `archiveBypassReviewers` lets an Azure DevOps archive PR complete past a
+  minimum-reviewer count. The workflow doc, `sdd-archive.sh`, `/sdd:archive-pr`, the CI
+  workflow and this README now all say that.
 - **The "OpenSpec is not installed" errors point to `.claude/sdd-workflow.md`,** which an
   installed repository has, instead of this README, and name `.npmrc` only as "any `.npmrc`".
-
 - **`check-specs.sh --worktree` in a linked worktree on Windows** checks tracked files under an
   ignored path again. Git names a linked worktree's index with an absolute `C:/...` path there,
   which the script read as relative, so its throwaway index started empty and those files
   dropped out of the check.
 - **`check-specs.sh` runs none of the repository's git hooks** on the checkout it makes, as
-  `sdd-archive.sh` and `sdd-specs.mjs` already did (`-c core.hooksPath=/dev/null`).
+  `sdd-archive.sh` and `sdd-specs.mjs` already did (`-c core.hooksPath=/dev/null`), and no
+  fsmonitor command (`-c core.fsmonitor=false`) there or on its working-tree snapshot.
 - **`setup-agent-skills.mjs` skips under Azure Pipelines**, which sets `TF_BUILD` rather than
-  `CI`. Either set to anything but empty, `false` or `0` skips it.
+  `CI`. Either set to anything but empty, `false` (in any case, so `CI=False` no longer skips) or
+  `0` skips it, with a `setup-agent-skills: skipped:` line that `/sdd:init` passes on.
 - **Every git call given a revision from a variable ends git's options first**
   (`--end-of-options`), so a value starting with `-` is never read as an option. Each revision was
   already verified with `rev-parse --verify` before it was used; this is defense in depth. It
-  needs git 2.30 or later.
+  needs git 2.30 or later, and `/sdd:init` warns about an older git.
 - **`.claude/sdd-workflow.md` says where these scripts are tested**: `plugins/sdd/scripts/test_sdd.sh`
   in TimZander/claude, at the version in `.claude/sdd-version`.
 
@@ -619,5 +632,6 @@ OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharin
 took, and `--list` names them. On Windows, Git Bash starts processes slowly, so run the area
 you changed rather than all of them; the `symlinks` area prints `skip:` there unless `ln -s`
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
-each area as its own job on Linux and macOS, and on Windows the `npm-scripts` and `check-specs`
-areas (a linked worktree's index path is `C:/...` there).
+each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
+Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
+there), `init`, `azure-init`, `settings` and `texts`.

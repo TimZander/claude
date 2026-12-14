@@ -27,11 +27,16 @@ The installer script does the work; you run it, then report.
    - `removed scripts.prepare`: not a warning, but name it: before 0.5.1 a plain `npm install`
      ran OpenSpec through it. A `prepare` warning means the repository's own value still runs
      `setup-agent-skills.mjs`; the owner decides whether to drop that part;
-   - `package-lock.json has cross-spawn …`: the lock predates the `cross-spawn` override, and
-     `npm ci` refuses it; the owner regenerates it with
-     `npm install --package-lock-only --ignore-scripts` and commits it in the same PR;
-   - a different `overrides["cross-spawn"]`: kept; say 7.0.6 to 7.1.0 have Windows
-     command-injection advisories fixed in 7.1.1;
+   - `… gives OpenSpec cross-spawn …`: the lock (or shrinkwrap) predates the `cross-spawn`
+     override, and `npm ci` refuses it; the owner regenerates it with
+     `npm install --package-lock-only --ignore-scripts` and commits it in the same PR. The same
+     for a lock it `cannot read` or one that is lockfileVersion 1;
+   - a different `overrides["@fission-ai/openspec"]["cross-spawn"]`, or an `overrides` or
+     `engines` that is not an object: kept; say 7.0.6 to 7.1.0 have Windows command- and
+     argument-injection advisories fixed in 7.1.1, and what sdd could not add;
+   - `skipped OpenSpec's skill setup`: not a warning, but name it: the skills and `/opsx:*`
+     commands are not generated until it runs where `CI` and `TF_BUILD` are unset;
+   - a git older than 2.30: every sdd check fails until git is updated;
    - a different `engines.node`: kept; say the pinned OpenSpec needs `^20.19.0 || ^22.13.0 || >=23.5.0`;
    - a different pinned OpenSpec version: kept as is. If the
      repo pins an OpenSpec older than 1.14.1, pass on the warning that 1.14.1's strict validation
