@@ -42,6 +42,11 @@ if (existsSync(file)) {
 // Sets obj[key] = value when absent; reports a conflict when present and different.
 // The `prepare` script sdd wrote into package.json before 0.5.1 (removed below).
 const OLD_PREPARE = 'node scripts/sdd/setup-agent-skills.mjs'
+// cross-spawn at least 7.1.1: OpenSpec 1.14.1 pins 7.0.6, which has Windows command- and
+// argument-injection advisories (GHSA-ghv9-86vm-4v8m, critical; GHSA-m6qr-m48x-3xhh;
+// GHSA-w3gc-668g-rf8f) fixed in 7.1.1. An override, not an OpenSpec bump: the scripts read
+// OpenSpec's dist/ files, which a major version may move.
+const CROSS_SPAWN = '^7.1.1'
 // The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
 const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
 
@@ -112,6 +117,8 @@ if (mode === 'package') {
   } else if (typeof scripts.prepare === 'string' && scripts.prepare.includes('setup-agent-skills')) {
     console.log(`warning: scripts.prepare is ${JSON.stringify(scripts.prepare)}, kept (it runs setup-agent-skills.mjs, and so OpenSpec, on every plain \`npm install\`; sdd's install step runs the skill setup itself)`)
   }
+  ensure(section(data, 'overrides'), 'cross-spawn', CROSS_SPAWN, 'overrides["cross-spawn"]',
+    "; OpenSpec 1.14.1 pins cross-spawn 7.0.6, which has Windows command-injection advisories fixed in 7.1.1")
   // The pinned OpenSpec CLI's @inquirer/* dependencies need one of these.
   ensure(section(data, 'engines'), 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's @inquirer/* dependencies need it")
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a

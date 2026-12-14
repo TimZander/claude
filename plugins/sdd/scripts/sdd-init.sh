@@ -349,6 +349,18 @@ elif [ "$(node scripts/sdd/sdd-config.mjs --root . pins)" = true ] && [ -d opens
     done
 fi
 
+# A lock written before the cross-spawn override still installs an affected cross-spawn, and
+# `npm ci` refuses it as out of sync with package.json. /sdd:init's own install rewrites it.
+if [ $install -eq 0 ] && [ -f package-lock.json ]; then
+    old_spawn="$(node -e '
+        const v = require(process.argv[1]).packages?.["node_modules/cross-spawn"]?.version
+        const m = /^7\.(\d+)\.(\d+)$/.exec(v ?? "")
+        if (m !== null && (Number(m[1]) === 0 || (Number(m[1]) === 1 && Number(m[2]) === 0))) process.stdout.write(v)
+    ' "$PWD/package-lock.json" 2>/dev/null || true)"
+    if [ -n "$old_spawn" ]; then
+        note "warning: package-lock.json has cross-spawn $old_spawn, which overrides[\"cross-spawn\"] (^7.1.1) replaces: regenerate the lock with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it, or \`npm ci\` refuses it"
+    fi
+fi
 if [ $ci -eq 1 ] && [ ! -f package-lock.json ]; then
     note "warning: no package-lock.json: sdd-checks CI runs \`npm ci\`, which needs one; create it with \`npm install --package-lock-only --ignore-scripts\` (it installs nothing and runs no scripts) and commit it"
 fi

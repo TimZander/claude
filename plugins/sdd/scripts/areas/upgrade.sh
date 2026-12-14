@@ -34,7 +34,7 @@ printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
 # Only plugin-owned files change: CLAUDE.md, .gitignore and the workflow don't, and
 # package.json only where 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.1 removes the
-# prepare script sdd wrote, and engines.node is added.
+# prepare script sdd wrote, and engines.node and the cross-spawn override are added.
 # (The stand-in above is this installer, so its package.json has nothing to move.)
 if ! git -C "$ru" diff --quiet -- package.json; then
     git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
@@ -49,6 +49,8 @@ node -e '
   delete before.scripts.prepare
   if (after.engines?.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") { throw new Error("engines.node: " + JSON.stringify(after.engines)) }
   delete after.engines
+  if (after.overrides?.["cross-spawn"] !== "^7.1.1") { throw new Error("overrides: " + JSON.stringify(after.overrides)) }
+  delete after.overrides
   if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
     ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts, removing prepare and adding engines.node"
 fi

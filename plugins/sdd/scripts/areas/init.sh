@@ -29,6 +29,7 @@ node -e '
   if (p.devDependencies["@fission-ai/openspec"] !== "1.14.1") throw "pin"
   if ("prepare" in p.scripts) throw "init wrote a prepare script: a plain npm install would run OpenSpec"
   if (p.engines.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") throw "engines.node"
+  if (p.overrides["cross-spawn"] !== "^7.1.1") throw "overrides cross-spawn"
   if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
   if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
   if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
@@ -179,3 +180,24 @@ node -e '
   if (p.engines.node !== ">=18") throw "engines"
 ' "$rp5" || fail "the repo's own prepare or engines.node changed"
 pass "init removes only the prepare script sdd wrote, warns about one that runs the skill setup, and adds engines.node"
+
+# --- sdd-init: overrides cross-spawn to ^7.1.1; a lock with an affected one is flagged -------
+rx="$(fresh_repo)"
+echo '{"name":"x","overrides":{"cross-spawn":"7.0.6"}}' > "$rx/package.json"
+out="$(bash "$INIT" --repo "$rx" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: overrides["cross-spawn"] is "7.0.6", kept (sdd expects "^7.1.1"' || { echo "$out"; fail "a repo's own cross-spawn override not warned about"; }
+grep -q '"7.0.6"' "$rx/package.json" || fail "the repo's own cross-spawn override changed"
+echo '{"name":"x"}' > "$rx/package.json"
+for v in 7.0.6 7.1.0; do
+    printf '{"lockfileVersion":3,"packages":{"node_modules/cross-spawn":{"version":"%s"}}}\n' "$v" > "$rx/package-lock.json"
+    out="$(bash "$INIT" --repo "$rx" --no-install)"
+    printf '%s\n' "$out" | grep -qF "warning: package-lock.json has cross-spawn $v, which overrides[\"cross-spawn\"] (^7.1.1) replaces: regenerate the lock" \
+        || { echo "$out"; fail "a lock with cross-spawn $v not flagged"; }
+done
+for v in 7.1.1 7.1.2; do
+    printf '{"lockfileVersion":3,"packages":{"node_modules/cross-spawn":{"version":"%s"}}}\n' "$v" > "$rx/package-lock.json"
+    out="$(bash "$INIT" --repo "$rx" --no-install)"
+    printf '%s\n' "$out" | grep -q 'cross-spawn' && { echo "$out"; fail "a lock with cross-spawn $v flagged"; }
+done
+pass "init overrides cross-spawn to ^7.1.1, keeps a repo's own override with a warning, and flags a lock with an affected cross-spawn"
+
