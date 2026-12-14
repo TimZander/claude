@@ -33,8 +33,8 @@ jobs:
           node-version: 22
       - name: Syntax check
         run: |
-          for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f"; done
-          for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f"; done
+          for f in plugins/sdd/cloud-setup.sh plugins/sdd/scripts/*.sh plugins/sdd/scripts/areas/*.sh plugins/sdd/hooks/*.sh plugins/sdd/template/scripts/sdd/*.sh; do bash -n "$f"; done
+          for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/hooks/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f"; done
       - name: Unit tests
         run: node --test "plugins/sdd/scripts/unit/*.test.mjs"
       - name: npm scripts through bash.mjs

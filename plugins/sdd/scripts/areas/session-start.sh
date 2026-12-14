@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sdd smoke test, area session-start: session-start.sh: npm ci only when stale, status lines, never fails.
+# sdd smoke test, area session-start: scripts/sdd/session-start.sh, the install step a person runs
+# (no longer a hook): npm ci only when stale, status lines, never fails.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh session-start
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -25,7 +26,7 @@ ss() { CI= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/session-start.sh" "$r6"; }
 
 : > "$NPM_LOG"
 out="$(NPM_FAILS=1 ss)" || fail "session-start exited non-zero when npm failed"
-printf '%s\n' "$out" | grep -q 'warning: `npm ci --ignore-scripts` failed' || { echo "$out"; fail "npm failure not reported"; }
+printf '%s\n' "$out" | grep -qF 'warning: `npm ci --ignore-scripts --include=dev` failed; a person runs it in this checkout to see why.' || { echo "$out"; fail "npm failure not reported"; }
 install_stub "$r6"
 export STUB_INIT_LOG="$TMP_ROOT/init.log"
 : > "$STUB_INIT_LOG"

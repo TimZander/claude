@@ -31,12 +31,14 @@
 //         none       no policy evaluations: Azure DevOps still checks a completion itself
 //         approved   every enabled blocking policy is approved or not applicable
 //         pending    none failed, but a build is still queued or running: wait, read again
+//         approval   the only unmet blocking policies are reviewer policies still waiting for
+//                    approvals (queued), and one is "Required reviewers": it needs an approval
+//                    from the reviewers that policy names, which no bypass skips
 //         reviewers  the only unmet blocking policies are "Minimum number of reviewers",
 //                    still waiting for approvals (queued)
 //         blocked    any other blocking policy isn't met: a failed or expired build, a
-//                    "Minimum number of reviewers" a vote rejected, and any other policy not
-//                    yet approved (Required reviewers, comments, work items, a status), which
-//                    waiting won't change
+//                    reviewer policy a vote rejected, and any other policy not yet approved
+//                    (comments, work items, a status), which waiting won't change
 //       Every evaluation must carry a boolean `configuration.isBlocking`, and an approved build
 //       a boolean `context.isExpired` (exit 3 otherwise), so a field missing from the input
 //       never makes a policy count as non-blocking, or a build as current. With
@@ -91,6 +93,8 @@ import { clean } from './sdd-specs.mjs'
 
 /** Policy type ids, stable across organizations and languages (display names are localized). */
 export const MINIMUM_REVIEWERS = 'fa4e907d-c16b-4a4c-9dfa-4906e5d171dd'
+/** "Required reviewers": an approval from the named people or group. */
+export const REQUIRED_REVIEWERS = 'fd2167ab-b0be-447a-8ec8-39368250530e'
 /** "Require a merge strategy" (shown as "Limit merge types"). */
 export const MERGE_STRATEGY = 'fa4e907d-c16b-4a4c-9dfa-4916e5d171ab'
 
@@ -318,14 +322,17 @@ export const BUILD = '0609b952-1397-4640-95ec-e00a01b2c241'
  *              still checked by Azure DevOps itself, and nothing may be bypassed
  *   approved   every enabled blocking policy is approved or not applicable
  *   pending    none failed, but a build is still queued or running
+ *   approval   the only unmet blocking policies are reviewer policies still waiting for
+ *              approvals (queued), and one is "Required reviewers": an approval from the
+ *              reviewers it names meets it, and no bypass ever skips it
  *   reviewers  the only unmet blocking policies are "Minimum number of reviewers", still
  *              waiting for approvals (queued)
- *   blocked    any other blocking policy isn't met: a failed or expired build, a "Minimum
- *              number of reviewers" a vote rejected, and any other policy not yet approved
- *              (Required reviewers, comments, work items, a status), which waiting won't change
+ *   blocked    any other blocking policy isn't met: a failed or expired build, a reviewer
+ *              policy a vote rejected, and any other policy not yet approved (comments, work
+ *              items, a status), which waiting won't change
  * An approved Build Validation must say whether it expired (a boolean context.isExpired).
  * @param {unknown} input
- * @returns {{ state: 'none' | 'approved' | 'pending' | 'reviewers' | 'blocked', unmet: string[] }}
+ * @returns {{ state: 'none' | 'approved' | 'pending' | 'approval' | 'reviewers' | 'blocked', unmet: string[] }}
  */
 export function judgePolicies(input) {
   const list = evaluationsOf(input)
@@ -335,6 +342,7 @@ export function judgePolicies(input) {
   let blocked = false
   let pending = false
   let reviewers = false
+  let approval = false
   const unmet = []
   for (const x of list) {
     const config = x.configuration
@@ -357,13 +365,15 @@ export function judgePolicies(input) {
     // means a vote against, and any other status is unexpected. A bypass skips neither.
     if (typeId === MINIMUM_REVIEWERS && x.status === 'queued') {
       reviewers = true
+    } else if (typeId === REQUIRED_REVIEWERS && x.status === 'queued') {
+      approval = true
     } else if (typeId === BUILD && !expired && (x.status === 'queued' || x.status === 'running')) {
       pending = true
     } else {
       blocked = true
     }
   }
-  const state = blocked ? 'blocked' : pending ? 'pending' : reviewers ? 'reviewers' : 'approved'
+  const state = blocked ? 'blocked' : pending ? 'pending' : approval ? 'approval' : reviewers ? 'reviewers' : 'approved'
   return { state, unmet }
 }
 
@@ -607,6 +617,9 @@ export function completeBody({ commit, target, pr, policies, mergePolicies, bypa
   const completionOptions = { deleteSourceBranch: true, transitionWorkItems: false, mergeStrategy: merge.strategy }
   if (message !== null) {
     completionOptions.mergeCommitMessage = message
+  }
+  if (state === 'approval') {
+    return { refused: 'a Required reviewers policy is not met: the PR needs an approval from the reviewers it names, which a bypass never skips' }
   }
   if (state === 'reviewers') {
     if (!bypassReviewers) {

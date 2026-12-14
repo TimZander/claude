@@ -21,6 +21,12 @@ printf '[%s]' "$(pol $MR rejected)" > "$AZ_FIX/policies.json"
 expect_exit 1 apr merge --default main --pr 7 --bypass-reviewers
 ends refused "a bypass past a vote"
 no_patch "a bypass past a vote"
+# A Required reviewers policy is never bypassed, even where the bypass is allowed.
+ado_scenario "$ahead"
+printf '[%s,%s,%s]' "$(pol $RR queued)" "$(pol $MR queued)" "$(pol $BUILD approved)" > "$AZ_FIX/policies.json"
+expect_exit 1 apr merge --default main --pr 7 --bypass-reviewers
+ends review "a bypass past a Required reviewers policy"
+no_patch "a bypass past a Required reviewers policy"
 # A reviewer policy Azure DevOps reports rejected is never bypassed, even with no vote seen.
 ado_scenario "$ahead"
 printf '[%s,%s]' "$(pol $MR rejected)" "$(pol $BUILD approved)" > "$AZ_FIX/policies.json"

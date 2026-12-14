@@ -1,0 +1,17 @@
+{
+  "description": "sdd: report the repository's spec-driven state at session start. Reads files only: it installs nothing and runs nothing from the checkout. Started from / with an empty environment (plus PATH, HOME, SYSTEMROOT and CLAUDE_PROJECT_DIR), so BASH_ENV, NODE_OPTIONS, exported functions and relative PATH entries don't reach it.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "cd / && env -i PATH=\"$PATH\" HOME=\"$HOME\" SYSTEMROOT=\"$SYSTEMROOT\" CLAUDE_PROJECT_DIR=\"$CLAUDE_PROJECT_DIR\" bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-report.sh\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

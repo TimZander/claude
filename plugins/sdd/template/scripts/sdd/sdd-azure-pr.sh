@@ -23,7 +23,9 @@
 #          of the install in node_modules matches the tip's package-lock.json (sdd-azure.mjs
 #          installed), so an OpenSpec CLI that a PR branch's `npm ci` installed isn't the one
 #          that verifies. It reads npm's records, not the files: code that rewrote node_modules
-#          in place isn't caught. On a mismatch: `npm ci --ignore-scripts --include=dev` here.
+#          in place isn't caught. On a mismatch: `npm ci --ignore-scripts --include=dev` in this
+#          clean checkout of the tip, from the tip's lock (reviewed when it merged): the one
+#          install /sdd:archive-pr runs itself.
 #       2. Reads the PR (sdd-azure.mjs pr), and fetches its head into a ref of this run's own,
 #          refs/sdd/archive-pr-<id>-<pid>, deleted on exit (see below); waits while the merge is
 #          being computed, while the PR still names an older head than its branch, or while
@@ -61,8 +63,10 @@
 #                      merge is being recomputed or was computed against another commit: merge
 #                      the default branch into the branch if it is behind, push, and run again;
 #                      otherwise just run again
-#         review       only "Minimum number of reviewers" is unmet, still waiting for approvals:
-#                      it needs one (a vote rejecting it is `refused`)
+#         review       only reviewer policies are unmet, still waiting for approvals: it needs
+#                      one, from the reviewers a "Required reviewers" policy names when one is
+#                      unmet (a vote rejecting it is `refused`; --bypass-reviewers never skips
+#                      a Required reviewers policy)
 #         refused      the PR can't be adopted, or verify, a reviewer, the policies or the
 #                      settings refuse it
 #         timeout      still waiting on Azure DevOps (a merge, a build, the completion), or for
@@ -419,7 +423,7 @@ for name in npm-shrinkwrap.json package-lock.json; do
     fi
 done
 if [ -z "$lock_name" ]; then
-    say "$DEFAULT has no package-lock.json, so nothing pins the OpenSpec CLI that would verify: run \`npm install\` with npm 7 or later, commit the lock file, and run again"
+    say "$DEFAULT has no package-lock.json, so nothing pins the OpenSpec CLI that would verify: create one with \`npm install --package-lock-only --ignore-scripts\` (npm 7 or later; it installs nothing and runs no scripts), commit it, and run again"
     finish failed
 fi
 git -C "$ROOT" show "$TIP:$lock_name" > "$TMP/lock.json" 2> "$TMP/git.err" \
@@ -430,12 +434,12 @@ case $status in
     0) ;;
     1)
         sed '/^installed=/d' "$TMP/installed.out"
-        say "node_modules was not installed from $DEFAULT's $lock_name, so the OpenSpec CLI that would verify isn't the pinned one: run \`npm ci --ignore-scripts --include=dev\` here, then run again (if the lock itself pins no OpenSpec, fix and commit the lock first)"
+        say "node_modules was not installed from $DEFAULT's $lock_name, so the OpenSpec CLI that would verify isn't the pinned one: install from $DEFAULT's lock (reviewed when it merged) with \`npm ci --ignore-scripts --include=dev\` in this clean checkout of its tip, then run again (if the lock itself pins no OpenSpec, fix and commit the lock first)"
         finish failed ;;
     *)
         say "sdd-azure.mjs installed failed:"
         quoted "$TMP/helper.err"
-        say "a lock file or install record without \`packages\` comes from npm 6 or lockfileVersion 1: regenerate $lock_name with npm 7 or later and commit it, then run \`npm ci --ignore-scripts --include=dev\` here"
+        say "a lock file or install record without \`packages\` comes from npm 6 or lockfileVersion 1: the owner regenerates $lock_name with npm 7 or later on a branch and merges it; then install from it with \`npm ci --ignore-scripts --include=dev\` in this clean checkout of $DEFAULT's tip"
         finish failed ;;
 esac
 
@@ -536,6 +540,10 @@ case "$POLICIES" in
         sed '/^policies=/d' "$TMP/policies.out"
         say "a blocking policy isn't met, and waiting won't meet it"
         finish refused ;;
+    approval)
+        sed '/^policies=/d' "$TMP/policies.out"
+        say "the PR needs an approval from the reviewers its Required reviewers policy names (a group: any member's approval): run again once it has one; --bypass-reviewers never skips this policy"
+        finish review ;;
     reviewers)
         if [ $BYPASS -eq 0 ]; then
             sed '/^policies=/d' "$TMP/policies.out"

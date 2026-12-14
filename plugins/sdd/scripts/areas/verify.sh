@@ -44,6 +44,26 @@ out="$(STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5
     || { echo "$out"; fail "verify with overlapping names"; }
 pass "verify renames the folder each archive added, not a look-alike"
 
+# A failing `git diff` is a failure, never "nothing changed outside openspec/" (fail-open under
+# pipefail with `| grep -v ... || true`, found in review).
+REAL_GIT="$(command -v git)" && export REAL_GIT
+vshim="$TMP_ROOT/verify-gitshim" && mkdir -p "$vshim"
+cat > "$vshim/git" <<'SHIM'
+#!/usr/bin/env bash
+# Fails only the diff that lists what the PR changed, as git does on a broken repository.
+case " $* " in
+    *" diff --no-renames --name-only "*) echo "fatal: shim" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "$@"
+SHIM
+chmod +x "$vshim/git"
+expect_exit 3 env PATH="$vshim:$PATH" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q 'failed, so what the PR changes outside openspec/ is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git diff not reported"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git diff passed verify"; }
+# And the same archive, with git working, still passes: the shim is what failed it.
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+pass "verify fails, and doesn't pass, when git diff fails"
+
 # 0.4.3: verify compares what the PR holds, whatever .gitignore says. Here a .NET-style rule
 # ignores the files of a change named `packages`, which was force-added on the base.
 rg="$(fresh_repo)"
