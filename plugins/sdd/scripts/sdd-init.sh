@@ -17,11 +17,12 @@
 #
 #   Owned by the plugin, overwritten on every run (each says so at its top):
 #     scripts/sdd/*                     OpenSpec runner, archive and spec checks, base pins,
-#                                       settings, the GitHub CI reporter, the Azure DevOps
-#                                       archive-PR helpers, and session-start.sh, the
-#                                       setup a person (or /start-work, at the default
-#                                       branch's tip) runs: npm ci --ignore-scripts
-#                                       --include=dev, then the skills
+#                                       settings, the Azure DevOps archive-PR helpers,
+#                                       setup.sh, the setup a person (or /start-work, at the
+#                                       default branch's tip) runs: npm ci --ignore-scripts
+#                                       --include=dev, then the skills; and on GitHub only,
+#                                       the CI reporter (sdd-github.mjs) and the CI-log
+#                                       verdict reader (sdd-verdict.sh)
 #     .claude/sdd-workflow.md           the flow agents follow, imported by CLAUDE.md, with
 #                                       only this host's sections (sdd:host markers)
 #     .github/workflows/sdd-checks.yml  the PR checks on GitHub (skipped with --no-ci)
@@ -33,7 +34,8 @@
 #
 # And edits that only ever add: package.json (pinned OpenSpec, scripts, engines.node, the
 # cross-spawn override under OpenSpec, and sdd.host on Azure DevOps or when --host is given),
-# .claude/settings.json (telemetry off, the plugin enabled), .gitignore, and
+# .claude/settings.json (telemetry off, the plugin enabled), .gitignore (a line only where the
+# repository's own .gitignore files don't already ignore what it covers), and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
 # already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
@@ -42,7 +44,9 @@
 # scripts/sdd/session-start.sh, is deleted, since the plugin's own hook (hooks/hooks.json)
 # reports instead and runs nothing from the checkout; and the `prepare` script sdd added to
 # package.json before 0.5.1, which ran OpenSpec on every plain `npm install`, is deleted
-# (its exact value only). The one rewrite: an npm script still
+# (its exact value only); and plugin files sdd no longer installs here (session-start.sh,
+# renamed setup.sh in 0.5.2, and on Azure DevOps the GitHub-only scripts), only while they
+# still carry sdd's "Installed by the sdd plugin" header. The one rewrite: an npm script still
 # set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
 # `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
 #
@@ -233,13 +237,33 @@ for_host() {
     ' "$1"
 }
 
+# Removes a plugin file sdd no longer installs here, if it is still sdd's own (its header says
+# so): a repository's own file of that name is kept, with a warning.
+retire() {
+    local rel="$1" why="$2"
+    [ -e "$rel" ] || return 0
+    if [ -f "$rel" ] && head -n 5 "$rel" | grep -q 'Installed by the sdd plugin'; then
+        rm -f "$rel"; note "removed $rel ($why)"
+    else
+        note "warning: $rel is not sdd's, so it was kept ($why)"
+    fi
+}
+
 echo "Plugin files:"
-for f in openspec.sh sdd-archive.sh check-specs.sh session-start.sh sdd-azure-pr.sh; do
+for f in openspec.sh sdd-archive.sh check-specs.sh setup.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
 done
-for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-github.mjs sdd-azure.mjs; do
+for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
+# GitHub-only: the commit-status reporter and the CI-log verdict reader never run on Azure DevOps.
+if [ "$host" = github ]; then
+    owned scripts/sdd/sdd-github.mjs
+    owned scripts/sdd/sdd-verdict.sh 755
+else
+    retire scripts/sdd/sdd-github.mjs "GitHub only"
+fi
+retire scripts/sdd/session-start.sh "renamed scripts/sdd/setup.sh"
 # The workflow doc, with only this host's sections.
 for_host "$TEMPLATE/.claude/sdd-workflow.md" > "$TMPDIR_INIT/sdd-workflow.md" 2>"$TMPDIR_INIT/host.err" \
     || fail "the plugin's .claude/sdd-workflow.md has $(head -n 1 "$TMPDIR_INIT/host.err") (reinstall the plugin)"
@@ -267,14 +291,34 @@ echo "Settings:"
 while IFS= read -r line; do note "$line"; done < <(node "$SCRIPT_DIR/sdd-init-json.mjs" package package.json "$openspec_version" "$host" "$([ "$host_from" = --host ] && echo explicit || echo detected)" || echo "warning: package.json not updated")
 while IFS= read -r line; do note "$line"; done < <(node "$SCRIPT_DIR/sdd-init-json.mjs" settings .claude/settings.json "$marketplace_repo" || echo "warning: .claude/settings.json not updated")
 
+# Is <path> ignored by one of the repository's own .gitignore files? Not by .git/info/exclude
+# or a personal core.excludesFile, which other clones don't have. A negated rule (`!...`) that
+# wins reads as not ignored.
+repo_ignores() {
+    local v src
+    v="$(git check-ignore -v --no-index -- "$1" 2>/dev/null)" || return 1
+    src="${v%%:*}"
+    case "$src" in
+        /* | [A-Za-z]:*) return 1 ;;
+        .gitignore | */.gitignore) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Each line only where the repository doesn't already ignore a path it covers, so a repository
+# with `node_modules/` or `.claude/*` of its own gets no duplicate, or a line that does nothing.
 touch .gitignore
-for line in 'node_modules' '.claude/skills/openspec-*/' '.claude/commands/opsx/'; do
-    if ! grep -qxF -- "$line" .gitignore; then
+while IFS='|' read -r line probe; do
+    if ! grep -qxF -- "$line" .gitignore && ! repo_ignores "$probe"; then
         [ -z "$(tail -c 1 .gitignore)" ] || echo >> .gitignore
         echo "$line" >> .gitignore
         note "added $line to .gitignore"
     fi
-done
+done <<'EOF'
+node_modules|node_modules/sdd-probe
+.claude/skills/openspec-*/|.claude/skills/openspec-propose/SKILL.md
+.claude/commands/opsx/|.claude/commands/opsx/propose.md
+EOF
 
 # An earlier opt-out would contradict the workflow import. One pass drops the exact line (not
 # inside a fenced code block), the blank line it leaves behind, and blank lines it leaves at

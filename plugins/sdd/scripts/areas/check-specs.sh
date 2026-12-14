@@ -89,7 +89,7 @@ done
 pass "check-specs: tracked files under an ignored path are checked, in a linked worktree too; no repository hook or fsmonitor runs; an option-like revision is refused"
 
 # With GIT_INDEX_FILE set, as a pre-commit hook sets it to the user's index, check-specs
-# never writes that index: its own checkout has one of its own (found after 0.5.1).
+# never writes that index: its own checkout has one of its own.
 cp "$rc/.git/index" "$TMP_ROOT/hook-index"
 case "$TMP_ROOT/hook-index" in /*) ;; *) fail "test setup: TMP_ROOT isn't absolute" ;; esac
 cp "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before"

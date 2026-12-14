@@ -17,7 +17,8 @@
 # refused: a branch off a feature branch may carry its change.
 #
 # The new checkout then needs the pinned OpenSpec CLI and its /opsx:* commands, which are
-# gitignored. The repository's own scripts/sdd/session-start.sh installs them, and that can
+# gitignored. The repository's own scripts/sdd/setup.sh (session-start.sh before sdd 0.5.2)
+# installs them, and that can
 # take minutes (npm ci), so it is a second call, made inside the new checkout once this one
 # has reported the branch: `start-work.sh --sdd-setup`.
 #
@@ -36,12 +37,12 @@
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
 #
-# --sdd-setup runs the checkout's scripts/sdd/session-start.sh only when the checkout is
+# --sdd-setup runs the checkout's scripts/sdd/setup.sh (or session-start.sh) only when the checkout is
 # exactly the default branch's tip, with no local changes or untracked files: that script is
 # repository code, and start-work runs without a permission prompt. Otherwise it prints a
 # `sdd: note:` leaving setup to the user. It prints only `sdd:` lines on stdout (printable
 # ASCII); the script's other output, its stderr included, goes to stderr marked
-# `sdd-setup| `. A failing session-start.sh is a `sdd: warning:` line, not an error.
+# `sdd-setup| `. A failing setup script is a `sdd: warning:` line, not an error.
 #
 # Exit codes: 2 for an argument problem (a missing or invalid value, an unknown
 # argument, a --base that is not a plain branch name, --sdd-setup with other arguments);
@@ -65,7 +66,7 @@ usage: $0 --slug <kebab-case-slug> [--id <number>] [--base <branch>] [--no-workt
 Creates branches/<id>-<slug> (or branches/<slug> if --id is omitted) from clean
 origin/<base>. Worktree at .claude/worktrees/<id>-<slug>/ by default; --no-worktree
 creates the branch in the current checkout instead. --sdd-setup prepares the current
-checkout of a spec-driven repository with its scripts/sdd/session-start.sh.
+checkout of a spec-driven repository with its scripts/sdd/setup.sh.
 USAGE
 }
 
@@ -206,52 +207,56 @@ read_default_branch() {
     fi
 }
 
-# --sdd-setup: prepare the current checkout with its own scripts/sdd/session-start.sh. That
+# --sdd-setup: prepare the current checkout with its own scripts/sdd/setup.sh (session-start.sh
+# in a repository set up before sdd 0.5.2). That
 # is repository code run without a permission prompt, so it runs only when the checkout is
 # exactly the default branch's tip (a branch start-work just created from it) with nothing
 # changed or added: what runs is then what the default branch holds. Anything else is a note
 # leaving setup to the user. Only `sdd:` lines reach stdout; the script's other output goes
 # to stderr marked `sdd-setup| `, to keep the handoff to the script's status lines.
 run_sdd_setup() {
-    local root mode default tip out rc=0
+    local root mode default tip out rc=0 script=""
     if ! root="$(git rev-parse --show-toplevel 2>/dev/null)" || [ ! -f "$root/.claude/sdd-workflow.md" ]; then
         echo "error: --sdd-setup must run inside a checkout of a spec-driven repository (one with .claude/sdd-workflow.md)" >&2
         exit 1
     fi
     cd "$root"
-    mode="$(git ls-files -s -- scripts/sdd/session-start.sh | awk '{ print $1 }')"
-    case "$mode" in
-        100644 | 100755) ;;
-        *)
-            echo "sdd: warning: scripts/sdd/session-start.sh isn't committed here as a regular file, so the OpenSpec CLI and the /opsx:* commands can't be set up; the repository's sdd setup is incomplete."
-            return
-            ;;
-    esac
+    # setup.sh since sdd 0.5.2; session-start.sh in a repository set up by an earlier sdd.
+    for candidate in scripts/sdd/setup.sh scripts/sdd/session-start.sh; do
+        mode="$(git ls-files -s -- "$candidate" | awk '{ print $1 }')"
+        case "$mode" in
+            100644 | 100755) script="$candidate"; break ;;
+        esac
+    done
+    if [ -z "$script" ]; then
+        echo "sdd: warning: scripts/sdd/setup.sh isn't committed here as a regular file, so the OpenSpec CLI and the /opsx:* commands can't be set up; the repository's sdd setup is incomplete."
+        return
+    fi
     read_default_branch
     default="$DEFAULT_BRANCH"
     # Running repository code needs the real default branch, not a guess at it.
     if [ -n "$DEFAULT_GUESS" ]; then
-        echo "sdd: note: setup is left to you, because the default branch isn't known for sure: $DEFAULT_GUESS Once you have checked that this checkout is the default branch's tip, run \`bash scripts/sdd/session-start.sh\` here to install the OpenSpec CLI and the /opsx:* commands."
+        echo "sdd: note: setup is left to you, because the default branch isn't known for sure: $DEFAULT_GUESS Once you have checked that this checkout is the default branch's tip, run \`bash $script\` here to install the OpenSpec CLI and the /opsx:* commands."
         return
     fi
     tip="$(git rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" || true)"
     if [ -z "$tip" ] || [ "$(git rev-parse HEAD)" != "$tip" ]; then
-        echo "sdd: note: setup is left to you, because this checkout isn't at the tip of origin/$default, the default branch, so its scripts/sdd/session-start.sh may be code nobody has reviewed. Once you have read this branch, run \`bash scripts/sdd/session-start.sh\` here to install the OpenSpec CLI and the /opsx:* commands."
+        echo "sdd: note: setup is left to you, because this checkout isn't at the tip of origin/$default, the default branch, so its $script may be code nobody has reviewed. Once you have read this branch, run \`bash $script\` here to install the OpenSpec CLI and the /opsx:* commands."
         return
     fi
     if [ -n "$(git status --porcelain)" ]; then
-        echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. Once you have checked them, run \`bash scripts/sdd/session-start.sh\` here."
+        echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. Once you have checked them, run \`bash $script\` here."
         return
     fi
-    echo "sdd: preparing this checkout (scripts/sdd/session-start.sh; npm ci may take a few minutes)..." >&2
-    out="$(bash scripts/sdd/session-start.sh "$root" 2>&1 </dev/null)" || rc=$?
+    echo "sdd: preparing this checkout ($script; npm ci may take a few minutes)..." >&2
+    out="$(bash "$script" "$root" 2>&1 </dev/null)" || rc=$?
     out="$(printf '%s\n' "$out" | printable)"
     printf '%s\n' "$out" | { grep -v -e '^sdd: ' -e '^$' || true; } | sed 's/^/sdd-setup| /' >&2
     printf '%s\n' "$out" | { grep '^sdd: ' || true; }
     # The sdd template always exits 0 and reports problems as `sdd: warning:` lines; this
     # covers a repository's own version that doesn't.
     if [ "$rc" -ne 0 ]; then
-        echo "sdd: warning: scripts/sdd/session-start.sh exited with status $rc, so the OpenSpec CLI and the /opsx:* commands may be missing; run \`bash scripts/sdd/session-start.sh\` to see why."
+        echo "sdd: warning: $script exited with status $rc, so the OpenSpec CLI and the /opsx:* commands may be missing; run \`bash $script\` to see why."
     fi
 }
 

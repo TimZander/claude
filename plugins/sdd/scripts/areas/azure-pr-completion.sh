@@ -23,6 +23,12 @@ expect_exit 1 apr merge --default main --pr 7
 grep -q '^  | ERROR: TF401181' "$TMP_ROOT/out" || fail "az's refusal not shown"
 ends failed "a refused completion"
 kept_ref "a refused completion"
+# A step after the PATCH that stops the script (set -e) still names the kept ref.
+ado_scenario "$ahead"
+echo 'not json' > "$AZ_FIX/done.json"
+expect_exit 1 apr merge --default main --pr 7
+ends failed "a PR read that fails after the PATCH"
+kept_ref "a PR read that fails after the PATCH"
 ado_scenario "$ahead"
 sha_a="$ahead" pr_json status '"abandoned"' > "$AZ_FIX/done.json"
 expect_exit 1 apr merge --default main --pr 7

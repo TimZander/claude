@@ -47,8 +47,9 @@ node scripts/sdd/setup-agent-skills.mjs
 ```
 
 The first installs the pinned OpenSpec CLI; the second generates OpenSpec's `/opsx:*` commands and
-`openspec-*` skills from it (they are gitignored). `bash scripts/sdd/session-start.sh` does both,
-skipping the install when `node_modules` is current. `--ignore-scripts` keeps dependencies' install
+`openspec-*` skills from it (they are gitignored). `bash scripts/sdd/setup.sh` does both,
+skipping the install when `node_modules` already holds this lock file's install, and shows the
+last lines of a step that fails. `--ignore-scripts` keeps dependencies' install
 scripts from running, and nothing more: it doesn't make an unread lock file safe, since the lock
 decides what OpenSpec is and the second step runs it. Restart Claude Code afterwards to pick up the
 `/opsx:*` commands.
@@ -155,13 +156,14 @@ session:
 |---|---|---|
 | `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
 | `scripts/sdd/check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy |
-| `scripts/sdd/sdd-archive.sh` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?), `verdict` (read a CI log) |
+| `scripts/sdd/sdd-archive.sh` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?) |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
 | `scripts/sdd/sdd-config.mjs` | plugin | Reads the repo's `sdd` settings from `package.json` (below) |
-| `scripts/sdd/sdd-github.mjs` | plugin | GitHub CI only: posts commit statuses and the main-spec diff comment, when the settings ask. Inert on Azure DevOps |
+| `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
+| `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
-| `scripts/sdd/session-start.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` when `node_modules` is older than the lock file, and OpenSpec's skills generated, then one-line status. Not a hook, despite its name, kept so `/start-work` finds it |
+| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
@@ -171,8 +173,8 @@ session:
 | `openspec/conventions.md` | repo | Starter spec conventions, created once |
 | `docs/decisions/` | repo | MADR README and template, created once if absent |
 
-Every script is installed on both hosts; the CI template differs, and so do the host's own rules
-in `.claude/sdd-workflow.md`. Plugin-owned files are
+Every script but the two GitHub-only ones is installed on both hosts; the CI template differs,
+and so do the host's own rules in `.claude/sdd-workflow.md`. Plugin-owned files are
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
 - `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
@@ -186,7 +188,9 @@ the other files:
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
   repository's own hooks are kept);
-- `.gitignore`;
+- `.gitignore`: `node_modules`, OpenSpec's generated skills and commands, each only where the
+  repository's own `.gitignore` files don't already ignore it (`.git/info/exclude` and a personal
+  excludes file don't count);
 - `CLAUDE.md`: the import line.
 
 A value the repo already set differently, or a non-object where sdd adds a key, is kept and
@@ -256,7 +260,7 @@ mechanical. Pins catch it:
 | Line | Fails when |
 |---|---|
 | `spec-checks` | the specs don't validate now, or once every active change is archived, or an active change isn't pinned |
-| `requirements-through-change` | a main spec's requirement is added, edited or removed outside an archive; an active change on the base is edited (other than ticking its open tasks: `[ ]` to `[x]` in its `tasks.md`, nothing else), or deleted instead of archived; a file in an existing archive folder changes; a main spec has two requirements with one name; a new change's pins are stale |
+| `requirements-through-change` | a main spec's requirement is added, edited or removed outside an archive (in an archive PR, in a main spec its archived changes don't touch; the ones they touch are `archive-mechanical`'s; a PR whose base has no `openspec/`, which sets the repository up, may add requirements); an active change on the base is edited (other than ticking its open tasks: `[ ]` to `[x]` in its `tasks.md`, nothing else), or deleted instead of archived; a file in an existing archive folder changes; a main spec has two requirements with one name; a new change's pins are stale |
 | `main-spec-diff` | archiving the PR's active changes fails. Otherwise it keeps the PR comment up to date |
 | `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived. `not-an-archive-pr` otherwise |
 
@@ -340,6 +344,46 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.2
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/`, `.claude/sdd-workflow.md`, the CI template and `.claude/sdd-version`;
+`package.json` doesn't change. What changes:
+
+- **`scripts/sdd/session-start.sh` is now `scripts/sdd/setup.sh`.** It was never a hook. `/sdd:init`
+  removes the old file while it still carries sdd's header, and `/start-work` runs `setup.sh`,
+  or `session-start.sh` in a repository not re-initialized yet. Point anything of your own that
+  runs the old name at the new one.
+- **`setup.sh` decides by the lock file's content, not file times.** It records the SHA-256 of the
+  `package-lock.json` it installed (`node_modules/.sdd-lock-sha256`) and reinstalls when that
+  changes, so the first run after the upgrade installs once more. A failed `npm ci` or skill
+  setup now shows its last lines, quoted, instead of only saying it failed.
+- **GitHub-only scripts aren't installed on Azure DevOps.** `sdd-github.mjs` and the new
+  `sdd-verdict.sh` (the `verdict` command, moved out of `sdd-archive.sh`) are installed on
+  GitHub only; on Azure DevOps `/sdd:init` removes an `sdd-github.mjs` an earlier version
+  installed. On GitHub, `/sdd:archive-pr` reads CI logs with `bash scripts/sdd/sdd-verdict.sh`.
+- **`/sdd:init` adds a `.gitignore` line only where the repository's own `.gitignore` files don't
+  already ignore what it covers**, so a repository with `node_modules/` or `.claude/*` of its own
+  gets no duplicate or redundant line. Lines an earlier version added stay: delete any the
+  repository's own rules already cover.
+- **`requirements-through-change` in an archive PR** compares every main spec the archived
+  changes don't touch, so an archive PR that also edits another spec by hand fails it (the specs
+  the archives touch are `archive-mechanical`'s to check, as before). A PR whose base has no
+  `openspec/`, the one that sets the repository up, may seed main specs with what the code
+  already does.
+- **Archive PRs on Azure DevOps come from `archive/` branches only.** `/sdd:archive-pr` no longer
+  adopts a PR from another branch because its title starts with "Archive", and completing an
+  archive PR deletes its source branch only when that is an `archive/` branch.
+- **Smaller fixes.** `sdd-archive.sh verify` cleans up its scratch checkout through a function, so
+  a quote in a path can't break the cleanup or run as code, and takes an archive folder only
+  with a real calendar date (not `9999-99-99-`). The scratch checkout in `sdd-specs.mjs spec-diff`
+  removes only its own worktree registration, never every stale one in the repository.
+  `check-specs.sh` breaks workflow commands in the `sdd-specs` error lines it forwards. With
+  `GIT_INDEX_FILE` set, as a pre-commit hook sets it, `check-specs.sh` reads that index for
+  `--worktree` and neither script writes it. `sdd-azure-pr.sh merge` names the kept ref however
+  the run stops after the completion was sent. The Azure Pipelines template prints its failure
+  verdict lines from one place.
 
 ## Upgrading to 0.5.1
 

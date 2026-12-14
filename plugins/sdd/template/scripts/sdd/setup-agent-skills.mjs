@@ -1,7 +1,7 @@
 // Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 // Generates OpenSpec's agent skills and commands from the pinned OpenSpec version, for the
 // tools in package.json's "sdd": { "tools": [...] } (default ["claude"]; see sdd-config.mjs).
-// Run by hand after `npm ci --ignore-scripts --include=dev` (as session-start.sh and /sdd:init
+// Run by hand after `npm ci --ignore-scripts --include=dev` (as setup.sh and /sdd:init
 // do), never as an npm lifecycle script: a plain `npm install` must not run OpenSpec. Skipped,
 // with a `setup-agent-skills: skipped: <why>` line, in CI (CI, or Azure Pipelines' TF_BUILD,
 // set to anything but "", "false" in any case, or "0") and when dev dependencies are absent.

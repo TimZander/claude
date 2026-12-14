@@ -20,15 +20,12 @@ step_script() {
 }
 step_script '    name: refs' > "$TMP_ROOT/refs.sh"
 grep -q 'HEAD\^2' "$TMP_ROOT/refs.sh" || fail "could not extract the refs step"
-# A failed npm ci still prints every check's verdict.
-step_script '    displayName: Install the pinned OpenSpec CLI (no install scripts)' > "$TMP_ROOT/npm.sh"
-grep -q 'npm ci' "$TMP_ROOT/npm.sh" || fail "could not extract the install step"
-npmfake="$TMP_ROOT/npmfake" && mkdir -p "$npmfake" && printf '#!/bin/bash\nexit 1\n' > "$npmfake/npm" && chmod +x "$npmfake/npm"
-npm_step() { PATH="$npmfake:$PATH" bash "$TMP_ROOT/npm.sh"; }
-expect_exit 1 npm_step
-for check in spec-checks requirements-through-change main-spec-diff archive-mechanical; do
-    grep -qx "$check: failure" "$TMP_ROOT/out" || fail "no $check verdict when npm ci fails"
-done
+grep -q 'npm ci --ignore-scripts' "$TMP_ROOT/refs.sh" || fail "the refs step doesn't install the CLI"
+# The verdict lines a stopped step prints are written once (found in review: three copies).
+[ "$(grep -c 'requirements-through-change' "$AP")" = 1 ] || fail "the failure verdict lines are repeated in the pipeline"
+# An npm that fails, or succeeds without doing anything, for the steps below.
+npmfake="$TMP_ROOT/npmfake" && mkdir -p "$npmfake" && printf '#!/bin/bash\necho "npm $*" >> "$NPM_LOG"\n[ -z "${NPM_FAILS:-}" ]\n' > "$npmfake/npm" && chmod +x "$npmfake/npm"
+export NPM_LOG="$TMP_ROOT/ap-npm.log" PATH="$npmfake:$PATH"
 wa="$TMP_ROOT/ap-repo"
 git init -q -b main "$wa" && git -C "$wa" -c user.email=t@e -c user.name=t commit -q --allow-empty -m base
 git -C "$wa" checkout -q -b pr-head && git -C "$wa" -c user.email=t@e -c user.name=t commit -q --allow-empty -m head
@@ -41,7 +38,16 @@ printf '%s\n' "$out" | grep -qx '##vso\[task.setvariable variable=SDD_REFS\]ok' 
 printf '%s\n' "$out" | grep -qx "##vso\[task.setvariable variable=SDD_BASE\]$(git -C "$wa" rev-parse HEAD^1)" || { echo "$out"; fail "refs step base"; }
 printf '%s\n' "$out" | grep -qx "##vso\[task.setvariable variable=SDD_RESULT\]$(git -C "$wa" rev-parse HEAD)" || fail "refs step result"
 refs_step() { cd "$wa" && HEAD_SHA="$1" bash "$TMP_ROOT/refs.sh"; }
+# A failed npm ci still prints every check's verdict.
+expect_exit 1 env NPM_FAILS=1 bash -c "cd '$wa' && HEAD_SHA='$ap_head' bash '$TMP_ROOT/refs.sh'"
+for check in spec-checks requirements-through-change main-spec-diff archive-mechanical; do
+    grep -qx "$check: failure" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no $check verdict when npm ci fails"; }
+done
+grep -qx -- '- reason: npm ci failed, so no check ran' "$TMP_ROOT/out" || fail "npm ci's failure not given as the reason"
+grep -q 'SDD_REFS' "$TMP_ROOT/out" && fail "refs step marked the refs ok when npm ci failed"
+: > "$NPM_LOG"
 expect_exit 1 refs_step "$(git -C "$wa" rev-parse HEAD^1)"
+[ ! -s "$NPM_LOG" ] || fail "npm ci ran for a merge commit that isn't the PR's"
 cd "$SCRIPT_DIR"
 grep -qx 'archive-mechanical: failure' "$TMP_ROOT/out" || fail "no verdict when the merge isn't the PR's head"
 grep -q 'SDD_REFS' "$TMP_ROOT/out" && fail "refs step marked a wrong merge commit ok"

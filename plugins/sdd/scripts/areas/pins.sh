@@ -155,7 +155,7 @@ node -e 'const f=process.argv[1],p=require(f);p.sdd={pins:false};require("fs").w
 expect_exit 0 bash "$ARC" verify -C "$rp" --base "$tbase" --result HEAD
 grep -qx -- '- note: a-menu: 1 unfinished task (1.2) in tasks.md (archived as merged)' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "open task not noted"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "open task verdict"; }
-[ "$(bash "$ARC" verdict "$TMP_ROOT/out" | head -n 1)" = 'verdict=success' ] || fail "the note broke the verdict line"
+[ "$(bash "$rp/scripts/sdd/sdd-verdict.sh" "$TMP_ROOT/out" | head -n 1)" = 'verdict=success' ] || fail "the note broke the verdict line"
 # The gate notes them too, and passes.
 gate_dir="$TMP_ROOT/gate-tasks"
 git -C "$rp" worktree add -q --detach "$gate_dir" "$tbase"
