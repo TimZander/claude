@@ -114,7 +114,7 @@ bad="$(grep -rniE 'merg(e|es|ed|ing) without (a |any )?review|without waiting fo
 [ -z "$bad" ] || { echo "$bad"; fail "text says an archive PR merges without review"; }
 rule="still apply, required approvals included, unless \`archiveBypassReviewers\` lets an Azure DevOps archive PR complete past a minimum-reviewer count"
 for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.sh" "$P/skills/archive-pr/SKILL.md" "$P/README.md"; do
-    tr '\n' ' ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF -- "$rule" || fail "${f##*/} doesn't state the archive rule"
+    tr '\r\n' '  ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF -- "$rule" || fail "${f##*/} doesn't state the archive rule"
 done
 pass "every text says an archive PR is verified mechanical and the repository's policies still apply"
 
