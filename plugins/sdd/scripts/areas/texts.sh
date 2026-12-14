@@ -63,23 +63,58 @@ pass "no remedy tells the agent to run a plain npm install or npm ci, or to inst
 
 # Every git call given a revision from a variable ends git's options before it, so a value that
 # starts with `-` is never read as an option (check-specs.sh, sdd-archive.sh and sdd-specs.mjs
-# also verify each revision with `rev-parse --verify` before using it).
-eoo="$(grep -nE 'git .*(rev-parse|diff|ls-tree|cat-file|show|merge-base|worktree add)[^|)]*"\$' "$T"/*.sh \
-    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--end-of-options|--show-toplevel' || true)"
-eoo="$eoo$(grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "$T"/*.mjs \
-    | grep -vE -- "--end-of-options|--show-toplevel|--no-index" || true)"
-[ -z "$eoo" ] || { echo "$eoo"; fail "a git call takes a revision without --end-of-options"; }
-# Without --verify, rev-parse prints --end-of-options back as a line of its output.
-eoo="$(grep -nE "rev-parse( --quiet)? --end-of-options|'rev-parse', ('--quiet', )?'--end-of-options'" "$T"/*.sh "$T"/*.mjs || true)"
-[ -z "$eoo" ] || { echo "$eoo"; fail "rev-parse --end-of-options without --verify"; }
+# also verify each revision with `rev-parse --verify` before using it). A line-based check:
+# a call split over lines, or a revision passed unquoted or through an array, isn't seen.
+eoo_scan() {
+    local sh=() mjs=() f
+    for f in "$@"; do case "$f" in *.sh) sh+=("$f") ;; *.mjs) mjs+=("$f") ;; esac; done
+    if [ ${#sh[@]} -gt 0 ]; then
+        grep -nE 'git .*(rev-parse|diff|ls-tree|cat-file|show|merge-base|worktree add)[^|)]*"\$' "${sh[@]}" \
+            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--end-of-options|--show-toplevel|--git-path|--git-dir|--git-common-dir|--is-inside' || true
+    fi
+    if [ ${#mjs[@]} -gt 0 ]; then
+        grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "${mjs[@]}" \
+            | grep -vE -- "--end-of-options|--show-toplevel|--no-index" || true
+    fi
+    # Without --verify, rev-parse prints --end-of-options back as a line of its output.
+    grep -nE "rev-parse.*--end-of-options|'rev-parse'.*'--end-of-options'" "$@" | grep -v -- '--verify' || true
+}
+# The check finds what it is for: each of these lines must be reported.
+fx="$TMP_ROOT/eoo-fixture"
+mkdir -p "$fx"
+cat > "$fx/bad.sh" <<'ENDOFFIXTURE'
+x="$(git -C "$root" rev-parse --verify "$rev^{commit}")"
+git -C "$root" diff --stat "$a" "$b"
+git -C "$root" worktree add -q --detach "$dir" "$commit"
+y="$(git rev-parse --short --end-of-options "$rev")"
+ENDOFFIXTURE
+cat > "$fx/bad.mjs" <<'ENDOFFIXTURE'
+const a = git(['ls-tree', '-r', ref, '--', 'openspec'])
+const b = git(['worktree', 'add', '--detach', dir, ref])
+ENDOFFIXTURE
+[ "$(eoo_scan "$fx/bad.sh" "$fx/bad.mjs" | wc -l | tr -d ' ')" = 6 ] || { eoo_scan "$fx/bad.sh" "$fx/bad.mjs"; fail "the --end-of-options check misses a call it is for"; }
+eoo="$(eoo_scan "$T"/*.sh "$T"/*.mjs "$P"/hooks/*.sh "$P"/scripts/*.sh "$P"/scripts/*.mjs "$P"/cloud-setup.sh)"
+[ -z "$eoo" ] || { echo "$eoo"; fail "a git call takes a revision without --end-of-options (or rev-parse without --verify)"; }
 pass "every git call given a revision from a variable has --end-of-options before it"
 
+# One Node range everywhere it is stated.
+range='^20.19.0 || ^22.13.0 || >=23.5.0'
+for f in "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks/session-report.sh" "$P/README.md" "$P/commands/init.md"; do
+    grep -qF -- "$range" "$f" || fail "${f##*/} doesn't state the Node range $range"
+done
+bad="$(grep -rnE '>= ?20\.19|node \(>=' "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks" "$P/README.md" "$P/commands" "$P/template" || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "an old Node minimum is still stated"; }
+pass "the Node range is the same everywhere"
+
 # An archive PR needs no code review once verified mechanical, and the repository's own branch
-# protection and policies still apply: nothing says it merges "without review".
-bad="$(grep -rnF 'merges without review' "$P/template" "$P/skills" "$P/commands" "$P/README.md" || true)"
+# protection and policies still apply (bar the opt-in Azure DevOps reviewer-count bypass):
+# nothing says it merges "without review" (only "without code review"), in any wording.
+bad="$(grep -rniE 'merg(e|es|ed|ing) without (a |any )?review|without waiting for (other jobs or )?review' \
+    "$P/template" "$P/skills" "$P/commands" "$P/README.md" "$P/../../.github" || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "text says an archive PR merges without review"; }
-for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.sh" "$P/skills/archive-pr/SKILL.md"; do
-    tr '\n' ' ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF "required approvals included, still apply" || fail "${f##*/} doesn't say the repository's own policies still apply to an archive PR"
+rule="still apply, required approvals included, unless \`archiveBypassReviewers\` lets an Azure DevOps archive PR complete past a minimum-reviewer count"
+for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.sh" "$P/skills/archive-pr/SKILL.md" "$P/README.md"; do
+    tr '\n' ' ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF -- "$rule" || fail "${f##*/} doesn't state the archive rule"
 done
 pass "every text says an archive PR is verified mechanical and the repository's policies still apply"
 

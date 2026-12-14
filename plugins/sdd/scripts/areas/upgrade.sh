@@ -17,11 +17,17 @@ else
     echo "note: $V036 isn't in this checkout; the 0.3.6 upgrade test uses a stand-in"
     bash "$INIT" --repo "$ru" --no-install >/dev/null
     rm "$ru/scripts/sdd/sdd-azure.mjs" "$ru/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$ru/.claude/sdd-version"
-    # 0.3.6 wrote this hook; this installer no longer does.
+    # 0.3.6 wrote this hook, its npm scripts called bash directly, it added a prepare script,
+    # and it had no engines.node or overrides; this installer does none of that.
     node -e '
       const fs = require("fs"), f = process.argv[1] + "/.claude/settings.json", s = JSON.parse(fs.readFileSync(f, "utf8"))
       s.hooks = { SessionStart: [{ hooks: [{ type: "command", command: "bash \"$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh\"" }] }] }
       fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n")
+      const pf = process.argv[1] + "/package.json", p = JSON.parse(fs.readFileSync(pf, "utf8"))
+      for (const k of ["openspec", "spec:validate", "spec:check"]) { p.scripts[k] = p.scripts[k].replace("node scripts/sdd/bash.mjs ", "bash ") }
+      p.scripts.prepare = "node scripts/sdd/setup-agent-skills.mjs"
+      delete p.engines; delete p.overrides
+      fs.writeFileSync(pf, JSON.stringify(p, null, 2) + "\n")
     ' "$ru"
 fi
 grep -q 'scripts/sdd/session-start.sh' "$ru/.claude/settings.json" || fail "the 0.3.6 setup has no session hook to remove"
@@ -32,12 +38,13 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' |
 [ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
-# Only plugin-owned files change: CLAUDE.md, .gitignore and the workflow don't, and
-# package.json only where 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.1 removes the
-# prepare script sdd wrote, and engines.node and the cross-spawn override are added.
-# (The stand-in above is this installer, so its package.json has nothing to move.)
-if ! git -C "$ru" diff --quiet -- package.json; then
-    git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
+# Only plugin-owned files change: CLAUDE.md, .gitignore and the GitHub workflow don't (the
+# workflow doc is plugin-owned, and 0.5.1 filters it per host), and package.json only where
+# 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.1 removes the prepare script sdd wrote,
+# and engines.node and the cross-spawn override under OpenSpec are added. 0.5.1 always changes
+# package.json, so the check always runs.
+git -C "$ru" diff --quiet -- package.json && fail "the upgrade left package.json as it was: 0.5.1 adds engines.node"
+git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
 node -e '
   const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
   const moved = { openspec: "scripts/sdd/openspec.sh", "spec:validate": "scripts/sdd/openspec.sh validate --all --strict", "spec:check": "scripts/sdd/check-specs.sh" }
@@ -49,11 +56,10 @@ node -e '
   delete before.scripts.prepare
   if (after.engines?.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") { throw new Error("engines.node: " + JSON.stringify(after.engines)) }
   delete after.engines
-  if (after.overrides?.["cross-spawn"] !== "^7.1.1") { throw new Error("overrides: " + JSON.stringify(after.overrides)) }
+  if (JSON.stringify(after.overrides) !== JSON.stringify({ "@fission-ai/openspec": { "cross-spawn": "^7.1.1" } })) { throw new Error("overrides: " + JSON.stringify(after.overrides)) }
   delete after.overrides
-  if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts") }
-    ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts, removing prepare and adding engines.node"
-fi
+  if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("package.json changed beyond the npm scripts, the prepare removal, engines.node and the cross-spawn override") }
+    ' "$TMP_ROOT/ru-before.json" "$ru/package.json" || fail "the upgrade changed package.json beyond moving sdd's npm scripts, removing prepare, and adding engines.node and the cross-spawn override"
 # .claude/settings.json changes only by 0.5.0 removing the SessionStart hook sdd added before it,
 # and that removal always happens.
 printf '%s\n' "$out" | grep -q '^  removed hooks.SessionStart (scripts/sdd/session-start.sh)' || { echo "$out"; fail "the upgrade didn't remove the old session hook"; }

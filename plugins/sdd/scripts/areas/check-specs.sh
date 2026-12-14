@@ -37,6 +37,12 @@ check() {
 }
 check "$rc" "the main worktree, --worktree" --worktree
 check "$rc" "the main worktree, HEAD"
+# The positive control: the same repo passes once the spec is valid, so the failure above is
+# that spec being checked, not something else failing.
+sed 's/ INVALID//' "$rc/openspec/specs/kept/spec.md" > "$TMP_ROOT/kept.md" && cp "$TMP_ROOT/kept.md" "$rc/openspec/specs/kept/spec.md"
+expect_exit 0 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" --worktree
+grep -qx 'spec-validate: success' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the valid spec doesn't pass"; }
+git -C "$rc" checkout -q -- openspec/specs/kept/spec.md
 # A linked worktree: its index is .git/worktrees/<name>/index, given as an absolute path.
 wt="$TMP_ROOT/check-specs-linked"
 git -C "$rc" worktree add -q "$wt" -b linked
@@ -44,14 +50,40 @@ install_stub "$wt"
 rm -f "$TMP_ROOT/post-checkout-ran"
 idx="$(git -C "$wt" rev-parse --git-path index)"
 case "$idx" in /* | [A-Za-z]:[\\/]*) ;; *) fail "test setup: a linked worktree's index path isn't absolute: $idx" ;; esac
+# On Windows it is the C:/ form the script has to recognize, so that case is the one exercised.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) case "$idx" in [A-Za-z]:/*) ;; *) fail "test setup: on Windows the linked worktree's index isn't C:/...: $idx" ;; esac ;;
+esac
 check "$wt" "a linked worktree, --worktree" --worktree
 check "$wt" "a linked worktree, HEAD"
+# A backslash index path (C:\...), as GIT_INDEX_FILE may give it on Windows.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        cp "$(git -C "$wt" rev-parse --git-path index)" "$TMP_ROOT/bs-index"
+        bs="$(cygpath -w "$TMP_ROOT/bs-index")"
+        case "$bs" in [A-Za-z]:\\*) ;; *) fail "test setup: cygpath -w gave $bs" ;; esac
+        expect_exit 1 env GIT_INDEX_FILE="$bs" bash "$rc/scripts/sdd/check-specs.sh" -C "$wt" --worktree
+        grep -qx 'spec-validate: failure' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a C:\\ index path: the tracked, ignored spec wasn't checked"; } ;;
+esac
 git -C "$rc" config --unset core.hooksPath
 
-# A revision is never read as an option.
+# No fsmonitor command from the repository's config runs either.
+printf '#!/usr/bin/env bash\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMP_ROOT" > "$TMP_ROOT/fsmonitor"
+chmod +x "$TMP_ROOT/fsmonitor"
+git -C "$rc" config core.fsmonitor "$TMP_ROOT/fsmonitor"
+git -C "$rc" status >/dev/null 2>&1 || true
+[ -f "$TMP_ROOT/fsmonitor-ran" ] || fail "test setup: the fsmonitor command doesn't run"
+rm -f "$TMP_ROOT/fsmonitor-ran"
+expect_exit 1 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" --worktree
+[ ! -f "$TMP_ROOT/fsmonitor-ran" ] || fail "check-specs ran the repository's fsmonitor command"
+git -C "$rc" config --unset core.fsmonitor
+
+# A revision that looks like an option is refused as not a commit. (A behavior check: the
+# ^{commit} suffix already keeps git from reading these as options, so --end-of-options there
+# is defense in depth, which texts.sh checks statically.)
 for rev in --all --output="$TMP_ROOT/written" -h; do
     expect_exit 3 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" --rev "$rev"
     grep -qF -- "$rev is not a commit" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "--rev $rev read as an option"; }
 done
 [ ! -e "$TMP_ROOT/written" ] || fail "--rev --output= wrote a file"
-pass "check-specs: tracked files under an ignored path are checked, in a linked worktree too; no repository hook runs; a revision is never an option"
+pass "check-specs: tracked files under an ignored path are checked, in a linked worktree too; no repository hook or fsmonitor runs; an option-like revision is refused"

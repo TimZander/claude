@@ -21,6 +21,22 @@ expect_exit() {
     [ "$got" = "$want" ] || { cat "$TMP_ROOT/out" >&2; fail "expected exit $want, got $got: $*"; }
 }
 
+# <template> <host>: the doc the installer should write, worked out here independently.
+expected_doc() {
+    node -e '
+      const [file, host] = process.argv.slice(1)
+      const out = []
+      let skip = false
+      for (const line of require("fs").readFileSync(file, "utf8").replace(/\r\n/g, "\n").split("\n")) {
+        const m = /^<!-- sdd:host (\S+) -->$/.exec(line)
+        if (m) { skip = m[1] !== host; continue }
+        if (line === "<!-- sdd:end -->") { skip = false; continue }
+        if (!skip) out.push(line)
+      }
+      process.stdout.write(out.join("\n"))
+    ' "$1" "$2"
+}
+
 fresh_repo() {
     local d="$TMP_ROOT/repo.$RANDOM$RANDOM"
     git init -q -b main "$d"
