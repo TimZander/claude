@@ -176,7 +176,8 @@ overwritten on every run, so keep project rules in `CLAUDE.md`. The installer on
 the other files:
 - `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
   `spec:pin`), `engines.node` (`^20.19.0 || ^22.13.0 || >=23.5.0`, which the pinned OpenSpec's
-  `@inquirer/*` dependencies need), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
+  `@inquirer/*` dependencies need), `overrides["cross-spawn"]` (`^7.1.1`, past the Windows
+  command-injection advisories in the 7.0.6 OpenSpec pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
   wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
@@ -337,9 +338,21 @@ it, so sdd doesn't ship one.
 
 ## Upgrading to 0.5.1
 
-Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge it.
-It updates `scripts/sdd/` and `.claude/sdd-workflow.md`, and changes `package.json` in two
-places. What changes:
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch, regenerate the
+lock with `npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no
+scripts), and merge both. It updates `scripts/sdd/` and `.claude/sdd-workflow.md`, and changes
+`package.json` in three places. What changes:
+
+- **`cross-spawn` is overridden to `^7.1.1`** (`"overrides": { "cross-spawn": "^7.1.1" }`).
+  OpenSpec 1.14.1 pins `cross-spawn` 7.0.6, which has three Windows command- and
+  argument-injection advisories, one critical (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
+  GHSA-w3gc-668g-rf8f), fixed in 7.1.1. `npm audit` on a lock generated with the override finds
+  no vulnerabilities, and the real OpenSpec 1.14.1 passes the `real-cli` tests on `cross-spawn`
+  7.1.2. It is an override, not an OpenSpec bump, because sdd's scripts read OpenSpec's `dist/`
+  files, which npm's own fix (OpenSpec 2.4.1, a major version) may move. A lock written before
+  the override still has 7.0.6, and `npm ci` refuses it as out of sync, so `/sdd:init
+  --no-install` warns until the lock is regenerated; `/sdd:init`'s own install rewrites it. A
+  repository's own `cross-spawn` override is kept, with a warning.
 
 - **No `prepare` script.** The one sdd wrote (`node scripts/sdd/setup-agent-skills.mjs`) ran the
   OpenSpec CLI on every plain `npm install`, against the rule that installing is a person's
