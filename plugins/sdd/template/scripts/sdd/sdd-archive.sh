@@ -36,20 +36,15 @@
 #       text from the PR (paths, folder names, CLI output) never starts a line.
 #       The OpenSpec CLI always comes from this checkout's node_modules.
 #
-#   bash sdd-archive.sh verdict [--line <name>] <log-file>
-#       Reads a CI log and prints `verdict=<state>` and `base=<sha>`. Counts only
-#       whole lines (after GitHub's timestamp prefix, or `gh run view --log`'s
-#       job, step and timestamp), takes the last, and accepts `success` only
-#       when the line right before it is the `- compared base` line. Accepts
-#       the `openspec/archive-mechanical:` spelling too.
-#       With --line, reads another check's verdict instead: the last whole line
-#       `<name>: success|failure|error`, with `base=unknown`. For the extra
-#       verdicts a repository names in package.json ("archiveVerdicts").
+# Reading a GitHub CI log's verdict is sdd-verdict.sh's, installed on GitHub only.
 #
 # Exit status: 0 success (or not-an-archive-pr, or no active change), 1 failure,
 # 2 usage error, 3 internal error.
 
 set -euo pipefail
+# A git hook (pre-commit, say) runs this with GIT_INDEX_FILE set to the user's index. The
+# checkouts below have indexes of their own, so git must never be pointed at that one.
+unset GIT_INDEX_FILE
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OPENSPEC="$SCRIPT_DIR/openspec.sh"
@@ -83,6 +78,20 @@ name_ok() {
         if [[ "$1" =~ $DATE_RE ]]; then return 1; fi
     fi
     return 0
+}
+
+# Does $1 start with a real calendar date, YYYY-MM-DD-, as OpenSpec names an archive folder?
+# DATE_RE alone would take 9999-99-99-.
+dated() {
+    [[ "$1" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})- ]] || return 1
+    local y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]})) days
+    case $m in
+        1|3|5|7|8|10|12) days=31 ;;
+        4|6|9|11) days=30 ;;
+        2) days=28; if (( (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 )); then days=29; fi ;;
+        *) return 1 ;;
+    esac
+    [ "$d" -ge 1 ] && [ "$d" -le "$days" ]
 }
 
 internal() {
@@ -211,7 +220,7 @@ EOF
         # already starts with a date as the whole folder name, so try that first.
         if printf '%s' "$active" | grep -qxF -- "$folder"; then
             change="$folder"
-        elif [[ "$folder" =~ $DATE_RE ]] && name_ok "${folder:11}"; then
+        elif dated "$folder" && name_ok "${folder:11}"; then
             change="${folder:11}"
         else
             problems="$problems- $folder is not a dated archive folder of a valid change name"$'\n'
@@ -275,13 +284,23 @@ EOF
 # checkout can't do the reproduction (each failure prints its reason first). A
 # problem with the PR found before this checkout failed keeps the 1, so it is never
 # mistaken for a local failure to retry.
+# reproduce's cleanup, as a function: paths are never spliced into a trap string, where a
+# quote in one would break the cleanup or run as code. It clears the RETURN trap, which would
+# otherwise stay set and fire on every later function return.
+REPRO_ROOT= REPRO_CHECKOUT= REPRO_SCRATCH=
+reproduce_cleanup() {
+    trap - RETURN
+    git -C "$REPRO_ROOT" worktree remove --force "$REPRO_CHECKOUT" >/dev/null 2>&1 || true
+    rm -rf "$REPRO_SCRATCH"
+}
+
 reproduce() {
     local root="$1" base="$2" result="$3" names="$4" notes="$5"
     local scratch checkout status=0 err
     scratch="$(mktemp -d)" || { echo "- cannot make a scratch directory"; return 3; }
     checkout="$scratch/base"
-    # shellcheck disable=SC2064
-    trap "git -C '$root' worktree remove --force '$checkout' >/dev/null 2>&1 || true; rm -rf '$scratch'" RETURN
+    REPRO_ROOT="$root" REPRO_CHECKOUT="$checkout" REPRO_SCRATCH="$scratch"
+    trap reproduce_cleanup RETURN
     # No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
     if ! err="$(git -C "$root" -c core.hooksPath=/dev/null worktree add -q --detach --end-of-options "$checkout" "$base" 2>&1)"; then
         echo "- cannot check out the base:"
@@ -358,72 +377,6 @@ EOF
     return $status
 }
 
-cmd_verdict() {
-    local line=""
-    if [ "${1:-}" = "--line" ]; then
-        [ $# -ge 2 ] || usage
-        line="$2"
-        shift 2
-        [[ "$line" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || usage
-    fi
-    [ $# -eq 1 ] || usage
-    [ -f "$1" ] || internal "no such log file: $1"
-    if [ -n "$line" ]; then
-        # Another check's verdict: the last whole line `<name>: <state>`, nothing more.
-        awk -v name="$line" '
-            BEGIN {
-                ts = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z "
-                ghts = "^[^\t]+\t[^\t]*\t[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z "
-            }
-            {
-                sub(/\r$/, "")
-                # A raw log line is `<timestamp> <text>`; a `gh run view --log` line is
-                # `<job>\t<step>\t<timestamp> <text>`. Strip only those, so a tab in the
-                # text never makes what follows it count.
-                if ($0 ~ ts) { sub(ts, "") }
-                else if ($0 ~ ghts) { sub(/^[^\t]+\t[^\t]*\t/, ""); sub(ts, "") }
-                n = length(name) + 2
-                if (substr($0, 1, n) == name ": ") {
-                    v = substr($0, n + 1)
-                    if (v == "success" || v == "failure" || v == "error") { verdict = v }
-                }
-            }
-            END {
-                if (verdict == "") { print "verdict=none"; exit 1 }
-                print "verdict=" verdict
-                print "base=unknown"
-            }
-        ' "$1"
-        return
-    fi
-    # Strip a log line to the text the step printed: drop `gh run view --log`'s
-    # `<job>\t<step>\t` and GitHub's `<timestamp> ` prefix, nothing else. A line
-    # with any other prefix (such as the `  | ` on quoted output) never matches.
-    awk '
-        BEGIN { ts = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z " }
-        {
-            sub(/\r$/, "")
-            if ($0 ~ /^checks\t[^\t]*\t/) { sub(/^checks\t[^\t]*\t/, "") }
-            if ($0 ~ ts) { sub(ts, "") }
-            if ($0 ~ /^(openspec\/)?archive-mechanical: (success|failure|not-an-archive-pr)$/) {
-                v = $0; sub(/^.*: /, "", v)
-                b = ""
-                if (prev ~ /^- compared base [0-9a-f]+ with result [0-9a-f]+$/) {
-                    b = prev; sub(/^- compared base /, "", b); sub(/ .*$/, "", b)
-                }
-                verdict = v; base = b
-            }
-            prev = $0
-        }
-        END {
-            if (verdict == "") { print "verdict=none"; exit 1 }
-            if (verdict == "success" && base == "") { print "verdict=none"; exit 1 }
-            print "verdict=" verdict
-            print "base=" (base == "" ? "unknown" : base)
-        }
-    ' "$1"
-}
-
 [ $# -ge 1 ] || usage
 sub="$1"
 shift
@@ -438,7 +391,6 @@ case "$sub" in
     active) [ $# -eq 0 ] || usage; cmd_active ;;
     run) [ $# -eq 0 ] || usage; cmd_run ;;
     verify) cmd_verify "$@" ;;
-    verdict) cmd_verdict "$@" ;;
     -h|--help|help) usage ;;
     *) usage ;;
 esac

@@ -12,8 +12,8 @@ printf '%s\n' "$out" | grep -q 'warning: no package-lock.json' || fail "no warni
 pass "init warns that CI needs a lock file"
 echo '{}' > "$r/package-lock.json"
 for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/check-specs.sh \
-         scripts/sdd/session-start.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
-         scripts/sdd/sdd-github.mjs scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
+         scripts/sdd/setup.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
+         scripts/sdd/sdd-github.mjs scripts/sdd/sdd-verdict.sh scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
          .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do
     [ -f "$r/$f" ] || fail "init did not create $f"
 done
@@ -395,3 +395,63 @@ if PATH=/usr/bin:/bin command -v git >/dev/null && ! PATH=/usr/bin:/bin command 
 else
     pass "init warns about a git older than 2.30 (no PATH without node here to try the other)"
 fi
+
+# .gitignore: a line only where the repository's own .gitignore doesn't already ignore what it
+# covers (a duplicate `node_modules`, and lines under a blanket `.claude/*`, found in review).
+# A personal excludes file doesn't count: other clones don't have it.
+rg="$(fresh_repo)"
+printf 'node_modules/\n.claude/*\n!.claude/settings.json\n' > "$rg/.gitignore"
+git -C "$rg" add .gitignore && git -C "$rg" commit -q -m ignore
+bash "$INIT" --repo "$rg" --no-install >/dev/null
+[ "$(cat "$rg/.gitignore")" = "$(printf 'node_modules/\n.claude/*\n!.claude/settings.json')" ] || { cat "$rg/.gitignore"; fail "init added .gitignore lines the repository's own rules already cover"; }
+rx="$(fresh_repo)"
+printf 'node_modules\n' > "$TMP_ROOT/personal-excludes"
+git -C "$rx" config core.excludesFile "$TMP_ROOT/personal-excludes"
+printf '.claude/commands/\n' >> "$rx/.git/info/exclude"
+bash "$INIT" --repo "$rx" --no-install >/dev/null
+grep -qxF 'node_modules' "$rx/.gitignore" || { cat "$rx/.gitignore"; fail "a personal excludes file counted as the repository's"; }
+grep -qxF '.claude/commands/opsx/' "$rx/.gitignore" || { cat "$rx/.gitignore"; fail ".git/info/exclude counted as the repository's"; }
+# A winning `!` rule: check-ignore exits 0 for it too, and it means not ignored.
+rn="$(fresh_repo)"
+printf '.claude/**\n!.claude/**/\n!.claude/skills/**\n' > "$rn/.gitignore"
+bash "$INIT" --repo "$rn" --no-install >/dev/null
+grep -qxF '.claude/skills/openspec-*/' "$rn/.gitignore" || { cat "$rn/.gitignore"; fail "a winning negated rule read as ignored"; }
+grep -qxF '.claude/commands/opsx/' "$rn/.gitignore" && { cat "$rn/.gitignore"; fail "a path .claude/** ignores got a line anyway"; }
+pass "init adds only .gitignore lines the repository's own rules don't already cover"
+
+# The GitHub-only scripts are not installed on Azure DevOps, and an earlier sdd's copy is
+# removed; a repository's own file of that name is kept. An sdd-installed session-start.sh is
+# removed (renamed setup.sh).
+ra="$(fresh_repo)"
+mkdir -p "$ra/scripts/sdd"
+cp "$T/sdd-github.mjs" "$ra/scripts/sdd/sdd-github.mjs"
+printf '#!/usr/bin/env bash\n#\n# Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.\n' > "$ra/scripts/sdd/session-start.sh"
+out="$(bash "$INIT" --repo "$ra" --no-install --host azure-devops)"
+[ ! -e "$ra/scripts/sdd/sdd-github.mjs" ] || fail "an Azure DevOps repo kept sdd's sdd-github.mjs"
+[ ! -e "$ra/scripts/sdd/sdd-verdict.sh" ] || fail "an Azure DevOps repo got sdd-verdict.sh"
+[ ! -e "$ra/scripts/sdd/session-start.sh" ] || fail "sdd's session-start.sh was kept"
+[ -f "$ra/scripts/sdd/setup.sh" ] || fail "init did not install setup.sh"
+printf '%s\n' "$out" | grep -qxF '  removed scripts/sdd/sdd-github.mjs (GitHub only)' || { echo "$out"; fail "the removal of sdd-github.mjs not reported"; }
+printf '%s\n' "$out" | grep -qxF '  removed scripts/sdd/session-start.sh (renamed scripts/sdd/setup.sh)' || { echo "$out"; fail "the removal of session-start.sh not reported"; }
+echo '// ours' > "$ra/scripts/sdd/sdd-github.mjs"
+out="$(bash "$INIT" --repo "$ra" --no-install)"
+[ "$(cat "$ra/scripts/sdd/sdd-github.mjs")" = '// ours' ] || fail "init removed a repository's own sdd-github.mjs"
+printf '%s\n' "$out" | grep -qF 'warning: scripts/sdd/sdd-github.mjs is not sdd'"'"'s, so it was kept (GitHub only)' || { echo "$out"; fail "a repository's own sdd-github.mjs kept without a warning"; }
+# A move from GitHub to Azure DevOps removes both GitHub-only scripts.
+rm2="$(fresh_repo)"
+bash "$INIT" --repo "$rm2" --no-install >/dev/null
+[ -f "$rm2/scripts/sdd/sdd-verdict.sh" ] && [ -f "$rm2/scripts/sdd/sdd-github.mjs" ] || fail "a GitHub repo lacks the GitHub-only scripts"
+node -e 'const f=process.argv[1],p=require(f);delete p.sdd;require("fs").writeFileSync(f,JSON.stringify(p,null,2))' "$rm2/package.json"
+out="$(bash "$INIT" --repo "$rm2" --no-install --host azure-devops)"
+[ ! -e "$rm2/scripts/sdd/sdd-verdict.sh" ] || { echo "$out"; fail "the move to Azure DevOps kept sdd-verdict.sh"; }
+[ ! -e "$rm2/scripts/sdd/sdd-github.mjs" ] || { echo "$out"; fail "the move to Azure DevOps kept sdd-github.mjs"; }
+printf '%s\n' "$out" | grep -qxF '  removed scripts/sdd/sdd-verdict.sh (GitHub only)' || { echo "$out"; fail "the removal of sdd-verdict.sh not reported"; }
+# A SessionStart hook of the repository's own that runs session-start.sh keeps the file.
+rk="$(fresh_repo)"
+mkdir -p "$rk/scripts/sdd" "$rk/.claude"
+printf '#!/usr/bin/env bash\n#\n# Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.\n' > "$rk/scripts/sdd/session-start.sh"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash scripts/sdd/session-start.sh && ./mine.sh"}]}]}}\n' > "$rk/.claude/settings.json"
+out="$(bash "$INIT" --repo "$rk" --no-install)"
+[ -f "$rk/scripts/sdd/session-start.sh" ] || { echo "$out"; fail "init removed a session-start.sh a repository hook runs"; }
+printf '%s\n' "$out" | grep -qF 'warning: scripts/sdd/session-start.sh kept, because a SessionStart hook in .claude/settings.json runs it' || { echo "$out"; fail "the kept session-start.sh not explained"; }
+pass "init installs the GitHub-only scripts on GitHub only, and retires session-start.sh unless a repository hook runs it"

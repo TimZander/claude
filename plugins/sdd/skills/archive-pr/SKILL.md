@@ -71,7 +71,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    `refs/heads/<branch>`. origin can be a mirror that lags Azure DevOps, and git and `az` sign
    in separately. If the two differ, tell the owner both and stop.
 2. Fetch `<default>`, and check whether an archive PR is already open: a PR **from a branch of
-   this repository** (not a fork) whose branch starts with `archive/` or whose title starts with "Archive". If one
+   this repository** (not a fork) whose branch starts with `archive/` (a title alone never makes one). If one
    is open, go to Step 3 (3A on Azure DevOps) with it; never open a second. Never adopt a PR
    from a fork: its author controls its workflows. On Azure DevOps,
    `bash scripts/sdd/sdd-azure-pr.sh find --default '<default>'` lists them (`pr=<id>`, or
@@ -129,12 +129,15 @@ If the command fails, the settings are invalid: report its message and don't mer
    its verdict means nothing. Wait for that run to finish.
 2. **Read its verdict.** You can't read commit statuses: read the `checks` job's log through the
    Actions API (or `gh run view --log`), save it to a file unedited, and run
-   `bash scripts/sdd/sdd-archive.sh verdict <log-file>`. It counts only whole verdict lines, and
+   `bash scripts/sdd/sdd-verdict.sh <log-file>` (in a repository whose scripts predate sdd 0.5.2,
+   which has no `sdd-verdict.sh`: `bash scripts/sdd/sdd-archive.sh verdict <log-file>`, the same
+   command). It counts only whole verdict lines, and
    accepts `success` only right after the `- compared base` line; `verdict=none` means no
    trustworthy verdict, so don't merge.
 3. **Read each extra verdict** from `archiveVerdicts` the same way: a run of that workflow file,
    event `pull_request_target`, for the PR's head commit; then
-   `bash scripts/sdd/sdd-archive.sh verdict --line <line> <log-file>`. Each must be
+   `bash scripts/sdd/sdd-verdict.sh --line <line> <log-file>` (or, without `sdd-verdict.sh`,
+   `bash scripts/sdd/sdd-archive.sh verdict --line <line> <log-file>`). Each must be
    `verdict=success`.
 4. If `verdict=success`, compare `base=` with the default branch's current tip
    (`git ls-remote origin '<default>'`). If they differ, the default branch moved after the job
@@ -190,8 +193,8 @@ and reads the PR until it is completed, confirming both the source and the targe
 merged. The body is pinned to the verified head as `lastMergeSourceCommit`, names the merge
 strategy the branch's "Require a merge strategy" policies allow (squash first: it lands one
 commit, so the branch's intermediate commits, which verify doesn't judge, stay out of the
-history; a policy that forbids squash brings them along), and deletes the source branch, as an
-archive branch has no further use. No completion goes past a reviewer who voted Reject or
+history; a policy that forbids squash brings them along), and deletes the source branch when it
+is an `archive/` branch, which has no further use (any other branch is kept). No completion goes past a reviewer who voted Reject or
 Waiting for author, or a required reviewer who hasn't approved.
 
 Act on its last line, `archive-pr: <state>`:

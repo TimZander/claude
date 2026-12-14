@@ -118,11 +118,14 @@ ROOT=""
 # keeps it past exit, from the PATCH on, unless the run ends `completed`.
 HEAD_REF=""
 KEEP_REF=0
+kept_ref_note() {
+    say "the verified commit is kept as $HEAD_REF in this repository, since completing deletes the source branch; delete it with \`git update-ref -d $HEAD_REF\` once the PR is settled"
+}
 finish() {
     if [ $KEEP_REF -eq 1 ] && [ "$1" = completed ]; then
         KEEP_REF=0
     elif [ $KEEP_REF -eq 1 ]; then
-        say "the verified commit is kept as $HEAD_REF in this repository, since completing deletes the source branch; delete it with \`git update-ref -d $HEAD_REF\` once the PR is settled"
+        kept_ref_note
     fi
     STATE_PRINTED=1
     echo "archive-pr: $1"
@@ -138,6 +141,8 @@ on_exit() {
         git -C "$ROOT" update-ref -d "$HEAD_REF" 2>/dev/null || true
     fi
     if [ $ARMED -eq 1 ] && [ $STATE_PRINTED -eq 0 ]; then
+        # Stopped by something other than finish (set -e): the kept ref is still named.
+        [ $KEEP_REF -eq 0 ] || [ -z "$HEAD_REF" ] || kept_ref_note
         echo "archive-pr: failed"
         code=1
     fi

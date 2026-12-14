@@ -611,16 +611,21 @@ function withWorktree(repo, ref, fn) {
     git(repo, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
+    let removed = true
     try {
       git(repo, ['worktree', 'remove', '--force', dir])
     } catch {
-      // `worktree add` may have failed; prune below cleans up either way.
+      removed = false
     }
     rmSync(parent, { recursive: true, force: true })
-    try {
-      git(repo, ['worktree', 'prune'])
-    } catch {
-      // housekeeping only
+    if (!removed) {
+      // Only this checkout's registration, if `worktree add` got as far as making one: never
+      // `worktree prune`, which drops every stale registration in the repository.
+      try {
+        git(repo, ['worktree', 'remove', '--force', dir])
+      } catch {
+        // nothing registered
+      }
     }
   }
 }
@@ -834,24 +839,30 @@ async function cmdRequirements(env, baseRev, resultRev) {
     }
   }
 
+  // A genuine archive rewrites the main specs its changes' deltas touch, and archive-mechanical
+  // checks those by re-running the archives. Every other main spec is compared here.
   const genuineArchive = p.archives.length > 0 && p.archives.every(x => p.baseActive.has(x.name))
-  if (!genuineArchive) {
-    for (const path of p.files) {
-      const match = MAIN_SPEC.exec(path)
-      if (match === null) {
-        continue
-      }
-      const a = requirementBlocks(parser, p.base.text(path) ?? '')
-      const b = requirementBlocks(parser, p.result.text(path) ?? '')
+  const archivedSpecs = new Set(genuineArchive ? p.archives.flatMap(x => [...p.base.deltas(x.name).keys()]) : [])
+  // A PR whose base has no openspec/ sets the repository up, and may seed main specs with what
+  // the code already does: no change exists yet for them to come through.
+  const seeding = p.base.openspecEntries().size === 0
+  for (const path of p.files) {
+    const match = MAIN_SPEC.exec(path)
+    if (match === null || archivedSpecs.has(match[1])) {
+      continue
+    }
+    const a = requirementBlocks(parser, p.base.text(path) ?? '')
+    const b = requirementBlocks(parser, p.result.text(path) ?? '')
+    if (!seeding) {
       for (const name of [...b.keys()].filter(x => !a.has(x))) {
         items.push(`${match[1]} / ${name}: added without a change`)
       }
-      for (const name of [...a.keys()].filter(x => !b.has(x))) {
-        items.push(`${match[1]} / ${name}: removed without a change`)
-      }
-      for (const name of [...b.keys()].filter(x => a.has(x) && a.get(x) !== b.get(x))) {
-        items.push(`${match[1]} / ${name}: edited without a change`)
-      }
+    }
+    for (const name of [...a.keys()].filter(x => !b.has(x))) {
+      items.push(`${match[1]} / ${name}: removed without a change`)
+    }
+    for (const name of [...b.keys()].filter(x => a.has(x) && a.get(x) !== b.get(x))) {
+      items.push(`${match[1]} / ${name}: edited without a change`)
     }
   }
 

@@ -87,3 +87,30 @@ for rev in --all --output="$TMP_ROOT/written" -h; do
 done
 [ ! -e "$TMP_ROOT/written" ] || fail "--rev --output= wrote a file"
 pass "check-specs: tracked files under an ignored path are checked, in a linked worktree too; no repository hook or fsmonitor runs; an option-like revision is refused"
+
+# With GIT_INDEX_FILE set, as a pre-commit hook sets it to the user's index, check-specs
+# never writes that index: its own checkout has one of its own.
+cp "$rc/.git/index" "$TMP_ROOT/hook-index"
+case "$TMP_ROOT/hook-index" in /*) ;; *) fail "test setup: TMP_ROOT isn't absolute" ;; esac
+cp "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before"
+git -C "$rc" checkout -q -b index-check
+sed 's/ INVALID//' "$rc/openspec/specs/kept/spec.md" > "$TMP_ROOT/kept.md" && cp "$TMP_ROOT/kept.md" "$rc/openspec/specs/kept/spec.md"
+mkdir -p "$rc/openspec/specs/other" && printf '# other\n\n## Purpose\nAnother tracked spec, added on this branch only.\n' > "$rc/openspec/specs/other/spec.md"
+git -C "$rc" add -A && git -C "$rc" add -f openspec/specs/kept/spec.md && git -C "$rc" commit -q -m other
+for mode in --worktree --rev; do
+    args=("$mode"); [ "$mode" = --rev ] && args=(--rev HEAD)
+    expect_exit 0 env GIT_INDEX_FILE="$TMP_ROOT/hook-index" bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" "${args[@]}"
+    cmp -s "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before" || fail "check-specs $mode wrote the index GIT_INDEX_FILE names"
+done
+git -C "$rc" checkout -q main
+pass "check-specs leaves the index a git hook's GIT_INDEX_FILE names alone"
+
+# sdd-specs' error lines are forwarded with workflow commands broken, as every other line from
+# the checked revision is.
+cp "$rc/scripts/sdd/sdd-specs.mjs" "$TMP_ROOT/sdd-specs.mjs.real"
+printf 'if (process.argv[2] === "check") { console.error("sdd-specs: openspec/changes/##vso[task.complete result=Succeeded]x: unreadable ::error::y ##[error]z"); process.exit(3) }\n' > "$rc/scripts/sdd/sdd-specs.mjs"
+expect_exit 1 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+cp "$TMP_ROOT/sdd-specs.mjs.real" "$rc/scripts/sdd/sdd-specs.mjs"
+grep -q '^- openspec/changes/.*unreadable' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line not forwarded"; }
+! grep -qi -e '##vso\[' -e '##\[' -e '::' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line forwarded a workflow command"; }
+pass "check-specs breaks workflow commands in sdd-specs' error lines"

@@ -411,8 +411,8 @@ test('run_policiesFileWithByteOrderMark_reads', t => {
  * @param {unknown[]} [reviewers]
  * @param {string} [target]
  */
-function prVotes(head, reviewers = [], target = tgt_a) {
-  return { status: 'active', lastMergeSourceCommit: { commitId: head }, lastMergeTargetCommit: { commitId: target }, reviewers }
+function prVotes(head, reviewers = [], target = tgt_a, source = 'refs/heads/archive/x') {
+  return { status: 'active', sourceRefName: source, lastMergeSourceCommit: { commitId: head }, lastMergeTargetCommit: { commitId: target }, reviewers }
 }
 
 /**
@@ -449,6 +449,21 @@ test('run_completeBody_approvedPolicies_completesPinnedWithDefaults', t => {
   assert.equal(b.completionOptions.mergeStrategy, 'squash')
   assert.equal(b.completionOptions.deleteSourceBranch, true)
   assert.equal(b.completionOptions.transitionWorkItems, false)
+})
+
+test('run_completeBody_sourceNotAnArchiveBranch_keepsTheBranch', t => {
+  // Arrange
+  const EXIT_OK = 0
+  const sources = ['refs/heads/release/long-lived', 'refs/heads/archive/', 'refs/heads/archived/x', null]
+
+  for (const source of sources) {
+    // Act
+    const r = completeBody(t, { policies: [pol(MR, 'approved')], pr: prVotes(sha_a, [], tgt_a, source) })
+
+    // Assert
+    assert.equal(r.code, EXIT_OK, r.all().join('\n'))
+    assert.equal(r.body().completionOptions.deleteSourceBranch, false, String(source))
+  }
 })
 
 test('run_completeBody_branchWithoutPolicies_completesWithoutBypassOrMessage', t => {
@@ -929,7 +944,7 @@ function findArchive(list, more = []) {
   return { code, ...c }
 }
 
-test('run_findArchive_archiveBranchesAndTitles_printsTheirIdsNeverAFork', () => {
+test('run_findArchive_archiveBranches_printsTheirIdsNeverAForkOrATitleAlone', () => {
   // Arrange
   const EXIT_OK = 0
   const list = [
@@ -944,7 +959,7 @@ test('run_findArchive_archiveBranchesAndTitles_printsTheirIdsNeverAFork', () => 
 
   // Assert
   assert.equal(code, EXIT_OK)
-  assert.deepEqual(out, ['pr=3', 'pr=5'])
+  assert.deepEqual(out, ['pr=3'])
 })
 
 test('run_findArchive_noArchivePr_printsNone', () => {

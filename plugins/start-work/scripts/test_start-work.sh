@@ -392,7 +392,7 @@ out="$( cd "$repo" && bash "$SUT" --slug "$slug" --id "$id" --base "$base" 2>/de
 pass "a dotted --base like '$base' is accepted"
 
 # Spec-driven fixtures: .claude/sdd-workflow.md marks the repository, and a stub
-# scripts/sdd/session-start.sh records the directory it was asked to prepare. Each
+# scripts/sdd/session-start.sh (the setup script's name before sdd 0.5.2) records the directory it was asked to prepare. Each
 # argument after the repo is an active change folder to create on origin/main.
 make_sdd() {
     local d="$1"
@@ -536,6 +536,27 @@ BRANCH=branches/$id-$slug" || fail "expected SDD= then BRANCH= last, got: $out"
 [ -e "$repo/.sdd-ready" ] || fail "expected --sdd-setup to prepare the checkout"
 [ ! -e "$repo/.claude/worktrees" ] || fail "expected no worktree with --no-worktree"
 pass "--sdd-setup prepares a --no-worktree checkout at the default branch's tip"
+
+# 22b. SddSetup_SetupShCommitted_RunsItNotSessionStart
+# sdd 0.5.2 renamed session-start.sh to setup.sh: a repository with setup.sh has it run.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+exit_ok=0
+(
+    cd "$repo"
+    printf '#!/usr/bin/env bash\n: > "$1/.setup-ran"\necho "sdd: setup ready"\n' > scripts/sdd/setup.sh
+    git add scripts/sdd/setup.sh && git commit -q -m "setup.sh" && git push -q origin main
+)
+# Act
+rc=0
+setup_out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+# Assert
+[ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to succeed, got $rc"
+[ "$setup_out" = "sdd: setup ready" ] || fail "expected setup.sh's sdd: line, got: $setup_out"
+[ -e "$repo/.setup-ran" ] || fail "expected setup.sh to run"
+[ ! -e "$repo/.sdd-ready" ] || fail "expected session-start.sh not to run when setup.sh exists"
+pass "--sdd-setup runs setup.sh, and session-start.sh only in a repository set up before it"
 
 # 23. StartWork_ActiveChangeOnDefaultBranch_RefusedBeforeAnythingExists
 #     In both modes, and with --base naming the default branch: restating the default is
@@ -704,7 +725,7 @@ rc=0
 out="$( cd "$repo" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
 # Assert
 [ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to exit cleanly with a warning, got $rc"
-grep -q "^sdd: warning: scripts/sdd/session-start.sh isn't committed here" <<<"$out" || fail "expected a warning, got: $out"
+grep -q "^sdd: warning: scripts/sdd/setup.sh isn't committed here" <<<"$out" || fail "expected a warning, got: $out"
 pass "a missing session-start.sh is a warning, not a failure"
 
 # 32. SddSetup_SessionStartFails_WarnsWithItsStatus

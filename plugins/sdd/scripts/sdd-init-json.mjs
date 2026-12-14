@@ -36,10 +36,11 @@ const CROSS_SPAWN = '^7.1.1'
 const OVERRIDE = `overrides["${OPENSPEC}"]["cross-spawn"]`
 // The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
 const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
-if (!['package', 'settings', 'lock'].includes(mode) || !file || (mode !== 'lock' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
+if (!['package', 'settings', 'lock', 'session-hook'].includes(mode) || !file || (mode !== 'lock' && mode !== 'session-hook' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
   console.error('       sdd-init-json.mjs lock <package.json>')
+  console.error('       sdd-init-json.mjs session-hook <settings.json>   (exit 0: a hook of the repository\'s own runs scripts/sdd/session-start.sh)')
   process.exit(2)
 }
 
@@ -104,6 +105,10 @@ function older(a, b) {
     }
   }
   return false
+}
+
+if (mode === 'session-hook') {
+  process.exit(ownSessionStartHooks(data).length > 0 ? 0 : 1)
 }
 
 if (mode === 'package') {
@@ -196,6 +201,29 @@ if (mode === 'package') {
 // removed: only the exact command sdd wrote, and the groups and keys it leaves empty. Any other
 // SessionStart command that mentions scripts/sdd/session-start.sh is the repository's own
 // (a wrapper, a compound command): kept, with a warning, since it still runs checkout code.
+/**
+ * The repository's own SessionStart commands that run scripts/sdd/session-start.sh: every one
+ * that mentions it but the exact command sdd wrote before 0.5.0.
+ * @param {any} settings
+ * @returns {string[]}
+ */
+function ownSessionStartHooks(settings) {
+  const hooks = settings?.hooks
+  if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks) || !Array.isArray(hooks.SessionStart)) {
+    return []
+  }
+  const commands = []
+  for (const group of hooks.SessionStart) {
+    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      if (hook !== null && typeof hook === 'object' && typeof hook.command === 'string'
+        && hook.command.trim() !== OLD_SESSION_HOOK && /scripts[\\/]sdd[\\/]session-start\.sh/.test(hook.command)) {
+        commands.push(hook.command)
+      }
+    }
+  }
+  return commands
+}
+
 function removeOldSessionHook(settings) {
   const hooks = settings.hooks
   if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks) || !Array.isArray(hooks.SessionStart)) {
@@ -203,12 +231,8 @@ function removeOldSessionHook(settings) {
   }
   const isHook = hook => hook !== null && typeof hook === 'object' && typeof hook.command === 'string'
   const isOld = hook => isHook(hook) && hook.command.trim() === OLD_SESSION_HOOK
-  for (const group of hooks.SessionStart) {
-    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
-      if (isHook(hook) && !isOld(hook) && /scripts[\\/]sdd[\\/]session-start\.sh/.test(hook.command)) {
-        console.log(`warning: hooks.SessionStart command ${JSON.stringify(hook.command)} runs the checkout's scripts/sdd/session-start.sh, kept (sdd's own hook only reports now; a hook that runs checkout code at session start runs an unreviewed branch's code)`)
-      }
-    }
+  for (const command of ownSessionStartHooks(settings)) {
+    console.log(`warning: hooks.SessionStart command ${JSON.stringify(command)} runs the checkout's scripts/sdd/session-start.sh, kept (sdd's own hook only reports now; a hook that runs checkout code at session start runs an unreviewed branch's code)`)
   }
   let removed = 0
   const groups = []

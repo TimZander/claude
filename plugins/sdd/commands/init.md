@@ -62,6 +62,11 @@ The installer script does the work; you run it, then report.
      value calling `bash` directly fails from cmd.exe (how npm runs scripts on Windows) or runs
      WSL's bash, so the owner may want sdd's `node scripts/sdd/bash.mjs ...` value.
    - the other host's `sdd-checks` file: it no longer runs; offer to delete it in the same PR.
+   - `removed scripts/sdd/session-start.sh (renamed scripts/sdd/setup.sh)` or `removed
+     scripts/sdd/sdd-github.mjs (GitHub only)`: not a warning, but name it; anything of the
+     repository's own that ran the old file should run the new one, or nothing.
+   - `scripts/sdd/<file> is not sdd's, so it was kept`: the repository has its own file where sdd
+     retired one; say so, and leave it.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);
    - restart Claude Code here so the `/opsx:*` commands `/sdd:init` generated load;
