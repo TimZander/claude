@@ -60,3 +60,13 @@ for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-sp
 done
 grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-workflow.md" || fail "sdd-workflow.md lost the install rule"
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
+
+# Every git call given a revision from a variable ends git's options before it, so a value that
+# starts with `-` is never read as an option (check-specs.sh, sdd-archive.sh and sdd-specs.mjs
+# also verify each revision with `rev-parse --verify` before using it).
+eoo="$(grep -nE 'git .*(rev-parse|diff|ls-tree|cat-file|show|merge-base|worktree add)[^|)]*"\$' "$T"/*.sh \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--end-of-options|--show-toplevel' || true)"
+eoo="$eoo$(grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "$T"/*.mjs \
+    | grep -vE -- "--end-of-options|--show-toplevel|--no-index" || true)"
+[ -z "$eoo" ] || { echo "$eoo"; fail "a git call takes a revision without --end-of-options"; }
+pass "every git call given a revision from a variable has --end-of-options before it"

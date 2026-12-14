@@ -333,6 +333,27 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.5.1
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge it:
+0.5.1 changes only files `/sdd:init` copies into a repository (`scripts/sdd/` and
+`.claude/sdd-workflow.md`). What changes:
+
+- **`check-specs.sh --worktree` in a linked worktree on Windows** checks tracked files under an
+  ignored path again. Git names a linked worktree's index with an absolute `C:/...` path there,
+  which the script read as relative, so its throwaway index started empty and those files
+  dropped out of the check.
+- **`check-specs.sh` runs none of the repository's git hooks** on the checkout it makes, as
+  `sdd-archive.sh` and `sdd-specs.mjs` already did (`-c core.hooksPath=/dev/null`).
+- **`setup-agent-skills.mjs` skips under Azure Pipelines**, which sets `TF_BUILD` rather than
+  `CI`. Either set to anything but empty, `false` or `0` skips it.
+- **Every git call given a revision from a variable ends git's options first**
+  (`--end-of-options`), so a value starting with `-` is never read as an option. Each revision was
+  already verified with `rev-parse --verify` before it was used; this is defense in depth. It
+  needs git 2.30 or later.
+- **`.claude/sdd-workflow.md` says where these scripts are tested**: `plugins/sdd/scripts/test_sdd.sh`
+  in TimZander/claude, at the version in `.claude/sdd-version`.
+
 ## Upgrading to 0.5.0
 
 Update the plugin (`/plugin update sdd`; cloud sessions' setup does it for you), then re-run
@@ -567,4 +588,5 @@ OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharin
 took, and `--list` names them. On Windows, Git Bash starts processes slowly, so run the area
 you changed rather than all of them; the `symlinks` area prints `skip:` there unless `ln -s`
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
-each area as its own job on Linux and macOS, and on Windows the `npm-scripts` area.
+each area as its own job on Linux and macOS, and on Windows the `npm-scripts` and `check-specs`
+areas (a linked worktree's index path is `C:/...` there).
