@@ -353,8 +353,9 @@ It updates `scripts/sdd/`, `.claude/sdd-workflow.md`, the CI template and `.clau
 
 - **`scripts/sdd/session-start.sh` is now `scripts/sdd/setup.sh`.** It was never a hook. `/sdd:init`
   removes the old file while it still carries sdd's header, and `/start-work` runs `setup.sh`,
-  or `session-start.sh` in a repository not re-initialized yet. Point anything of your own that
-  runs the old name at the new one.
+  or `session-start.sh` in a repository not re-initialized yet. A SessionStart hook of the
+  repository's own that runs the old file keeps it, with a warning: point the hook at the new
+  one, then delete the old file.
 - **`setup.sh` decides by the lock file's content, not file times.** It records the SHA-256 of the
   `package-lock.json` it installed (`node_modules/.sdd-lock-sha256`) and reinstalls when that
   changes, so the first run after the upgrade installs once more. A failed `npm ci` or skill
@@ -362,7 +363,9 @@ It updates `scripts/sdd/`, `.claude/sdd-workflow.md`, the CI template and `.clau
 - **GitHub-only scripts aren't installed on Azure DevOps.** `sdd-github.mjs` and the new
   `sdd-verdict.sh` (the `verdict` command, moved out of `sdd-archive.sh`) are installed on
   GitHub only; on Azure DevOps `/sdd:init` removes an `sdd-github.mjs` an earlier version
-  installed. On GitHub, `/sdd:archive-pr` reads CI logs with `bash scripts/sdd/sdd-verdict.sh`.
+  installed, and its `sdd-verdict.sh` after a move from GitHub. On GitHub, `/sdd:archive-pr` reads
+  CI logs with `bash scripts/sdd/sdd-verdict.sh`, or `sdd-archive.sh verdict` where the scripts
+  predate 0.5.2.
 - **`/sdd:init` adds a `.gitignore` line only where the repository's own `.gitignore` files don't
   already ignore what it covers**, so a repository with `node_modules/` or `.claude/*` of its own
   gets no duplicate or redundant line. Lines an earlier version added stay: delete any the

@@ -262,8 +262,15 @@ if [ "$host" = github ]; then
     owned scripts/sdd/sdd-verdict.sh 755
 else
     retire scripts/sdd/sdd-github.mjs "GitHub only"
+    retire scripts/sdd/sdd-verdict.sh "GitHub only"
 fi
-retire scripts/sdd/session-start.sh "renamed scripts/sdd/setup.sh"
+# A SessionStart hook of the repository's own still runs session-start.sh: keep the file, or
+# that hook would fail at every session start.
+if [ -e scripts/sdd/session-start.sh ] && node "$SCRIPT_DIR/sdd-init-json.mjs" session-hook .claude/settings.json; then
+    note "warning: scripts/sdd/session-start.sh kept, because a SessionStart hook in .claude/settings.json runs it: point the hook at scripts/sdd/setup.sh (or drop it), then delete the file"
+else
+    retire scripts/sdd/session-start.sh "renamed scripts/sdd/setup.sh"
+fi
 # The workflow doc, with only this host's sections.
 for_host "$TEMPLATE/.claude/sdd-workflow.md" > "$TMPDIR_INIT/sdd-workflow.md" 2>"$TMPDIR_INIT/host.err" \
     || fail "the plugin's .claude/sdd-workflow.md has $(head -n 1 "$TMPDIR_INIT/host.err") (reinstall the plugin)"
@@ -295,8 +302,12 @@ while IFS= read -r line; do note "$line"; done < <(node "$SCRIPT_DIR/sdd-init-js
 # or a personal core.excludesFile, which other clones don't have. A negated rule (`!...`) that
 # wins reads as not ignored.
 repo_ignores() {
-    local v src
+    local v src pattern
     v="$(git check-ignore -v --no-index -- "$1" 2>/dev/null)" || return 1
+    # <source>:<line>:<pattern>\t<path>. check-ignore exits 0 for a winning `!` rule too.
+    pattern="${v#*:*:}"
+    pattern="${pattern%%$'\t'*}"
+    case "$pattern" in '!'*) return 1 ;; esac
     src="${v%%:*}"
     case "$src" in
         /* | [A-Za-z]:*) return 1 ;;

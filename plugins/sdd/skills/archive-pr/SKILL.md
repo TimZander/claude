@@ -129,12 +129,15 @@ If the command fails, the settings are invalid: report its message and don't mer
    its verdict means nothing. Wait for that run to finish.
 2. **Read its verdict.** You can't read commit statuses: read the `checks` job's log through the
    Actions API (or `gh run view --log`), save it to a file unedited, and run
-   `bash scripts/sdd/sdd-verdict.sh <log-file>`. It counts only whole verdict lines, and
+   `bash scripts/sdd/sdd-verdict.sh <log-file>` (in a repository whose scripts predate sdd 0.5.2,
+   which has no `sdd-verdict.sh`: `bash scripts/sdd/sdd-archive.sh verdict <log-file>`, the same
+   command). It counts only whole verdict lines, and
    accepts `success` only right after the `- compared base` line; `verdict=none` means no
    trustworthy verdict, so don't merge.
 3. **Read each extra verdict** from `archiveVerdicts` the same way: a run of that workflow file,
    event `pull_request_target`, for the PR's head commit; then
-   `bash scripts/sdd/sdd-verdict.sh --line <line> <log-file>`. Each must be
+   `bash scripts/sdd/sdd-verdict.sh --line <line> <log-file>` (or, without `sdd-verdict.sh`,
+   `bash scripts/sdd/sdd-archive.sh verdict --line <line> <log-file>`). Each must be
    `verdict=success`.
 4. If `verdict=success`, compare `base=` with the default branch's current tip
    (`git ls-remote origin '<default>'`). If they differ, the default branch moved after the job
