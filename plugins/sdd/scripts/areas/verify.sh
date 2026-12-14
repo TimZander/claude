@@ -167,3 +167,38 @@ grep -qxF -- '- cannot read the reproduced openspec/:' "$TMP_ROOT/out" || { cat 
 grep -q '^- compared base ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a PR problem without the comparison line"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a PR problem with a checkout failure passed"; }
 pass "verify fails when the reproduction fails, and says why"
+
+# An archive folder whose date can't exist is not an archive folder (DATE_RE alone took
+# 9999-99-99-, found in review).
+rd="$(fresh_repo)"
+mkdir -p "$rd/scripts" && cp -R "$T" "$rd/scripts/sdd" && install_stub "$rd" && echo node_modules > "$rd/.gitignore"
+add_change "$rd" x
+git -C "$rd" add -A && git -C "$rd" commit -q -m base
+dbase="$(git -C "$rd" rev-parse HEAD)"
+mkdir -p "$rd/openspec/changes/archive" && git -C "$rd" mv openspec/changes/x openspec/changes/archive/2026-02-30-x
+git -C "$rd" commit -q -m arc
+expect_exit 1 env STUB_DATE=2026-02-30 bash "$rd/scripts/sdd/sdd-archive.sh" verify -C "$rd" --base "$dbase" --result HEAD
+grep -qxF -- '- 2026-02-30-x is not a dated archive folder of a valid change name' "$TMP_ROOT/out" \
+    || { cat "$TMP_ROOT/out"; fail "an impossible date read as an archive folder"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "an impossible date's verdict"; }
+pass "verify refuses an archive folder whose date can't exist"
+
+# A quote in the repository's path neither breaks reproduce's cleanup nor runs as code (its
+# paths were spliced into a RETURN trap string, found in review); and with GIT_INDEX_FILE set,
+# as a pre-commit hook sets it, verify never writes that index.
+rq="$TMP_ROOT/q'\$(touch pwned)'q"
+git init -q -b main "$rq"
+git -C "$rq" config user.email test@example.com && git -C "$rq" config user.name Test
+mkdir -p "$rq/scripts" && cp -R "$T" "$rq/scripts/sdd" && install_stub "$rq" && echo node_modules > "$rq/.gitignore"
+add_change "$rq" y
+git -C "$rq" add -A && git -C "$rq" commit -q -m base
+qbase="$(git -C "$rq" rev-parse HEAD)"
+STUB_DATE=2026-05-06 bash "$rq/scripts/sdd/sdd-archive.sh" run -C "$rq" >/dev/null
+git -C "$rq" add -A && git -C "$rq" commit -q -m archive
+cp "$rq/.git/index" "$TMP_ROOT/user-index" && cp "$TMP_ROOT/user-index" "$TMP_ROOT/user-index.before"
+(cd "$TMP_ROOT" && expect_exit 0 env STUB_DATE=2026-05-06 GIT_INDEX_FILE="$TMP_ROOT/user-index" bash "$rq/scripts/sdd/sdd-archive.sh" verify -C "$rq" --base "$qbase" --result HEAD)
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "verify in a path with a quote"; }
+! find "$TMP_ROOT" -name pwned | grep -q . || fail "a quote in the repository's path ran as code in reproduce's cleanup"
+[ "$(git -C "$rq" worktree list | wc -l | tr -d ' ')" = 1 ] || { git -C "$rq" worktree list; fail "reproduce's checkout left behind in a path with a quote"; }
+cmp -s "$TMP_ROOT/user-index" "$TMP_ROOT/user-index.before" || fail "verify wrote the index GIT_INDEX_FILE names"
+pass "verify cleans up in a path with a quote, and leaves GIT_INDEX_FILE's index alone"

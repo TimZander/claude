@@ -155,6 +155,21 @@ export function readConfig(root = TRUSTED_ROOT) {
 const DATE_PREFIX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/
 
 /**
+ * Does the folder name start with a real calendar date, YYYY-MM-DD-, as OpenSpec names an
+ * archive folder? DATE_PREFIX alone would take 9999-99-99-.
+ * @param {string} folder
+ * @returns {boolean}
+ */
+export function isDatedFolder(folder) {
+  if (!DATE_PREFIX.test(folder)) {
+    return false
+  }
+  const [y, m, d] = folder.slice(0, 10).split('-').map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
+}
+
+/**
  * Whether a change folder name is safe, and allowed by the repository's rule.
  * @param {string} name
  * @param {'default' | 'lowercase'} rule
@@ -180,7 +195,7 @@ export function archivedChangeName(folder, baseActive, rule) {
   if (baseActive.has(folder) && isValidChangeName(folder, rule)) {
     return folder
   }
-  if (!DATE_PREFIX.test(folder)) {
+  if (!isDatedFolder(folder)) {
     return null
   }
   const name = folder.slice(11)

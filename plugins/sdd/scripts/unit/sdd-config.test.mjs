@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { run } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
+const { run, archivedChangeName } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
 
 test('run_unknownCommand_exitsUsage', () => {
   // Arrange
@@ -159,4 +159,30 @@ test('run_packageJsonNotJson_exitsInvalid', t => {
   // Assert
   assert.equal(code, EXIT_INVALID)
   assert.ok(c.err.some(x => x.includes('package.json is not valid JSON')), c.all().join('\n'))
+})
+
+test('archivedChangeName_realDatePrefix_givesTheChange', () => {
+  // Arrange
+  const folders = ['2026-03-04-add-x', '2024-02-29-add-x', '2000-02-29-add-x']
+
+  for (const folder of folders) {
+    // Act
+    const name = archivedChangeName(folder, new Set(), 'default')
+
+    // Assert
+    assert.equal(name, 'add-x', folder)
+  }
+})
+
+test('archivedChangeName_impossibleDatePrefix_isNotAnArchiveFolder', () => {
+  // Arrange
+  const folders = ['9999-99-99-add-x', '2026-13-01-add-x', '2026-00-10-add-x', '2026-04-31-add-x', '2026-02-29-add-x', '1900-02-29-add-x', '2026-01-00-add-x']
+
+  for (const folder of folders) {
+    // Act
+    const name = archivedChangeName(folder, new Set(), 'default')
+
+    // Assert
+    assert.equal(name, null, folder)
+  }
 })

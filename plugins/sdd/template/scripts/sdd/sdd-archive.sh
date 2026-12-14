@@ -50,6 +50,9 @@
 # 2 usage error, 3 internal error.
 
 set -euo pipefail
+# A git hook (pre-commit, say) runs this with GIT_INDEX_FILE set to the user's index. The
+# checkouts below have indexes of their own, so git must never be pointed at that one.
+unset GIT_INDEX_FILE
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OPENSPEC="$SCRIPT_DIR/openspec.sh"
@@ -83,6 +86,20 @@ name_ok() {
         if [[ "$1" =~ $DATE_RE ]]; then return 1; fi
     fi
     return 0
+}
+
+# Does $1 start with a real calendar date, YYYY-MM-DD-, as OpenSpec names an archive folder?
+# DATE_RE alone would take 9999-99-99-.
+dated() {
+    [[ "$1" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})- ]] || return 1
+    local y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]})) days
+    case $m in
+        1|3|5|7|8|10|12) days=31 ;;
+        4|6|9|11) days=30 ;;
+        2) days=28; if (( (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 )); then days=29; fi ;;
+        *) return 1 ;;
+    esac
+    [ "$d" -ge 1 ] && [ "$d" -le "$days" ]
 }
 
 internal() {
@@ -211,7 +228,7 @@ EOF
         # already starts with a date as the whole folder name, so try that first.
         if printf '%s' "$active" | grep -qxF -- "$folder"; then
             change="$folder"
-        elif [[ "$folder" =~ $DATE_RE ]] && name_ok "${folder:11}"; then
+        elif dated "$folder" && name_ok "${folder:11}"; then
             change="${folder:11}"
         else
             problems="$problems- $folder is not a dated archive folder of a valid change name"$'\n'
@@ -275,13 +292,23 @@ EOF
 # checkout can't do the reproduction (each failure prints its reason first). A
 # problem with the PR found before this checkout failed keeps the 1, so it is never
 # mistaken for a local failure to retry.
+# reproduce's cleanup, as a function: paths are never spliced into a trap string, where a
+# quote in one would break the cleanup or run as code. It clears the RETURN trap, which would
+# otherwise stay set and fire on every later function return.
+REPRO_ROOT= REPRO_CHECKOUT= REPRO_SCRATCH=
+reproduce_cleanup() {
+    trap - RETURN
+    git -C "$REPRO_ROOT" worktree remove --force "$REPRO_CHECKOUT" >/dev/null 2>&1 || true
+    rm -rf "$REPRO_SCRATCH"
+}
+
 reproduce() {
     local root="$1" base="$2" result="$3" names="$4" notes="$5"
     local scratch checkout status=0 err
     scratch="$(mktemp -d)" || { echo "- cannot make a scratch directory"; return 3; }
     checkout="$scratch/base"
-    # shellcheck disable=SC2064
-    trap "git -C '$root' worktree remove --force '$checkout' >/dev/null 2>&1 || true; rm -rf '$scratch'" RETURN
+    REPRO_ROOT="$root" REPRO_CHECKOUT="$checkout" REPRO_SCRATCH="$scratch"
+    trap reproduce_cleanup RETURN
     # No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
     if ! err="$(git -C "$root" -c core.hooksPath=/dev/null worktree add -q --detach --end-of-options "$checkout" "$base" 2>&1)"; then
         echo "- cannot check out the base:"

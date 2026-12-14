@@ -81,7 +81,13 @@ git -C "$rp" checkout -q -b change-a
 git -C "$rp" add -A && git -C "$rp" commit -q -m change-a
 out="$(node "$SPECS" requirements -C "$rp" --base main --result HEAD)" || { echo "$out"; fail "requirements on a clean change PR"; }
 [ "$(printf '%s\n' "$out" | tail -n 1)" = 'requirements-through-change: success' ] || fail "requirements verdict"
+# Another checkout's stale registration: spec-diff removes only its own (a repo-wide
+# `worktree prune` dropped every one, found in review).
+git -C "$rp" worktree add -q --detach "$TMP_ROOT/stale-wt" && rm -rf "$TMP_ROOT/stale-wt"
 out="$(node "$SPECS" spec-diff -C "$rp" --base main --result HEAD --out "$TMP_ROOT/diff.md")" || { echo "$out"; fail "spec-diff"; }
+git -C "$rp" worktree list | grep -q 'stale-wt' || { git -C "$rp" worktree list; fail "spec-diff pruned another checkout's worktree registration"; }
+[ "$(git -C "$rp" worktree list | wc -l | tr -d ' ')" = 2 ] || { git -C "$rp" worktree list; fail "spec-diff left its own checkout registered"; }
+git -C "$rp" worktree prune
 [ "$(printf '%s\n' "$out" | tail -n 1)" = 'main-spec-diff: success' ] || fail "spec-diff verdict"
 head -n 1 "$TMP_ROOT/diff.md" | grep -qxF '<!-- sdd-main-spec-diff -->' || fail "comment marker"
 grep -qF -- '- **From this PR:** `a-menu`' "$TMP_ROOT/diff.md" || fail "comment lists the change"
@@ -116,7 +122,16 @@ grep -qx -- '- b-menu: nav / NAV-1 Menu changed since the delta was written; mer
     || { cat "$TMP_ROOT/out"; fail "stale pin not reported by verify"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || fail "stale pin verdict"
 out="$(node "$SPECS" requirements -C "$rp" --base "$base" --result HEAD)" || { echo "$out"; fail "requirements on an archive PR"; }
-pass "verify fails an archive whose pins went stale earlier in the same PR"
+# The specs the archives rewrite are archive-mechanical's to check; any other main spec the
+# same PR changes is still compared here (every comparison was skipped, found in review).
+mkdir -p "$rp/openspec/specs/foot"
+printf '# foot\n\n## Purpose\nThe footer shown at the bottom of every page.\n\n## Requirements\n\n### Requirement: FOOT-1 Footer\nThe site SHALL show a footer.\n' > "$rp/openspec/specs/foot/spec.md"
+git -C "$rp" add -A && git -C "$rp" commit -q -m "archive and a direct spec"
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base "$base" --result HEAD
+grep -qx -- '- foot / FOOT-1 Footer: added without a change' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an archive PR's direct main-spec edit not reported"; }
+! grep -q '^- nav / ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a spec the archives rewrite compared as a direct edit"; }
+git -C "$rp" reset -q --hard HEAD~1
+pass "verify fails an archive whose pins went stale earlier in the same PR; requirements still compares the specs it does not archive"
 
 # With pins off, the same archive is mechanical. The setting comes from the checkout the
 # scripts run from.
@@ -264,3 +279,21 @@ grep -qx '`````diff' "$TMP_ROOT/diff3.md" || { cat "$TMP_ROOT/diff3.md"; fail "f
 out="$(node "$SPECS" spec-diff -C "$rp" --base "$head_before" --result "$head_before" --out "$TMP_ROOT/diff4.md")"
 [ "$(printf '%s\n' "$out" | tail -n 1)" = 'main-spec-diff: no-active-change' ] || { echo "$out"; fail "no-active-change verdict"; }
 pass "spec-diff lengthens fences and reports a PR without an active change"
+
+# A PR whose base has no openspec/ sets the repository up, and may seed main specs with what
+# the code already does; once openspec/ is on the base, a requirement added by hand fails.
+rs="$(fresh_repo)"
+sbase="$(git -C "$rs" rev-parse HEAD)"
+bash "$INIT" --repo "$rs" --no-install >/dev/null
+echo '{}' > "$rs/package-lock.json"
+install_stub "$rs"
+mkdir -p "$rs/openspec/specs/nav" && cp "$rp/openspec/specs/nav/spec.md" "$rs/openspec/specs/nav/spec.md"
+git -C "$rs" add -A && git -C "$rs" commit -q -m setup
+out="$(node "$rs/scripts/sdd/sdd-specs.mjs" requirements -C "$rs" --base "$sbase" --result HEAD)" || { echo "$out"; fail "a setup PR's seeded spec"; }
+[ "$(printf '%s\n' "$out" | tail -n 1)" = 'requirements-through-change: success' ] || { echo "$out"; fail "a setup PR's seeded spec verdict"; }
+seeded="$(git -C "$rs" rev-parse HEAD)"
+printf '\n### Requirement: NAV-3 Logo\nThe site SHALL show a logo.\n' >> "$rs/openspec/specs/nav/spec.md"
+git -C "$rs" commit -q -am logo
+expect_exit 1 node "$rs/scripts/sdd/sdd-specs.mjs" requirements -C "$rs" --base "$seeded" --result HEAD
+grep -qx -- '- nav / NAV-3 Logo: added without a change' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a requirement added by hand after setup"; }
+pass "requirements-through-change lets a setup PR seed main specs, and nothing after it"

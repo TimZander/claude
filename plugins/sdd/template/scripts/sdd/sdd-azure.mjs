@@ -11,8 +11,8 @@
 //
 //   node sdd-azure.mjs find-archive [--page-size <n>] [--after <file>] [<file>|-]
 //       Reads `az repos pr list -o json` and prints `pr=<id>` for each open archive PR from
-//       this repository's own branches (an `archive/` branch or a title starting "Archive", no
-//       fork), or `pr=none`. With --page-size, a list that long may be cut short: exit 3. With
+//       this repository's own `archive/` branches (no fork; a title alone never makes one), or
+//       `pr=none`. With --page-size, a list that long may be cut short: exit 3. With
 //       --after, a file holding the list past this one (`--skip <its length>`), which must be
 //       empty (exit 3 otherwise): in case Azure DevOps returns a shorter page than asked for.
 //
@@ -72,8 +72,8 @@
 //       `unverified`. The merge strategy is named: the first of squash, noFastForward,
 //       rebaseMerge, rebase that every "Require a merge strategy" policy in --merge-policies
 //       (the branch's configurations, `az repos policy list --branch`) or --policies (the PR's
-//       evaluations) allows. The body deletes the source branch (`deleteSourceBranch`; an
-//       archive branch has no further use) and transitions no work items. Refuses (exit 1,
+//       evaluations) allows. The body deletes the source branch only when it is an `archive/`
+//       branch (`deleteSourceBranch`; it has no further use), and transitions no work items. Refuses (exit 1,
 //       a `- not completing:` line) unless the repository is on Azure DevOps, `autoMerge` is
 //       on, the PR's head is still <sha>, its merge was computed against --target, no reviewer
 //       voted Reject or Waiting for author, every required reviewer approved, and the policies
@@ -201,9 +201,11 @@ export function isSafeBranch(name) {
  */
 const oneLine = clean
 
+const ARCHIVE_BRANCH = 'refs/heads/archive/'
+
 /**
- * The ids of open archive PRs from this repository's own branches: an `archive/` branch or a
- * title starting "Archive", never from a fork.
+ * The ids of open archive PRs from this repository's own `archive/` branches, never from a
+ * fork. A title alone never makes a PR an archive PR: any branch can be titled "Archive".
  * @param {unknown} input `az repos pr list -o json` output
  * @returns {number[]}
  */
@@ -213,9 +215,17 @@ export function findArchivePrs(input) {
   }
   return input
     .filter(x => x !== null && typeof x === 'object' && (x.forkSource === undefined || x.forkSource === null)
-      && (String(x.sourceRefName ?? '').startsWith('refs/heads/archive/') || /^Archive\b/.test(String(x.title ?? '')))
+      && isArchiveBranch(x.sourceRefName)
       && Number.isInteger(x.pullRequestId))
     .map(x => x.pullRequestId)
+}
+
+/**
+ * Is the ref an archive branch, `refs/heads/archive/<name>`?
+ * @param {unknown} ref
+ */
+function isArchiveBranch(ref) {
+  return typeof ref === 'string' && ref.startsWith(ARCHIVE_BRANCH) && ref.length > ARCHIVE_BRANCH.length
 }
 
 /** Merge statuses that mean Azure DevOps hasn't finished computing the PR's merge yet. */
@@ -614,7 +624,9 @@ export function completeBody({ commit, target, pr, policies, mergePolicies, bypa
     return merge
   }
   /** @type {Record<string, unknown>} */
-  const completionOptions = { deleteSourceBranch: true, transitionWorkItems: false, mergeStrategy: merge.strategy }
+  // Only an archive branch is deleted: it has no use once merged. Any other source branch is
+  // someone's, and is kept.
+  const completionOptions = { deleteSourceBranch: isArchiveBranch(pr.sourceRefName), transitionWorkItems: false, mergeStrategy: merge.strategy }
   if (message !== null) {
     completionOptions.mergeCommitMessage = message
   }

@@ -47,7 +47,8 @@ ado_scenario "$ahead"
 printf '[{"pullRequestId":3,"sourceRefName":"refs/heads/archive/a","forkSource":null},{"pullRequestId":4,"sourceRefName":"refs/heads/archive/b","forkSource":{"repository":{}}},{"pullRequestId":5,"sourceRefName":"refs/heads/feature","title":"Archive c"},{"pullRequestId":6,"sourceRefName":"refs/heads/feature","title":"Add x"}]' > "$AZ_FIX/list.json"
 echo '[]' > "$AZ_FIX/list.2.json"
 out="$(apr find --default main)" || fail "find"
-[ "$out" = "$(printf 'pr=3\npr=5')" ] || fail "find output: $out"
+# PR 5 is titled "Archive c" from a feature branch: a title alone never makes an archive PR.
+[ "$out" = "pr=3" ] || fail "find output: $out"
 grep -q '^repos pr list --org https://dev.azure.com/example --project My Project --repository repo --status active --target-branch main --top 1000' "$AZ_LOG" || { cat "$AZ_LOG"; fail "the list call"; }
 # Azure DevOps may cap a page below the --top asked for: the list past the first page must be
 # empty, or the list is cut short and nothing is printed.

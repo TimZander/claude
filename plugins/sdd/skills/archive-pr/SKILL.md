@@ -71,7 +71,7 @@ If the command fails, the settings are invalid: report its message and don't mer
    `refs/heads/<branch>`. origin can be a mirror that lags Azure DevOps, and git and `az` sign
    in separately. If the two differ, tell the owner both and stop.
 2. Fetch `<default>`, and check whether an archive PR is already open: a PR **from a branch of
-   this repository** (not a fork) whose branch starts with `archive/` or whose title starts with "Archive". If one
+   this repository** (not a fork) whose branch starts with `archive/` (a title alone never makes one). If one
    is open, go to Step 3 (3A on Azure DevOps) with it; never open a second. Never adopt a PR
    from a fork: its author controls its workflows. On Azure DevOps,
    `bash scripts/sdd/sdd-azure-pr.sh find --default '<default>'` lists them (`pr=<id>`, or

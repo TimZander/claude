@@ -66,10 +66,15 @@ internal() {
     exit 3
 }
 
-# Quotes command output: every line indented, workflow-command syntax (GitHub's `##[` and `::`,
-# Azure Pipelines' `##vso[` in any case) broken.
+# Breaks workflow-command syntax (GitHub's `##[` and `::`, Azure Pipelines' `##vso[` in any
+# case) in text that may come from the checked revision.
+neutralise() {
+    sed -e 's/##\[/#\\u0023[/g' -e 's/##\([vV][sS][oO]\)\[/#\\u0023\1[/g' -e 's/::/:\\u003a/g' -e "s/$(printf '\t')/ /g"
+}
+
+# Quotes command output: every line indented, workflow-command syntax broken.
 quote() {
-    sed -e 's/##\[/#\\u0023[/g' -e 's/##\([vV][sS][oO]\)\[/#\\u0023\1[/g' -e 's/::/:\\u003a/g' -e "s/$(printf '\t')/ /g" -e 's/^/  | /'
+    neutralise | sed -e 's/^/  | /'
 }
 
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || internal "$dir is not a git repository"
@@ -97,6 +102,10 @@ else
     [ -n "$rev" ] || rev="HEAD"
     commit="$(git -C "$root" rev-parse --verify --quiet --end-of-options "$rev^{commit}")" || internal "$rev is not a commit"
 fi
+# A git hook (pre-commit, say) sets GIT_INDEX_FILE to the user's index; --worktree has read it
+# above. From here on git works only in checkouts with indexes of their own, so it must never
+# be pointed at that one.
+unset GIT_INDEX_FILE
 [ -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ] \
     || internal "OpenSpec is not installed. Installing is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`"
 
@@ -175,7 +184,7 @@ if node "$SCRIPT_DIR/sdd-specs.mjs" check -C "$root" --cli-root "$root" --rev "$
     grep -E '^(- |base-pins: )' "$scratch/out" || true
 else
     grep -E '^(- |base-pins: )' "$scratch/out" || echo "base-pins: failure"
-    sed -n 's/^sdd-specs: /- /p' "$scratch/out"
+    sed -n 's/^sdd-specs: /- /p' "$scratch/out" | neutralise
     status=1
 fi
 
