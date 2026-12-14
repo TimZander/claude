@@ -452,7 +452,7 @@ while :; do
     if [ $status -eq 0 ]; then
         git -C "$ROOT" fetch -q --no-tags origin "+$SOURCE_REF:$HEAD_REF" 2> "$TMP/git.err" \
             || { say "cannot fetch $SOURCE_REF:"; quoted "$TMP/git.err"; finish failed; }
-        fetched="$(git -C "$ROOT" rev-parse --end-of-options "$HEAD_REF" 2> "$TMP/git.err")" \
+        fetched="$(git -C "$ROOT" rev-parse --verify --end-of-options "$HEAD_REF" 2> "$TMP/git.err")" \
             || { say "cannot read the fetched head:"; quoted "$TMP/git.err"; finish failed; }
         if [ "$fetched" != "$HEAD_SHA" ]; then
             # Azure DevOps updates the PR's head a little after a push: read it again.

@@ -69,4 +69,7 @@ eoo="$(grep -nE 'git .*(rev-parse|diff|ls-tree|cat-file|show|merge-base|worktree
 eoo="$eoo$(grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "$T"/*.mjs \
     | grep -vE -- "--end-of-options|--show-toplevel|--no-index" || true)"
 [ -z "$eoo" ] || { echo "$eoo"; fail "a git call takes a revision without --end-of-options"; }
+# Without --verify, rev-parse prints --end-of-options back as a line of its output.
+eoo="$(grep -nE "rev-parse( --quiet)? --end-of-options|'rev-parse', ('--quiet', )?'--end-of-options'" "$T"/*.sh "$T"/*.mjs || true)"
+[ -z "$eoo" ] || { echo "$eoo"; fail "rev-parse --end-of-options without --verify"; }
 pass "every git call given a revision from a variable has --end-of-options before it"

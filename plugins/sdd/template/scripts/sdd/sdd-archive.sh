@@ -347,7 +347,7 @@ EOF
         printf '%s\n' "$got" | sed '/^$/d' | head -n 3 | sed 's/^/  | /'
         return $((status ? 1 : 3))
     fi
-    want="$(git -C "$root" rev-parse --end-of-options "$result:openspec")"
+    want="$(git -C "$root" rev-parse --verify --end-of-options "$result:openspec")"
     if [ "$got" != "$want" ]; then
         echo "- re-running the archives on the base does not reproduce the result's openspec/:"
         git -C "$root" diff --stat --end-of-options "$got" "$want" 2>/dev/null | sed 's/^/  | /'
