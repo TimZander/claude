@@ -288,7 +288,8 @@ function checkLock() {
     }
   }
   const start = find('', OPENSPEC)
-  if (start === null) {
+  // Only a lock with its "packages" map is npm's; anything else (a placeholder `{}`) is left alone.
+  if (start === null && isObject(lock.packages)) {
     console.log(`warning: ${name} has no ${OPENSPEC}, which package.json now lists, so \`npm ci\` refuses the lock as out of sync with package.json: ${fix}`)
     return
   }
