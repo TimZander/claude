@@ -107,42 +107,46 @@ function older(a, b) {
 }
 
 if (mode === 'package') {
-  const deps = section(data, 'devDependencies')
-  const pinned = deps['@fission-ai/openspec']
-  ensure(deps, '@fission-ai/openspec', arg, 'devDependencies["@fission-ai/openspec"]')
-  // 1.14.1 turned "requirement text over 500 characters" from a note into a warning, which
-  // `validate --strict` fails, so a repository bumping from 1.14.0 can fail wholesale.
-  const have = version(pinned)
-  if (pinned !== undefined && pinned !== arg && have !== null && older(have, [1, 14, 1]) && !older(version(arg) ?? [0, 0, 0], [1, 14, 1])) {
-    console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
-  }
-  const scripts = section(data, 'scripts')
-  // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
-  // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
-  // any other value is the repository's own, and kept.
-  for (const [key, script, label] of [
-    ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
-    ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
-    ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
-  ]) {
-    const value = `node scripts/sdd/bash.mjs ${script}`
-    if (scripts[key] === `bash ${script}`) {
-      scripts[key] = value
-      console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+  const deps = field(data, 'devDependencies', 'devDependencies', `devDependencies["${OPENSPEC}"]`)
+  if (deps !== null) {
+    const pinned = deps['@fission-ai/openspec']
+    ensure(deps, '@fission-ai/openspec', arg, 'devDependencies["@fission-ai/openspec"]')
+    // 1.14.1 turned "requirement text over 500 characters" from a note into a warning, which
+    // `validate --strict` fails, so a repository bumping from 1.14.0 can fail wholesale.
+    const have = version(pinned)
+    if (pinned !== undefined && pinned !== arg && have !== null && older(have, [1, 14, 1]) && !older(version(arg) ?? [0, 0, 0], [1, 14, 1])) {
+      console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
     }
-    ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
   }
-  ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
-  // Before 0.5.1 sdd added a `prepare` script that ran setup-agent-skills.mjs, and so the
-  // OpenSpec CLI, on every plain `npm install`. Only the exact value it wrote is removed; a
-  // repository's own value that runs it is kept, with a warning.
-  if (scripts.prepare === OLD_PREPARE) {
-    delete scripts.prepare
-    console.log(`removed scripts.prepare (${OLD_PREPARE}): a plain \`npm install\` ran OpenSpec through it; installing is a person's step, which runs the skill setup itself`)
-  }
-  for (const key of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish']) {
-    if (typeof scripts[key] === 'string' && scripts[key].includes('setup-agent-skills.mjs')) {
-      console.log(`warning: scripts.${key} is ${JSON.stringify(scripts[key])}, kept (it runs setup-agent-skills.mjs, and so OpenSpec, on every plain \`npm install\`; sdd's install step runs the skill setup itself)`)
+  const scripts = field(data, 'scripts', 'scripts', "sdd's spec scripts")
+  if (scripts !== null) {
+    // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
+    // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
+    // any other value is the repository's own, and kept.
+    for (const [key, script, label] of [
+      ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
+      ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
+      ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
+    ]) {
+      const value = `node scripts/sdd/bash.mjs ${script}`
+      if (scripts[key] === `bash ${script}`) {
+        scripts[key] = value
+        console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+      }
+      ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
+    }
+    ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
+    // Before 0.5.1 sdd added a `prepare` script that ran setup-agent-skills.mjs, and so the
+    // OpenSpec CLI, on every plain `npm install`. Only the exact value it wrote is removed; a
+    // repository's own value that runs it is kept, with a warning.
+    if (scripts.prepare === OLD_PREPARE) {
+      delete scripts.prepare
+      console.log(`removed scripts.prepare (${OLD_PREPARE}): a plain \`npm install\` ran OpenSpec through it; installing is a person's step, which runs the skill setup itself`)
+    }
+    for (const key of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish']) {
+      if (typeof scripts[key] === 'string' && scripts[key].includes('setup-agent-skills.mjs')) {
+        console.log(`warning: scripts.${key} is ${JSON.stringify(scripts[key])}, kept (it runs setup-agent-skills.mjs, and so OpenSpec, on every plain \`npm install\`; sdd's install step runs the skill setup itself)`)
+      }
     }
   }
   const overrides = field(data, 'overrides', 'overrides', OVERRIDE)
@@ -170,10 +174,18 @@ if (mode === 'package') {
   checkLock()
   process.exit(0)
 } else {
-  ensure(section(data, 'env'), 'OPENSPEC_TELEMETRY', '0', 'env.OPENSPEC_TELEMETRY')
-  ensure(section(data, 'extraKnownMarketplaces'), 'tzander-skills',
-    { source: { source: 'github', repo: arg } }, 'extraKnownMarketplaces["tzander-skills"]')
-  ensure(section(data, 'enabledPlugins'), 'sdd@tzander-skills', true, 'enabledPlugins["sdd@tzander-skills"]')
+  const env = field(data, 'env', 'env', 'env.OPENSPEC_TELEMETRY')
+  if (env !== null) {
+    ensure(env, 'OPENSPEC_TELEMETRY', '0', 'env.OPENSPEC_TELEMETRY')
+  }
+  const markets = field(data, 'extraKnownMarketplaces', 'extraKnownMarketplaces', 'extraKnownMarketplaces["tzander-skills"]')
+  if (markets !== null) {
+    ensure(markets, 'tzander-skills', { source: { source: 'github', repo: arg } }, 'extraKnownMarketplaces["tzander-skills"]')
+  }
+  const plugins = field(data, 'enabledPlugins', 'enabledPlugins', 'enabledPlugins["sdd@tzander-skills"]')
+  if (plugins !== null) {
+    ensure(plugins, 'sdd@tzander-skills', true, 'enabledPlugins["sdd@tzander-skills"]')
+  }
 
   removeOldSessionHook(data)
 }
@@ -245,7 +257,7 @@ function checkLock() {
   if (name === undefined) {
     return
   }
-  const fix = 'regenerate it with `npm install --package-lock-only --ignore-scripts` (it installs nothing and runs no scripts) and commit it'
+  const fix = 'regenerate it with npm 8.3 or later (older npm ignores overrides) by running `npm install --package-lock-only --ignore-scripts`, which installs nothing and runs no scripts, and commit it'
   let lock
   try {
     lock = JSON.parse(readFileSync(join(dir, name), 'utf8'))
@@ -264,7 +276,9 @@ function checkLock() {
     for (;;) {
       const path = base === '' ? `node_modules/${dep}` : `${base}/node_modules/${dep}`
       if (isObject(packages[path])) {
-        return path
+        // A linked package (a workspace, a file: dependency) lives at its "resolved" path.
+        const target = packages[path].link === true ? packages[path].resolved : undefined
+        return typeof target === 'string' && isObject(packages[target]) ? target : path
       }
       if (base === '') {
         return null
@@ -274,6 +288,10 @@ function checkLock() {
     }
   }
   const start = find('', OPENSPEC)
+  if (start === null) {
+    console.log(`warning: ${name} has no ${OPENSPEC}, which package.json now lists, so \`npm ci\` refuses the lock as out of sync with package.json: ${fix}`)
+    return
+  }
   const seen = new Set(start === null ? [] : [start])
   const queue = [...seen]
   const stale = []

@@ -209,7 +209,24 @@ echo '{"name":"x","overrides":{"@fission-ai/openspec":"1.14.1"}}' > "$rn/package
 out="$(bash "$INIT" --repo "$rn" --no-install)"
 printf '%s\n' "$out" | grep -qF 'warning: overrides["@fission-ai/openspec"] is "1.14.1", kept (not an object' || { echo "$out"; fail "a string OpenSpec override not warned about"; }
 grep -q '"@fission-ai/openspec": "1.14.1"' "$rn/package.json" || fail "a string OpenSpec override was replaced"
-pass "init keeps a non-object engines or overrides, with a warning"
+# The same for devDependencies, scripts and the settings keys, through the JSON helper.
+echo '{"name":"x","devDependencies":"none","scripts":["build"]}' > "$rn/package.json"
+out="$(node "$SCRIPT_DIR/sdd-init-json.mjs" package "$rn/package.json" 1.14.1)"
+printf '%s\n' "$out" | grep -qF 'warning: devDependencies is "none", kept (not an object' || { echo "$out"; fail "a string devDependencies not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: scripts is ["build"], kept (not an object' || { echo "$out"; fail "an array scripts not warned about"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (p.devDependencies !== "none") throw "devDependencies " + JSON.stringify(p.devDependencies)
+  if (JSON.stringify(p.scripts) !== JSON.stringify(["build"])) throw "scripts " + JSON.stringify(p.scripts)
+' "$rn" || fail "a non-object devDependencies or scripts was replaced"
+mkdir -p "$rn/.claude"
+echo '{"env":"x","extraKnownMarketplaces":[],"enabledPlugins":"all"}' > "$rn/.claude/settings.json"
+out="$(node "$SCRIPT_DIR/sdd-init-json.mjs" settings "$rn/.claude/settings.json" TimZander/claude)"
+for k in 'env is "x"' 'extraKnownMarketplaces is []' 'enabledPlugins is "all"'; do
+    printf '%s\n' "$out" | grep -qF "warning: $k, kept (not an object" || { echo "$out"; fail "a non-object settings key not warned about: $k"; }
+done
+grep -qF '"enabledPlugins": "all"' "$rn/.claude/settings.json" || fail "a non-object settings key was replaced"
+pass "init keeps a non-object engines, overrides, devDependencies, scripts or settings key, with a warning"
 
 # --- sdd-init: overrides cross-spawn under OpenSpec only ---------------------------------
 rx="$(fresh_repo)"
@@ -269,6 +286,13 @@ echo '{"lockfileVersion":1,"dependencies":{"cross-spawn":{"version":"7.0.6"}}}' 
 lockcheck | grep -qF 'warning: package-lock.json is lockfileVersion 1, which has no "packages" to check its cross-spawn' || { lockcheck; fail "a lockfileVersion 1 lock not reported"; }
 echo '{"lockfileVersion":3,' > "$rl/package-lock.json"
 lockcheck | grep -qF 'warning: cannot read package-lock.json (' || { lockcheck; fail "an unreadable lock not reported"; }
+# A lock that doesn't list OpenSpec yet (--no-install on a repo with its own lock) is out of
+# sync for npm ci; a linked OpenSpec is followed to where it lives.
+echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/left-pad":{"version":"1.3.0"}}}' > "$rl/package-lock.json"
+lockcheck | grep -qF 'warning: package-lock.json has no @fission-ai/openspec, which package.json now lists, so `npm ci` refuses the lock' || { lockcheck; fail "a lock without OpenSpec not reported"; }
+lockcheck | grep -qF 'npm 8.3 or later' || { lockcheck; fail "the fix doesn't name the npm that applies overrides"; }
+echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/@fission-ai/openspec":{"resolved":"vendor/openspec","link":true},"vendor/openspec":{"version":"1.14.1","dependencies":{"cross-spawn":"7.0.6"}},"node_modules/cross-spawn":{"version":"7.0.6"}}}' > "$rl/package-lock.json"
+lockcheck | grep -qF 'cross-spawn 7.0.6 at node_modules/cross-spawn,' || { lockcheck; fail "a linked OpenSpec not followed"; }
 # The repository's own value for the override: package mode warned, so the lock isn't judged.
 echo '{"name":"x","overrides":{"@fission-ai/openspec":{"cross-spawn":"7.0.6"}}}' > "$rl/package.json"
 lock_with package-lock.json '"node_modules/cross-spawn":{"version":"7.0.6"}'
