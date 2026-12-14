@@ -15,7 +15,7 @@
 #    `--ignore-scripts` keeps dependencies' install scripts from running, and nothing more: it
 #    doesn't make an unreviewed lock file safe. The lock decides what package `OpenSpec` is,
 #    and step 1 then runs it, and this script itself comes from the checkout. So run it only on
-#    a checkout whose package.json, package-lock.json, .npmrc and scripts/sdd/ you have read.
+#    a checkout whose package.json, package-lock.json, scripts/sdd/ and any .npmrc you have read.
 # 2. Prints the repository's sdd state, one `sdd:` line each: active changes waiting to be
 #    archived, and whether learning mode is on.
 #

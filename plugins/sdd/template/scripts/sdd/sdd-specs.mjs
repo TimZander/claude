@@ -100,7 +100,7 @@ function item(text) {
 export async function loadParser(cliRoot) {
   const dist = join(cliRoot, 'node_modules', '@fission-ai', 'openspec', 'dist')
   if (!existsSync(dist)) {
-    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)`)
+    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\` there`)
   }
   let blocks, tasks
   try {
@@ -258,7 +258,7 @@ export class Tree {
     }
     const entries = new Map()
     if (this.ref !== undefined) {
-      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', this.ref, '--', 'openspec'])
+      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, '--', 'openspec'])
       for (const line of out.split('\0').filter(x => x !== '')) {
         entries.set(line.slice(line.indexOf('\t') + 1), line.split(' ')[0])
       }
@@ -303,7 +303,7 @@ export class Tree {
       return null
     }
     if (this.ref !== undefined) {
-      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', `${this.ref}:${path}`]).toString('utf8')
+      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', '--end-of-options', `${this.ref}:${path}`]).toString('utf8')
     }
     return readFileSync(join(/** @type {string} */ (this.dir), path), 'utf8')
   }
@@ -585,7 +585,7 @@ function describeOpenTasks(open) {
 function openspec(cliRoot, cwd, args) {
   const bin = join(cliRoot, 'node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js')
   if (!existsSync(bin)) {
-    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` there (README: Installing the pinned OpenSpec CLI)`)
+    throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Installing is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\` there`)
   }
   const run = spawnSync(process.execPath, [bin, ...args], {
     cwd, env: childEnv(), encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
@@ -608,7 +608,7 @@ function withWorktree(repo, ref, fn) {
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', dir, ref])
+    git(repo, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
     try {
@@ -634,7 +634,7 @@ function withWorktree(repo, ref, fn) {
 /** @param {string} repo @param {string} rev */
 function commit(repo, rev) {
   try {
-    return git(repo, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).trim()
+    return git(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`]).trim()
   } catch {
     throw new InternalError(`${rev} is not a commit`)
   }
@@ -731,7 +731,7 @@ function loadPair(env, baseRev, resultRev) {
   const resultSha = commit(env.repo, resultRev)
   const base = new Tree({ repo: env.repo, ref: baseSha })
   const result = new Tree({ repo: env.repo, ref: resultSha })
-  const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', baseSha, resultSha]).split('\0').filter(x => x !== '')
+  const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', baseSha, resultSha]).split('\0').filter(x => x !== '')
   const baseActive = new Set(base.activeChanges())
   const rule = env.config.changeNames
   const unsafe = result.specialEntries().map(x => `symbolic link or submodule: ${x}`)
@@ -1001,7 +1001,7 @@ async function cmdSpecDiff(env, baseRev, resultRev, out) {
   if (p.unsafe.length > 0) {
     return done('failure', `${HEADER}\n\nThis PR has unsafe OpenSpec content, so no diff is shown.`, p.unsafe)
   }
-  if (git(env.repo, ['ls-tree', '--name-only', p.resultSha, 'node_modules']).trim() !== '') {
+  if (git(env.repo, ['ls-tree', '--name-only', '--end-of-options', p.resultSha, 'node_modules']).trim() !== '') {
     return done('failure', `${HEADER}\n\nThis PR tracks \`node_modules/\`, so no diff is shown.`, ['the result tracks node_modules/'])
   }
   const active = p.result.activeChanges()

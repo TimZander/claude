@@ -28,6 +28,13 @@ mkdir -p "$rnc/openspec/changes/archive" && git -C "$rnc" mv openspec/changes/x 
 git -C "$rnc" commit -q -m arc
 expect_exit 3 bash "$rnc/scripts/sdd/sdd-archive.sh" verify -C "$rnc" --base main --result arc
 [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || fail "internal error without a verdict line"
+# A --base or --result that looks like an option is refused as not a commit, and writes nothing.
+for arg in --base --result; do
+    other=--result; [ "$arg" = --result ] && other=--base
+    expect_exit 3 bash "$rnc/scripts/sdd/sdd-archive.sh" verify -C "$rnc" "$arg" "--output=$TMP_ROOT/verify-written" "$other" main
+    grep -q "${arg#--} is not a commit" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "verify $arg --output= not refused"; }
+done
+[ ! -e "$TMP_ROOT/verify-written" ] || fail "verify --base --output= wrote a file"
 pass "verify prints a failure verdict when it can't run"
 
 # Fix 5: the right archive folder is renamed when names overlap.

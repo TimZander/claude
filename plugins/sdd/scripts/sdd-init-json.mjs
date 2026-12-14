@@ -1,26 +1,45 @@
 // JSON edits for sdd-init.sh. Adds what is missing and never overwrites a value the repo
-// already set: a different value is reported as a warning for the owner to reconcile. The
-// exceptions undo what sdd itself wrote before: an npm script still holding the
-// `bash scripts/sdd/...` value of sdd before 0.4.7 is moved to `node scripts/sdd/bash.mjs ...`
-// (printed as `updated ...`), and the SessionStart hook sdd added to .claude/settings.json
-// before 0.5.0 is removed (printed as `removed ...`).
+// already set: a different value, or a non-object where sdd adds a key, is reported as a
+// warning for the owner to reconcile. The exceptions undo what sdd itself wrote before: an npm
+// script still holding the `bash scripts/sdd/...` value of sdd before 0.4.7 is moved to
+// `node scripts/sdd/bash.mjs ...` (printed as `updated ...`), the `prepare` script it added
+// before 0.5.1 is removed, and so is the SessionStart hook it added to .claude/settings.json
+// before 0.5.0 (both printed as `removed ...`).
 //
 //   node sdd-init-json.mjs package  <package.json>  <openspec-version> [<host> [explicit|detected]]
 //       Records "sdd": { "host": <host> } for azure-devops, and for any host given explicitly
 //       (--host), so a later run without --host keeps it. github found by default isn't written.
 //   node sdd-init-json.mjs settings <settings.json> <marketplace-repo>
+//   node sdd-init-json.mjs lock     <package.json>
+//       Reads only: warns when the lock file beside it (npm-shrinkwrap.json, else
+//       package-lock.json) gives OpenSpec a cross-spawn that sdd's override replaces, which
+//       `npm ci` refuses as out of sync, or can't be checked.
 //
 // Prints one line per edit (`added ...`, `updated ...`, `removed ...`) or conflict (`warning: ...`).
 // Exit status: 0 done, 2 usage error, 3 the file is not valid JSON.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const [mode, file, arg, host = 'github', how = 'detected'] = process.argv.slice(2)
 // The SessionStart command sdd wrote into .claude/settings.json before 0.5.0 (removed below).
 const OLD_SESSION_HOOK = 'bash "$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh"'
-if (!['package', 'settings'].includes(mode) || !file || !arg || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
+// The `prepare` script sdd wrote into package.json before 0.5.1 (removed below).
+const OLD_PREPARE = 'node scripts/sdd/setup-agent-skills.mjs'
+// cross-spawn at least 7.1.1 under OpenSpec: 1.14.1 pins 7.0.6, which has Windows command- and
+// argument-injection advisories (GHSA-ghv9-86vm-4v8m, critical; GHSA-m6qr-m48x-3xhh;
+// GHSA-w3gc-668g-rf8f) fixed in 7.1.1. An override, not an OpenSpec bump: the scripts read
+// OpenSpec's dist/ files, which a major version may move. Scoped to OpenSpec, so the
+// repository's own cross-spawn (a direct dependency would make a global override fail with
+// EOVERRIDE) and its other dependencies' are left alone.
+const OPENSPEC = '@fission-ai/openspec'
+const CROSS_SPAWN = '^7.1.1'
+const OVERRIDE = `overrides["${OPENSPEC}"]["cross-spawn"]`
+// The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
+const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
+if (!['package', 'settings', 'lock'].includes(mode) || !file || (mode !== 'lock' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
+  console.error('       sdd-init-json.mjs lock <package.json>')
   process.exit(2)
 }
 
@@ -56,6 +75,22 @@ function section(obj, key) {
   return obj[key]
 }
 
+function isObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// obj[key] as an object to add to, created when absent; null, with a warning, when the repo set
+// it to something else (a string, an array), which is kept.
+function field(obj, key, label, adding) {
+  if (!(key in obj)) {
+    obj[key] = {}
+  } else if (!isObject(obj[key])) {
+    console.log(`warning: ${label} is ${JSON.stringify(obj[key])}, kept (not an object, so sdd did not add ${adding})`)
+    return null
+  }
+  return obj[key]
+}
+
 // x.y.z as numbers, or null for anything else (a range, a tag).
 function version(text) {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(text))
@@ -72,33 +107,59 @@ function older(a, b) {
 }
 
 if (mode === 'package') {
-  const deps = section(data, 'devDependencies')
-  const pinned = deps['@fission-ai/openspec']
-  ensure(deps, '@fission-ai/openspec', arg, 'devDependencies["@fission-ai/openspec"]')
-  // 1.14.1 turned "requirement text over 500 characters" from a note into a warning, which
-  // `validate --strict` fails, so a repository bumping from 1.14.0 can fail wholesale.
-  const have = version(pinned)
-  if (pinned !== undefined && pinned !== arg && have !== null && older(have, [1, 14, 1]) && !older(version(arg) ?? [0, 0, 0], [1, 14, 1])) {
-    console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
-  }
-  const scripts = section(data, 'scripts')
-  // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
-  // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
-  // any other value is the repository's own, and kept.
-  for (const [key, script, label] of [
-    ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
-    ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
-    ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
-  ]) {
-    const value = `node scripts/sdd/bash.mjs ${script}`
-    if (scripts[key] === `bash ${script}`) {
-      scripts[key] = value
-      console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+  const deps = field(data, 'devDependencies', 'devDependencies', `devDependencies["${OPENSPEC}"]`)
+  if (deps !== null) {
+    const pinned = deps['@fission-ai/openspec']
+    ensure(deps, '@fission-ai/openspec', arg, 'devDependencies["@fission-ai/openspec"]')
+    // 1.14.1 turned "requirement text over 500 characters" from a note into a warning, which
+    // `validate --strict` fails, so a repository bumping from 1.14.0 can fail wholesale.
+    const have = version(pinned)
+    if (pinned !== undefined && pinned !== arg && have !== null && older(have, [1, 14, 1]) && !older(version(arg) ?? [0, 0, 0], [1, 14, 1])) {
+      console.log(`warning: before bumping OpenSpec past ${pinned}: from 1.14.1, \`validate --strict\` fails any requirement whose text is over 500 characters (${pinned} only notes it). Split long requirements first (move examples and edge cases into scenarios), then bump in its own PR`)
     }
-    ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
   }
-  ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
-  ensure(scripts, 'prepare', 'node scripts/sdd/setup-agent-skills.mjs', 'scripts.prepare')
+  const scripts = field(data, 'scripts', 'scripts', "sdd's spec scripts")
+  if (scripts !== null) {
+    // Through bash.mjs, which finds Git Bash on Windows: npm runs scripts with cmd.exe there,
+    // where a bare `bash` is missing or WSL's. A value sdd itself wrote before 0.4.7 is updated;
+    // any other value is the repository's own, and kept.
+    for (const [key, script, label] of [
+      ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
+      ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
+      ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
+    ]) {
+      const value = `node scripts/sdd/bash.mjs ${script}`
+      if (scripts[key] === `bash ${script}`) {
+        scripts[key] = value
+        console.log(`updated ${label} (runs through scripts/sdd/bash.mjs, so it works from cmd.exe on Windows)`)
+      }
+      ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
+    }
+    ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
+    // Before 0.5.1 sdd added a `prepare` script that ran setup-agent-skills.mjs, and so the
+    // OpenSpec CLI, on every plain `npm install`. Only the exact value it wrote is removed; a
+    // repository's own value that runs it is kept, with a warning.
+    if (scripts.prepare === OLD_PREPARE) {
+      delete scripts.prepare
+      console.log(`removed scripts.prepare (${OLD_PREPARE}): a plain \`npm install\` ran OpenSpec through it; installing is a person's step, which runs the skill setup itself`)
+    }
+    for (const key of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish']) {
+      if (typeof scripts[key] === 'string' && scripts[key].includes('setup-agent-skills.mjs')) {
+        console.log(`warning: scripts.${key} is ${JSON.stringify(scripts[key])}, kept (it runs setup-agent-skills.mjs, and so OpenSpec, on every plain \`npm install\`; sdd's install step runs the skill setup itself)`)
+      }
+    }
+  }
+  const overrides = field(data, 'overrides', 'overrides', OVERRIDE)
+  const scoped = overrides === null ? null : field(overrides, OPENSPEC, `overrides["${OPENSPEC}"]`, OVERRIDE)
+  if (scoped !== null) {
+    ensure(scoped, 'cross-spawn', CROSS_SPAWN, OVERRIDE,
+      '; OpenSpec 1.14.1 pins cross-spawn 7.0.6, which has Windows command- and argument-injection advisories fixed in 7.1.1')
+  }
+  // The pinned OpenSpec CLI's @inquirer/* dependencies need one of these.
+  const engines = field(data, 'engines', 'engines', 'engines.node')
+  if (engines !== null) {
+    ensure(engines, 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's @inquirer/* dependencies need it")
+  }
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a
   // host given with --host, so a later run doesn't detect it away. GitHub found by default is
   // the default, and isn't written. A non-object "sdd" is left for sdd-config to report.
@@ -109,11 +170,22 @@ if (mode === 'package') {
       console.log('warning: package.json "sdd" is not an object, so sdd.host was not recorded')
     }
   }
+} else if (mode === 'lock') {
+  checkLock()
+  process.exit(0)
 } else {
-  ensure(section(data, 'env'), 'OPENSPEC_TELEMETRY', '0', 'env.OPENSPEC_TELEMETRY')
-  ensure(section(data, 'extraKnownMarketplaces'), 'tzander-skills',
-    { source: { source: 'github', repo: arg } }, 'extraKnownMarketplaces["tzander-skills"]')
-  ensure(section(data, 'enabledPlugins'), 'sdd@tzander-skills', true, 'enabledPlugins["sdd@tzander-skills"]')
+  const env = field(data, 'env', 'env', 'env.OPENSPEC_TELEMETRY')
+  if (env !== null) {
+    ensure(env, 'OPENSPEC_TELEMETRY', '0', 'env.OPENSPEC_TELEMETRY')
+  }
+  const markets = field(data, 'extraKnownMarketplaces', 'extraKnownMarketplaces', 'extraKnownMarketplaces["tzander-skills"]')
+  if (markets !== null) {
+    ensure(markets, 'tzander-skills', { source: { source: 'github', repo: arg } }, 'extraKnownMarketplaces["tzander-skills"]')
+  }
+  const plugins = field(data, 'enabledPlugins', 'enabledPlugins', 'enabledPlugins["sdd@tzander-skills"]')
+  if (plugins !== null) {
+    ensure(plugins, 'sdd@tzander-skills', true, 'enabledPlugins["sdd@tzander-skills"]')
+  }
 
   removeOldSessionHook(data)
 }
@@ -163,6 +235,84 @@ function removeOldSessionHook(settings) {
     delete settings.hooks
   }
   console.log('removed hooks.SessionStart (scripts/sdd/session-start.sh): the sdd plugin\'s own hook reports the repository\'s state now, and runs nothing from the checkout')
+}
+
+// Whether a lock-file version is one the override accepts: a plain 7.x.y of at least 7.1.1.
+function overrideAccepts(text) {
+  const m = /^7\.(\d+)\.(\d+)$/.exec(String(text))
+  return m !== null && (Number(m[1]) > 1 || (Number(m[1]) === 1 && Number(m[2]) >= 1))
+}
+
+// Warns when the lock gives OpenSpec, or anything under it, a cross-spawn the override replaces:
+// `npm ci` then refuses the lock as out of sync with package.json. Silent when the repository
+// set its own value for the override (package mode warned about that) or has no lock (sdd-init
+// warns about that itself).
+function checkLock() {
+  const value = isObject(data.overrides) && isObject(data.overrides[OPENSPEC]) ? data.overrides[OPENSPEC]['cross-spawn'] : undefined
+  if (value !== CROSS_SPAWN) {
+    return
+  }
+  const dir = dirname(file)
+  const name = ['npm-shrinkwrap.json', 'package-lock.json'].find(x => existsSync(join(dir, x)))
+  if (name === undefined) {
+    return
+  }
+  const fix = 'regenerate it with npm 8.3 or later (older npm ignores overrides) by running `npm install --package-lock-only --ignore-scripts`, which installs nothing and runs no scripts, and commit it'
+  let lock
+  try {
+    lock = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+  } catch (error) {
+    console.log(`warning: cannot read ${name} (${error.message}), so its cross-spawn was not checked against ${OVERRIDE} (${CROSS_SPAWN})`)
+    return
+  }
+  if (isObject(lock) && typeof lock.lockfileVersion === 'number' && lock.lockfileVersion < 2) {
+    console.log(`warning: ${name} is lockfileVersion ${lock.lockfileVersion}, which has no "packages" to check its cross-spawn against ${OVERRIDE} (${CROSS_SPAWN}): ${fix}`)
+    return
+  }
+  const packages = isObject(lock) && isObject(lock.packages) ? lock.packages : {}
+  // Node's lookup: <from>/node_modules/<dep>, then each enclosing node_modules up to the root.
+  const find = (from, dep) => {
+    let base = from
+    for (;;) {
+      const path = base === '' ? `node_modules/${dep}` : `${base}/node_modules/${dep}`
+      if (isObject(packages[path])) {
+        // A linked package (a workspace, a file: dependency) lives at its "resolved" path.
+        const target = packages[path].link === true ? packages[path].resolved : undefined
+        return typeof target === 'string' && isObject(packages[target]) ? target : path
+      }
+      if (base === '') {
+        return null
+      }
+      const i = base.lastIndexOf('/node_modules/')
+      base = i < 0 ? '' : base.slice(0, i)
+    }
+  }
+  const start = find('', OPENSPEC)
+  // Only a lock with its "packages" map is npm's; anything else (a placeholder `{}`) is left alone.
+  if (start === null && isObject(lock.packages)) {
+    console.log(`warning: ${name} has no ${OPENSPEC}, which package.json now lists, so \`npm ci\` refuses the lock as out of sync with package.json: ${fix}`)
+    return
+  }
+  const seen = new Set(start === null ? [] : [start])
+  const queue = [...seen]
+  const stale = []
+  while (queue.length > 0) {
+    const path = queue.shift()
+    const entry = packages[path]
+    if (path.endsWith('node_modules/cross-spawn') && !overrideAccepts(entry.version)) {
+      stale.push(`${entry.version ?? '(no version)'} at ${path}`)
+    }
+    for (const dep of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+      const found = find(path, dep)
+      if (found !== null && !seen.has(found)) {
+        seen.add(found)
+        queue.push(found)
+      }
+    }
+  }
+  if (stale.length > 0) {
+    console.log(`warning: ${name} gives OpenSpec cross-spawn ${stale.join(', ')}, which ${OVERRIDE} (${CROSS_SPAWN}) replaces, so \`npm ci\` refuses the lock: ${fix}`)
+  }
 }
 
 const out = JSON.stringify(data, null, 2) + '\n'

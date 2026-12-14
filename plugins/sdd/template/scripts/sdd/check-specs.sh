@@ -79,9 +79,12 @@ if [ $worktree -eq 1 ]; then
     rev="the working tree"
     index="$(mktemp)"
     real_index="$(git -C "$root" rev-parse --git-path index)"
-    case "$real_index" in /*) ;; *) real_index="$root/$real_index" ;; esac
+    # Relative in the main worktree; absolute in a linked one, which on Windows is C:/...
+    case "$real_index" in /* | [A-Za-z]:[\\/]*) ;; *) real_index="$root/$real_index" ;; esac
     if [ -f "$real_index" ]; then cp "$real_index" "$index"; else rm -f "$index"; fi
-    tree="$(cd "$root" && GIT_INDEX_FILE="$index" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$index" git write-tree)" \
+    # No fsmonitor hook either: it is a command from the repository's config.
+    tree="$(cd "$root" && GIT_INDEX_FILE="$index" git -c core.fsmonitor=false add -A . >/dev/null 2>&1 \
+        && GIT_INDEX_FILE="$index" git -c core.fsmonitor=false write-tree)" \
         || { rm -f "$index"; internal "cannot read the working tree"; }
     rm -f "$index"
     parent=""
@@ -92,12 +95,12 @@ if [ $worktree -eq 1 ]; then
         || internal "cannot read the working tree"
 else
     [ -n "$rev" ] || rev="HEAD"
-    commit="$(git -C "$root" rev-parse --verify --quiet "$rev^{commit}")" || internal "$rev is not a commit"
+    commit="$(git -C "$root" rev-parse --verify --quiet --end-of-options "$rev^{commit}")" || internal "$rev is not a commit"
 fi
 [ -f "$root/node_modules/@fission-ai/openspec/bin/openspec.js" ] \
-    || internal "OpenSpec is not installed. Installing is a person's decision, once they have read the branch's package.json, package-lock.json, .npmrc and scripts/sdd/: \`npm ci --ignore-scripts --include=dev\` (README: Installing the pinned OpenSpec CLI)"
+    || internal "OpenSpec is not installed. Installing is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`"
 
-if [ -n "$(git -C "$root" ls-tree --name-only "$commit" node_modules)" ]; then
+if [ -n "$(git -C "$root" ls-tree --name-only --end-of-options "$commit" node_modules)" ]; then
     echo "- $rev tracks node_modules/: refusing to check it"
     echo "spec-validate: failure"
     echo "archived-specs: failure"
@@ -113,7 +116,7 @@ cleanup() {
     rm -rf "$scratch"
 }
 trap cleanup EXIT
-git -C "$root" worktree add -q --detach "$checkout" "$commit" >/dev/null 2>&1 \
+git -C "$root" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add -q --detach --end-of-options "$checkout" "$commit" >/dev/null 2>&1 \
     || internal "cannot check out $rev"
 
 cli() {

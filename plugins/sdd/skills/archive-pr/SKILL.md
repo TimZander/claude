@@ -1,14 +1,16 @@
 ---
 name: archive-pr
-description: Archive the active OpenSpec changes in their own PR and merge it once it is shown to be mechanical (on GitHub or Azure DevOps). Use before starting new work when openspec/changes/ holds an active change, or right after a change's PR merges.
+description: Archive the active OpenSpec changes in their own PR and merge it, within the repository's branch protection, once it is shown to be mechanical (on GitHub or Azure DevOps). Use before starting new work when openspec/changes/ holds an active change, or right after a change's PR merges.
 argument-hint: "[--no-merge]"
 ---
 
 # Archive PR
 
 A change is archived after its PR merges, in a PR that holds only `openspec archive` output.
-Such a PR merges without review once it is shown to be mechanical against the current tip of
-the default branch. The scripts do the work; you decide and report.
+Such a PR needs no code review once it is verified mechanical against the current tip of the
+default branch; the repository's own branch protection and policies still apply, required
+approvals included, unless `archiveBypassReviewers` lets an Azure DevOps archive PR complete
+past a minimum-reviewer count. The scripts do the work; you decide and report.
 
 How it is shown depends on the host (`host` below):
 - **GitHub:** the `sdd-checks` job shows `archive-mechanical: success`, any extra verdicts the
@@ -147,8 +149,9 @@ If the command fails, the settings are invalid: report its message and don't mer
 6. If every verdict is `success`, the base is the current tip and your re-run passed, merge the
    PR **pinned to the head commit you verified** (the merge API's `sha`, or
    `gh pr merge --match-head-commit <sha>`), so a push after your checks makes the merge fail
-   instead of merging unchecked commits. Merge without waiting for other jobs or review, unless `--no-merge` was given, `autoMerge` is
-   `false`, or the user asked to merge themselves.
+   instead of merging unchecked commits. Merge without waiting for other jobs or a code review
+   (branch protection still applies, and a merge it blocks is reported, not forced), unless
+   `--no-merge` was given, `autoMerge` is `false`, or the user asked to merge themselves.
 7. Otherwise don't merge: report the lines above each verdict that failed. The owner reviews the
    PR.
 

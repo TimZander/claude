@@ -26,6 +26,22 @@ grep -q 'sdd.pinz is not an sdd setting' "$TMP_ROOT/out" || fail "unknown settin
 expect_exit 3 bash "$rn/scripts/sdd/sdd-archive.sh" active -C "$rn"
 echo '{"sdd":{"tools":["claude","opencode"]}}' > "$rn/package.json"
 : > "$TMP_ROOT/init.log"
-CI= STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills"
+CI= TF_BUILD= STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills"
 grep -qx 'init --tools claude,opencode --no-animation' "$TMP_ROOT/init.log" || { cat "$TMP_ROOT/init.log"; fail "tools not read from package.json"; }
-pass "settings: a stricter change-name rule, a name with a line break, unknown keys, agent tools"
+# Skipped in CI: GitHub Actions and most CIs set CI, Azure Pipelines sets TF_BUILD=True.
+for ci in "CI=true TF_BUILD=" "CI=1 TF_BUILD=" "CI= TF_BUILD=True" "CI=false TF_BUILD=True"; do
+    : > "$TMP_ROOT/init.log"
+    said="$(env $ci STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs")" || fail "setup-agent-skills with $ci"
+    [ ! -s "$TMP_ROOT/init.log" ] || fail "setup-agent-skills ran OpenSpec with $ci"
+    printf '%s\n' "$said" | grep -Eqx 'setup-agent-skills: skipped: (CI|TF_BUILD) is set \(CI\)' || { echo "$said"; fail "setup-agent-skills skipped silently with $ci"; }
+done
+# Both unset (not just empty), and "false" in any case, run it.
+: > "$TMP_ROOT/init.log"
+env -u CI -u TF_BUILD STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills with CI and TF_BUILD unset"
+[ -s "$TMP_ROOT/init.log" ] || fail "setup-agent-skills skipped with CI and TF_BUILD unset"
+for ci in "CI=false TF_BUILD=" "CI=0 TF_BUILD=False" "CI= TF_BUILD=0" "CI=FALSE TF_BUILD=" "CI=False TF_BUILD=FALSE"; do
+    : > "$TMP_ROOT/init.log"
+    env $ci STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills with $ci"
+    [ -s "$TMP_ROOT/init.log" ] || fail "setup-agent-skills skipped with $ci"
+done
+pass "settings: a stricter change-name rule, a name with a line break, unknown keys, agent tools, skipped under CI or TF_BUILD"

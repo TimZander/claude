@@ -27,7 +27,9 @@ grep -qxF '.claude/skills/openspec-*/' "$r/.gitignore" || fail ".gitignore lacks
 node -e '
   const p = require(process.argv[1] + "/package.json"), s = require(process.argv[1] + "/.claude/settings.json")
   if (p.devDependencies["@fission-ai/openspec"] !== "1.14.1") throw "pin"
-  if (p.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if ("prepare" in p.scripts) throw "init wrote a prepare script: a plain npm install would run OpenSpec"
+  if (p.engines.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") throw "engines.node"
+  if (p.overrides["@fission-ai/openspec"]["cross-spawn"] !== "^7.1.1" || "cross-spawn" in p.overrides) throw "overrides cross-spawn"
   if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
   if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
   if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
@@ -36,6 +38,13 @@ node -e '
   if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"
   if (s.hooks !== undefined) throw "init wrote hooks into the repo: the plugin carries its own"
 ' "$r" || fail "package.json or settings.json content"
+# The workflow doc has GitHub's sections only, and no markers.
+wf="$r/.claude/sdd-workflow.md"
+grep -qF '**On GitHub, read check verdicts from the job log.**' "$wf" || fail "a GitHub repo's workflow doc lacks the GitHub rules"
+grep -qF '**A prototype comes before the change, never inside it.**' "$wf" || fail "a GitHub repo's workflow doc lacks the prototype rule"
+grep -qF '**On Azure DevOps (' "$wf" && fail "a GitHub repo's workflow doc has the Azure DevOps rule"
+grep -qE '^<!-- sdd:(host|end)' "$wf" && fail "the workflow doc kept its host markers"
+grep -qF 'still apply' "$wf" || fail "the workflow doc lost the archive rule"
 pass "init sets up a fresh repo"
 
 # --- sdd-init: idempotent ---------------------------------------------------------
@@ -82,10 +91,11 @@ printf '# Mine\n\nUse /opsx:propose.\n' > "$r2/CLAUDE.md"
 mkdir -p "$r2/openspec" && echo mine > "$r2/openspec/conventions.md"
 mkdir -p "$r2/.claude" && echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}' > "$r2/.claude/settings.json"
 out="$(bash "$INIT" --repo "$r2" --no-install)"
-[ "$(printf '%s\n' "$out" | tail -n 1)" = 'sdd-init: done, 5 warnings' ] || { echo "$out"; fail "expected 5 warnings"; }
+[ "$(printf '%s\n' "$out" | tail -n 1)" = 'sdd-init: done, 4 warnings' ] || { echo "$out"; fail "expected 4 warnings"; }
 printf '%s\n' "$out" | grep -q 'from 1.14.1, `validate --strict` fails any requirement whose text is over 500 characters' \
     || { echo "$out"; fail "no warning about 1.14.1's requirement-length rule"; }
 grep -q '"node other.mjs"' "$r2/package.json" || fail "overwrote the repo's prepare script"
+printf '%s\n' "$out" | grep -q 'prepare' && { echo "$out"; fail "the repo's own prepare script was reported"; }
 grep -q '"1.14.0"' "$r2/package.json" || fail "overwrote the repo's OpenSpec pin"
 [ "$(cat "$r2/openspec/conventions.md")" = mine ] || fail "overwrote repo-owned conventions"
 head -n 1 "$r2/CLAUDE.md" | grep -q '# Mine' || fail "rewrote CLAUDE.md"
@@ -149,3 +159,239 @@ echo '{"hooks":{"SessionStart":{"not":"an array"}}}' > "$r6/.claude/settings.jso
 out="$(bash "$INIT" --repo "$r6" --no-install)" || { echo "$out"; fail "init failed on an unusual hooks shape"; }
 grep -q '"not": "an array"' "$r6/.claude/settings.json" || fail "init changed a hooks shape it doesn't own"
 pass "init keeps a repo's own session-start command with a warning, keeps matchers, and leaves unusual shapes alone"
+
+# --- sdd-init: removes the prepare script sdd wrote before 0.5.1; engines.node -----------
+# Only the exact value is removed; a repository's own install script that runs the skill setup
+# is kept, with a warning; any other is left alone. engines.node is added, or kept with a warning.
+rp5="$(fresh_repo)"
+echo '{"name":"x","scripts":{"prepare":"node scripts/sdd/setup-agent-skills.mjs"}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF '  removed scripts.prepare (node scripts/sdd/setup-agent-skills.mjs)' || { echo "$out"; fail "sdd's old prepare script not removed"; }
+node -e 'const p = require(process.argv[1] + "/package.json"); if ("prepare" in p.scripts) throw "prepare kept"' "$rp5" || fail "prepare still in package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -q 'prepare' && { echo "$out"; fail "the removal is not idempotent"; }
+printf '%s\n' "$out" | grep -Eq '^  (added|updated|removed) ' && { echo "$out"; fail "the second run after the prepare removal changed something"; }
+echo '{"name":"x","scripts":{"prepare":"husky && node scripts/sdd/setup-agent-skills.mjs"},"engines":{"node":">=18"}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: scripts.prepare is "husky && node scripts/sdd/setup-agent-skills.mjs", kept (it runs setup-agent-skills.mjs' || { echo "$out"; fail "a repo prepare that runs the skill setup not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: engines.node is ">=18", kept (sdd expects "^20.19.0 || ^22.13.0 || >=23.5.0"' || { echo "$out"; fail "a different engines.node not warned about"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (p.scripts.prepare !== "husky && node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
+  if (p.engines.node !== ">=18") throw "engines"
+' "$rp5" || fail "the repo's own prepare or engines.node changed"
+# Other install scripts that run it, and a ./ path, are warned about too; a value that only
+# looks similar, or isn't a string, is left alone and not reported.
+echo '{"name":"x","scripts":{"prepare":"node ./scripts/sdd/setup-agent-skills.mjs","postinstall":"node scripts/sdd/setup-agent-skills.mjs","preinstall":"./my-setup-agent-skills.sh"}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: scripts.prepare is "node ./scripts/sdd/setup-agent-skills.mjs", kept' || { echo "$out"; fail "a ./ prepare not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: scripts.postinstall is "node scripts/sdd/setup-agent-skills.mjs", kept' || { echo "$out"; fail "a postinstall that runs the skill setup not warned about"; }
+printf '%s\n' "$out" | grep -q 'preinstall' && { echo "$out"; fail "an unrelated preinstall reported"; }
+grep -q '"postinstall": "node scripts/sdd/setup-agent-skills.mjs"' "$rp5/package.json" || fail "the repo's own postinstall was removed"
+echo '{"name":"x","scripts":{"prepare":7}}' > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -q 'prepare' && { echo "$out"; fail "a non-string prepare reported"; }
+grep -q '"prepare": 7' "$rp5/package.json" || fail "a non-string prepare changed"
+pass "init removes only the prepare script sdd wrote, warns about any install script that runs the skill setup, and adds engines.node"
+
+# --- sdd-init: a non-object engines or overrides is kept, with a warning ------------------
+rn="$(fresh_repo)"
+echo '{"name":"x","engines":["node >= 18"],"overrides":"none"}' > "$rn/package.json"
+out="$(bash "$INIT" --repo "$rn" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: engines is ["node >= 18"], kept (not an object, so sdd did not add engines.node)' || { echo "$out"; fail "an array engines not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: overrides is "none", kept (not an object, so sdd did not add overrides["@fission-ai/openspec"]["cross-spawn"])' || { echo "$out"; fail "a string overrides not warned about"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (JSON.stringify(p.engines) !== JSON.stringify(["node >= 18"])) throw "engines " + JSON.stringify(p.engines)
+  if (p.overrides !== "none") throw "overrides " + JSON.stringify(p.overrides)
+' "$rn" || fail "a non-object engines or overrides was replaced"
+echo '{"name":"x","overrides":{"@fission-ai/openspec":"1.14.1"}}' > "$rn/package.json"
+out="$(bash "$INIT" --repo "$rn" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: overrides["@fission-ai/openspec"] is "1.14.1", kept (not an object' || { echo "$out"; fail "a string OpenSpec override not warned about"; }
+grep -q '"@fission-ai/openspec": "1.14.1"' "$rn/package.json" || fail "a string OpenSpec override was replaced"
+# The same for devDependencies, scripts and the settings keys, through the JSON helper.
+echo '{"name":"x","devDependencies":"none","scripts":["build"]}' > "$rn/package.json"
+out="$(node "$SCRIPT_DIR/sdd-init-json.mjs" package "$rn/package.json" 1.14.1)"
+printf '%s\n' "$out" | grep -qF 'warning: devDependencies is "none", kept (not an object' || { echo "$out"; fail "a string devDependencies not warned about"; }
+printf '%s\n' "$out" | grep -qF 'warning: scripts is ["build"], kept (not an object' || { echo "$out"; fail "an array scripts not warned about"; }
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if (p.devDependencies !== "none") throw "devDependencies " + JSON.stringify(p.devDependencies)
+  if (JSON.stringify(p.scripts) !== JSON.stringify(["build"])) throw "scripts " + JSON.stringify(p.scripts)
+' "$rn" || fail "a non-object devDependencies or scripts was replaced"
+mkdir -p "$rn/.claude"
+echo '{"env":"x","extraKnownMarketplaces":[],"enabledPlugins":"all"}' > "$rn/.claude/settings.json"
+out="$(node "$SCRIPT_DIR/sdd-init-json.mjs" settings "$rn/.claude/settings.json" TimZander/claude)"
+for k in 'env is "x"' 'extraKnownMarketplaces is []' 'enabledPlugins is "all"'; do
+    printf '%s\n' "$out" | grep -qF "warning: $k, kept (not an object" || { echo "$out"; fail "a non-object settings key not warned about: $k"; }
+done
+grep -qF '"enabledPlugins": "all"' "$rn/.claude/settings.json" || fail "a non-object settings key was replaced"
+pass "init keeps a non-object engines, overrides, devDependencies, scripts or settings key, with a warning"
+
+# --- sdd-init: overrides cross-spawn under OpenSpec only ---------------------------------
+rx="$(fresh_repo)"
+echo '{"name":"x","dependencies":{"cross-spawn":"^6.0.6"}}' > "$rx/package.json"
+bash "$INIT" --repo "$rx" --no-install >/dev/null
+node -e '
+  const p = require(process.argv[1] + "/package.json")
+  if ("cross-spawn" in p.overrides) throw "a global cross-spawn override, which npm refuses (EOVERRIDE) next to a direct dependency"
+  if (p.overrides["@fission-ai/openspec"]["cross-spawn"] !== "^7.1.1") throw JSON.stringify(p.overrides)
+  if (p.dependencies["cross-spawn"] !== "^6.0.6") throw "the direct dependency changed"
+' "$rx" || fail "the cross-spawn override isn't scoped to OpenSpec"
+echo '{"name":"x","overrides":{"@fission-ai/openspec":{"cross-spawn":"7.0.6"}}}' > "$rx/package.json"
+out="$(bash "$INIT" --repo "$rx" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: overrides["@fission-ai/openspec"]["cross-spawn"] is "7.0.6", kept (sdd expects "^7.1.1"' || { echo "$out"; fail "a repo's own cross-spawn override not warned about"; }
+grep -q '"7.0.6"' "$rx/package.json" || fail "the repo's own cross-spawn override changed"
+pass "init overrides cross-spawn under OpenSpec only, and keeps a repo's own value with a warning"
+
+# --- the lock check: any cross-spawn under OpenSpec that the override replaces -------------
+rl="$TMP_ROOT/lockcheck"
+mkdir -p "$rl"
+scoped='{"name":"x","devDependencies":{"@fission-ai/openspec":"1.14.1"},"overrides":{"@fission-ai/openspec":{"cross-spawn":"^7.1.1"}}}'
+echo "$scoped" > "$rl/package.json"
+lockcheck() { node "$SCRIPT_DIR/sdd-init-json.mjs" lock "$rl/package.json"; }
+# <file> <json for "packages" beyond OpenSpec>: OpenSpec depends on cross-spawn and execa.
+lock_with() {
+    printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/@fission-ai/openspec":{"version":"1.14.1","dependencies":{"cross-spawn":"7.0.6","execa":"5.1.1"}},%s}}\n' "$2" > "$rl/$1"
+}
+for v in 7.0.6 7.1.0 6.0.6 7.1.0-beta.1; do
+    lock_with package-lock.json "\"node_modules/cross-spawn\":{\"version\":\"$v\"}"
+    out="$(lockcheck)"
+    printf '%s\n' "$out" | grep -qF "warning: package-lock.json gives OpenSpec cross-spawn $v at node_modules/cross-spawn, which overrides[\"@fission-ai/openspec\"][\"cross-spawn\"] (^7.1.1) replaces, so \`npm ci\` refuses the lock: regenerate it with" \
+        || { echo "$out"; fail "a lock with cross-spawn $v not flagged"; }
+done
+for v in 7.1.1 7.1.2 7.2.0; do
+    lock_with package-lock.json "\"node_modules/cross-spawn\":{\"version\":\"$v\"}"
+    [ -z "$(lockcheck)" ] || { lockcheck; fail "a lock with cross-spawn $v flagged"; }
+done
+# Nested under OpenSpec, where npm puts it when another version is hoisted; and under a
+# dependency of OpenSpec's. The repository's own hoisted copy isn't OpenSpec's.
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"6.0.10"},"node_modules/@fission-ai/openspec/node_modules/cross-spawn":{"version":"7.0.6"}'
+lockcheck | grep -qF 'cross-spawn 7.0.6 at node_modules/@fission-ai/openspec/node_modules/cross-spawn,' || { lockcheck; fail "a nested cross-spawn under OpenSpec not flagged"; }
+lockcheck | grep -q '6.0.10' && fail "the repository's own cross-spawn, which OpenSpec doesn't use, flagged"
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"6.0.10"},"node_modules/@fission-ai/openspec/node_modules/cross-spawn":{"version":"7.1.2"}'
+[ -z "$(lockcheck)" ] || { lockcheck; fail "a lock whose only affected cross-spawn isn't OpenSpec's flagged"; }
+lock_with package-lock.json '"node_modules/@fission-ai/openspec/node_modules/cross-spawn":{"version":"7.1.2"},"node_modules/execa":{"version":"5.1.1","dependencies":{"cross-spawn":"^7.0.3"}},"node_modules/execa/node_modules/cross-spawn":{"version":"7.0.3"}'
+lockcheck | grep -qF 'cross-spawn 7.0.3 at node_modules/execa/node_modules/cross-spawn,' || { lockcheck; fail "a cross-spawn under a dependency of OpenSpec's not flagged"; }
+# npm-shrinkwrap.json wins over package-lock.json, as it does for npm ci.
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"7.1.2"}'
+lock_with npm-shrinkwrap.json '"node_modules/cross-spawn":{"version":"7.0.6"}'
+lockcheck | grep -qF 'warning: npm-shrinkwrap.json gives OpenSpec cross-spawn 7.0.6' || { lockcheck; fail "a stale shrinkwrap not flagged"; }
+lock_with npm-shrinkwrap.json '"node_modules/cross-spawn":{"version":"7.1.2"}'
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"7.0.6"}'
+[ -z "$(lockcheck)" ] || { lockcheck; fail "package-lock.json read though npm-shrinkwrap.json is there"; }
+rm -f "$rl/npm-shrinkwrap.json"
+# A lock it can't check is said so, not passed over.
+echo '{"lockfileVersion":1,"dependencies":{"cross-spawn":{"version":"7.0.6"}}}' > "$rl/package-lock.json"
+lockcheck | grep -qF 'warning: package-lock.json is lockfileVersion 1, which has no "packages" to check its cross-spawn' || { lockcheck; fail "a lockfileVersion 1 lock not reported"; }
+echo '{"lockfileVersion":3,' > "$rl/package-lock.json"
+lockcheck | grep -qF 'warning: cannot read package-lock.json (' || { lockcheck; fail "an unreadable lock not reported"; }
+# A lock that doesn't list OpenSpec yet (--no-install on a repo with its own lock) is out of
+# sync for npm ci; a linked OpenSpec is followed to where it lives.
+echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/left-pad":{"version":"1.3.0"}}}' > "$rl/package-lock.json"
+lockcheck | grep -qF 'warning: package-lock.json has no @fission-ai/openspec, which package.json now lists, so `npm ci` refuses the lock' || { lockcheck; fail "a lock without OpenSpec not reported"; }
+lockcheck | grep -qF 'npm 8.3 or later' || { lockcheck; fail "the fix doesn't name the npm that applies overrides"; }
+echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/@fission-ai/openspec":{"resolved":"vendor/openspec","link":true},"vendor/openspec":{"version":"1.14.1","dependencies":{"cross-spawn":"7.0.6"}},"node_modules/cross-spawn":{"version":"7.0.6"}}}' > "$rl/package-lock.json"
+lockcheck | grep -qF 'cross-spawn 7.0.6 at node_modules/cross-spawn,' || { lockcheck; fail "a linked OpenSpec not followed"; }
+# The repository's own value for the override: package mode warned, so the lock isn't judged.
+echo '{"name":"x","overrides":{"@fission-ai/openspec":{"cross-spawn":"7.0.6"}}}' > "$rl/package.json"
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"7.0.6"}'
+[ -z "$(lockcheck)" ] || { lockcheck; fail "the lock judged against an override the repository set itself"; }
+echo "$scoped" > "$rl/package.json"
+rm -f "$rl/package-lock.json"
+[ -z "$(lockcheck)" ] || { lockcheck; fail "no lock reported by the lock check (sdd-init reports it)"; }
+# Through sdd-init: one warning for a stale lock, with --no-install and after an install whose
+# npm left the lock as it was (one too old for overrides).
+rz="$(fresh_repo)"
+echo "$scoped" > "$rz/package.json"
+rl="$rz"
+lock_with package-lock.json '"node_modules/cross-spawn":{"version":"7.0.6"}'
+out="$(bash "$INIT" --repo "$rz" --no-install)"
+[ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done, 1 warnings" ] || { echo "$out"; fail "a stale lock isn't exactly one warning"; }
+printf '%s\n' "$out" | grep -qF 'warning: package-lock.json gives OpenSpec cross-spawn 7.0.6' || { echo "$out"; fail "init didn't pass on the lock warning"; }
+fakebin="$TMP_ROOT/fake-npm"
+mkdir -p "$fakebin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$fakebin/npm"
+chmod +x "$fakebin/npm"
+out="$(CI= TF_BUILD= PATH="$fakebin:$PATH" bash "$INIT" --repo "$rz")"
+printf '%s\n' "$out" | grep -qF 'warning: package-lock.json gives OpenSpec cross-spawn 7.0.6' || { echo "$out"; fail "a lock the install left stale not flagged"; }
+printf '%s\n' "$out" | grep -qF "  skipped OpenSpec's skill setup: OpenSpec is not installed (dev dependencies omitted?); run" || { echo "$out"; fail "init said it ran the skill setup when it skipped"; }
+out="$(CI=true PATH="$fakebin:$PATH" bash "$INIT" --repo "$rz")"
+printf '%s\n' "$out" | grep -qF "  skipped OpenSpec's skill setup: CI is set (CI); run" || { echo "$out"; fail "init said it ran the skill setup under CI"; }
+pass "the lock check flags any cross-spawn under OpenSpec the override replaces, prefers the shrinkwrap, reports a lock it can't check, and runs after an install too"
+
+# --- the workflow doc: exactly the template minus the other host's blocks ----------------
+expected_doc "$SCRIPT_DIR/../template/.claude/sdd-workflow.md" github > "$TMP_ROOT/want-github.md"
+cmp -s "$TMP_ROOT/want-github.md" "$r/.claude/sdd-workflow.md" || { diff "$TMP_ROOT/want-github.md" "$r/.claude/sdd-workflow.md" | head -n 20; fail "the GitHub workflow doc isn't the template minus the Azure DevOps blocks"; }
+# A host switch rewrites it with the new host's sections.
+rs="$(fresh_repo)"
+bash "$INIT" --repo "$rs" --no-install >/dev/null
+out="$(bash "$INIT" --repo "$rs" --no-install --host azure-devops)"
+printf '%s\n' "$out" | grep -qx '  updated .claude/sdd-workflow.md' || { echo "$out"; fail "a host switch didn't update the workflow doc"; }
+expected_doc "$SCRIPT_DIR/../template/.claude/sdd-workflow.md" azure-devops > "$TMP_ROOT/want-azure.md"
+cmp -s "$TMP_ROOT/want-azure.md" "$rs/.claude/sdd-workflow.md" || fail "after a host switch the workflow doc isn't Azure DevOps's"
+# Readable like every other installed file, not owner-only like a temp file.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) rm "$rs/.claude/sdd-workflow.md"
+       (umask 022; bash "$INIT" --repo "$rs" --no-install >/dev/null)
+       [ -n "$(find "$rs/.claude/sdd-workflow.md" -perm -044)" ] || { ls -l "$rs/.claude/sdd-workflow.md"; fail "the workflow doc was installed owner-only"; } ;;
+esac
+pass "the workflow doc is the template minus the other host's blocks, and a host switch rewrites it"
+
+# --- the workflow doc: a malformed template fails, a CRLF one works, nothing is left behind --
+plug="$TMP_ROOT/plugin-copy"
+mkdir -p "$plug"
+cp -R "$SCRIPT_DIR" "$SCRIPT_DIR/../template" "$plug/"
+[ ! -d "$SCRIPT_DIR/../.claude-plugin" ] || cp -R "$SCRIPT_DIR/../.claude-plugin" "$plug/"
+src="$SCRIPT_DIR/../template/.claude/sdd-workflow.md"
+copy_doc="$plug/template/.claude/sdd-workflow.md"
+bad_template() {
+    local label="$1" want="$2"
+    local rb; rb="$(fresh_repo)"
+    expect_exit 1 bash "$plug/scripts/sdd-init.sh" --repo "$rb" --no-install
+    grep -qF "the plugin's .claude/sdd-workflow.md has $want" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$label: not reported"; }
+}
+last_end="$(grep -n '^<!-- sdd:end -->$' "$src" | tail -n 1 | cut -d: -f1)"
+sed "${last_end}d" "$src" > "$copy_doc"
+bad_template "a block left open" "an sdd:host block not closed at the end"
+sed 's/^<!-- sdd:host azure-devops -->$/<!-- sdd:host azure -->/' "$src" > "$copy_doc"
+bad_template "an unknown host" "an unknown host azure at line"
+awk '!done && $0 == "<!-- sdd:host github -->" { print "<!--sdd:host github-->"; done = 1; next } { print }' "$src" > "$copy_doc"
+bad_template "a malformed marker" "a malformed sdd marker at line"
+first_end="$(grep -n '^<!-- sdd:end -->$' "$src" | head -n 1 | cut -d: -f1)"
+sed "${first_end}d" "$src" > "$copy_doc"
+bad_template "a nested block" "a nested sdd:host at line"
+awk '{ printf "%s\r\n", $0 }' "$src" > "$copy_doc"
+rcr="$(fresh_repo)"
+bash "$plug/scripts/sdd-init.sh" --repo "$rcr" --no-install >/dev/null || fail "a CRLF template failed"
+grep -qE '^<!-- *sdd:(host|end)' "$rcr/.claude/sdd-workflow.md" && fail "a CRLF template's markers leaked into the doc"
+grep -qF '**On Azure DevOps (' "$rcr/.claude/sdd-workflow.md" && fail "a CRLF template kept the other host's block"
+cp "$src" "$copy_doc"
+# A run that fails part-way leaves nothing in the temp directory.
+tmpd="$TMP_ROOT/init-tmp"
+mkdir -p "$tmpd"
+rf="$(fresh_repo)"
+echo 'not a directory' > "$rf/.claude"
+TMPDIR="$tmpd" bash "$INIT" --repo "$rf" --no-install >/dev/null 2>&1 && fail "init passed with .claude a file"
+[ -z "$(ls -A "$tmpd")" ] || { ls -A "$tmpd"; fail "a failed init left files in TMPDIR"; }
+pass "a malformed workflow template fails init naming the problem, a CRLF one installs cleanly, and a failed run leaves no temp files"
+
+# --- sdd-init: a git too old for --end-of-options, and no node -----------------------------
+oldgit="$TMP_ROOT/old-git"
+mkdir -p "$oldgit"
+realgit="$(command -v git)"
+printf '#!/usr/bin/env bash\nif [ "$1" = version ]; then echo "git version 2.25.1"; exit 0; fi\nexec "%s" "$@"\n' "$realgit" > "$oldgit/git"
+chmod +x "$oldgit/git"
+ro2="$(fresh_repo)"
+out="$(PATH="$oldgit:$PATH" bash "$INIT" --repo "$ro2" --no-install)"
+printf '%s\n' "$out" | grep -qF 'warning: git version 2.25.1 is older than 2.30, which the sdd scripts need (--end-of-options)' || { echo "$out"; fail "an old git not warned about"; }
+out="$(bash "$INIT" --repo "$ro2" --no-install)"
+printf '%s\n' "$out" | grep -q 'older than 2.30' && { echo "$out"; fail "a current git warned about"; }
+if PATH=/usr/bin:/bin command -v git >/dev/null && ! PATH=/usr/bin:/bin command -v node >/dev/null; then
+    expect_exit 1 env PATH=/usr/bin:/bin bash "$INIT" --repo "$ro2" --no-install
+    grep -qF 'node (^20.19.0 || ^22.13.0 || >=23.5.0) is required' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no node not reported with the range"; }
+    pass "init warns about a git older than 2.30, and names the Node range when there is no node"
+else
+    pass "init warns about a git older than 2.30 (no PATH without node here to try the other)"
+fi

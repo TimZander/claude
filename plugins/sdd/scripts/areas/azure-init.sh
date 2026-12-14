@@ -14,6 +14,19 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: azure-devops, from the origin
 [ ! -e "$ra/.github" ] || fail "the GitHub workflow was installed on an Azure DevOps repo"
 [ "$(node -e 'process.stdout.write(require(process.argv[1]).sdd.host)' "$ra/package.json")" = azure-devops ] || fail "sdd.host not recorded"
 [ "$(node "$ra/scripts/sdd/sdd-config.mjs" host)" = azure-devops ] || fail "sdd-config does not read the host"
+# Its workflow doc has the Azure DevOps rule, and none of GitHub's.
+wf="$ra/.claude/sdd-workflow.md"
+grep -qF '**On Azure DevOps (' "$wf" || fail "an Azure DevOps repo's workflow doc lacks its rule"
+for t in 'On GitHub, read check verdicts' 'On GitHub, CI checks a PR' 'A prototype comes before the change' 'branch-preview.yml'; do
+    grep -qF "$t" "$wf" && fail "an Azure DevOps repo's workflow doc has GitHub-only text: $t"
+done
+grep -qE '^<!-- sdd:(host|end)' "$wf" && fail "the workflow doc kept its host markers"
+# Exactly the template minus GitHub's blocks: the shared rules all stay.
+expected_doc "$SCRIPT_DIR/../template/.claude/sdd-workflow.md" azure-devops > "$TMP_ROOT/want-azure.md"
+cmp -s "$TMP_ROOT/want-azure.md" "$wf" || { diff "$TMP_ROOT/want-azure.md" "$wf" | head -n 20; fail "the Azure DevOps workflow doc isn't the template minus GitHub's blocks"; }
+for t in "Installing is a person's decision." 'required approvals included, unless' 'A UAT costs the owner'; do
+    tr '\r\n' '  ' < "$wf" | sed 's/  */ /g' | grep -qF "$t" || fail "an Azure DevOps repo's workflow doc lost a shared rule: $t"
+done
 echo '{}' > "$ra/package-lock.json"
 out="$(bash "$INIT" --repo "$ra" --no-install)"
 if printf '%s\n' "$out" | grep -Eq '^  (added|updated|set|warning)'; then echo "$out"; fail "second Azure DevOps run changed files"; fi
