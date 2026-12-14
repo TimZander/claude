@@ -37,9 +37,9 @@ jobs:
           for f in plugins/sdd/scripts/*.mjs plugins/sdd/scripts/unit/*.mjs plugins/sdd/hooks/*.mjs plugins/sdd/template/scripts/sdd/*.mjs; do node --check "$f"; done
       - name: Unit tests
         run: node --test "plugins/sdd/scripts/unit/*.test.mjs"
-      - name: npm scripts through bash.mjs
+      - name: npm scripts through bash.mjs, and check-specs in a linked worktree
         if: runner.os == 'Windows'
-        run: bash plugins/sdd/scripts/test_sdd.sh npm-scripts
+        run: bash plugins/sdd/scripts/test_sdd.sh npm-scripts check-specs
 
   list:
     runs-on: ubuntu-latest

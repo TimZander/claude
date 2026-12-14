@@ -417,7 +417,7 @@ fi
 # npm ci prefers npm-shrinkwrap.json, so this does too.
 lock_name=""
 for name in npm-shrinkwrap.json package-lock.json; do
-    if git -C "$ROOT" cat-file -e "$TIP:$name" 2>/dev/null; then
+    if git -C "$ROOT" cat-file -e --end-of-options "$TIP:$name" 2>/dev/null; then
         lock_name="$name"
         break
     fi
@@ -426,7 +426,7 @@ if [ -z "$lock_name" ]; then
     say "$DEFAULT has no package-lock.json, so nothing pins the OpenSpec CLI that would verify: create one with \`npm install --package-lock-only --ignore-scripts\` (npm 7 or later; it installs nothing and runs no scripts), commit it, and run again"
     finish failed
 fi
-git -C "$ROOT" show "$TIP:$lock_name" > "$TMP/lock.json" 2> "$TMP/git.err" \
+git -C "$ROOT" show --end-of-options "$TIP:$lock_name" > "$TMP/lock.json" 2> "$TMP/git.err" \
     || { say "cannot read $DEFAULT's $lock_name:"; quoted "$TMP/git.err"; finish failed; }
 status=0
 node "$AZURE" installed --lock "$TMP/lock.json" "$ROOT" > "$TMP/installed.out" 2> "$TMP/helper.err" || status=$?
@@ -479,7 +479,7 @@ say "PR $PR: head $HEAD_SHA from $SOURCE_REF"
 # 3. Based on the tip.
 # --is-ancestor exits 1 for "no"; anything else (128) is git failing, not a branch behind.
 status=0
-git -C "$ROOT" merge-base --is-ancestor "$TIP" "$HEAD_SHA" 2> "$TMP/git.err" || status=$?
+git -C "$ROOT" merge-base --is-ancestor --end-of-options "$TIP" "$HEAD_SHA" 2> "$TMP/git.err" || status=$?
 case $status in
     0) ;;
     1)

@@ -1,6 +1,12 @@
 <!-- Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file:
      put project rules in CLAUDE.md, not here. -->
 
+> `scripts/sdd/` and this file come from the sdd plugin, at the version in
+> `.claude/sdd-version`. They are tested there, not in this repository: `plugins/sdd/scripts/test_sdd.sh`
+> in [TimZander/claude](https://github.com/TimZander/claude), at the commit whose
+> `plugins/sdd/.claude-plugin/plugin.json` has that version. Change them there, then re-run
+> `/sdd:init`.
+
 # Spec-driven workflow
 
 `openspec/specs/` is the **source of truth**; code implements it. When spec and code disagree,

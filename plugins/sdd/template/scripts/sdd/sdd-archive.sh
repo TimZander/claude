@@ -120,7 +120,7 @@ has_problem_line() {
 
 # Folders directly under $2 at revision $1, one per line.
 folders_at() {
-    git ls-tree -d --name-only "$1" "$2/" 2>/dev/null | sed "s#^$2/##" | LC_ALL=C sort
+    git ls-tree -d --name-only --end-of-options "$1" "$2/" 2>/dev/null | sed "s#^$2/##" | LC_ALL=C sort
 }
 
 active_in() {
@@ -184,8 +184,8 @@ cmd_verify() {
     local root
     root="$(git -C "$DIR" rev-parse --show-toplevel)" || internal "$DIR is not a git repository"
     cd "$root"
-    base="$(git rev-parse --verify --quiet "$base^{commit}")" || internal "base is not a commit"
-    result="$(git rev-parse --verify --quiet "$result^{commit}")" || internal "result is not a commit"
+    base="$(git rev-parse --verify --quiet --end-of-options "$base^{commit}")" || internal "base is not a commit"
+    result="$(git rev-parse --verify --quiet --end-of-options "$result^{commit}")" || internal "result is not a commit"
 
     local added
     added="$(LC_ALL=C comm -13 <(folders_at "$base" "$ARCHIVE") <(folders_at "$result" "$ARCHIVE"))"
@@ -229,7 +229,7 @@ EOF
 
     # git's status apart from grep's: a failed diff must never read as "nothing outside".
     local changed outside
-    changed="$(git diff --no-renames --name-only "$base" "$result")" \
+    changed="$(git diff --no-renames --name-only --end-of-options "$base" "$result")" \
         || internal "git diff $base $result failed, so what the PR changes outside openspec/ is unknown"
     outside="$(printf '%s\n' "$changed" | grep -v '^openspec/' || true)"
     if [ -n "$outside" ]; then
@@ -281,7 +281,7 @@ reproduce() {
     # shellcheck disable=SC2064
     trap "git -C '$root' worktree remove --force '$checkout' >/dev/null 2>&1 || true; rm -rf '$scratch'" RETURN
     # No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
-    if ! err="$(git -C "$root" -c core.hooksPath=/dev/null worktree add -q --detach "$checkout" "$base" 2>&1)"; then
+    if ! err="$(git -C "$root" -c core.hooksPath=/dev/null worktree add -q --detach --end-of-options "$checkout" "$base" 2>&1)"; then
         echo "- cannot check out the base:"
         printf '%s\n' "$err" | sed '/^$/d' | head -n 3 | sed 's/^/  | /'
         return $((status ? 1 : 3))
@@ -347,10 +347,10 @@ EOF
         printf '%s\n' "$got" | sed '/^$/d' | head -n 3 | sed 's/^/  | /'
         return $((status ? 1 : 3))
     fi
-    want="$(git -C "$root" rev-parse "$result:openspec")"
+    want="$(git -C "$root" rev-parse --end-of-options "$result:openspec")"
     if [ "$got" != "$want" ]; then
         echo "- re-running the archives on the base does not reproduce the result's openspec/:"
-        git -C "$root" diff --stat "$got" "$want" 2>/dev/null | sed 's/^/  | /'
+        git -C "$root" diff --stat --end-of-options "$got" "$want" 2>/dev/null | sed 's/^/  | /'
         status=1
     fi
     return $status

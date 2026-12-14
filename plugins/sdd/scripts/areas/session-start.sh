@@ -21,8 +21,8 @@ mkdir -p node_modules && touch node_modules/.package-lock.json
 EOF2
 chmod +x "$nfake/npm"
 export NPM_LOG="$TMP_ROOT/npm.log"
-# CI= : these tests run in CI, where setup-agent-skills.mjs skips on purpose.
-ss() { CI= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/session-start.sh" "$r6"; }
+# CI= TF_BUILD= : these tests run in CI, where setup-agent-skills.mjs skips on purpose.
+ss() { CI= TF_BUILD= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/session-start.sh" "$r6"; }
 
 : > "$NPM_LOG"
 out="$(NPM_FAILS=1 ss)" || fail "session-start exited non-zero when npm failed"

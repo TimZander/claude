@@ -3,7 +3,8 @@
 // tools in package.json's "sdd": { "tools": [...] } (default ["claude"]; see sdd-config.mjs).
 // Runs as the `prepare` script on a plain `npm install`, and by hand after
 // `npm ci --ignore-scripts --include=dev`, which skips `prepare` (as session-start.sh and
-// /sdd:init do); skipped in CI and when dev dependencies are absent.
+// /sdd:init do); skipped in CI (CI, or Azure Pipelines' TF_BUILD, set to anything but
+// "", "false" or "0") and when dev dependencies are absent.
 // It runs the OpenSpec the lock file installed, so run it only once you have read the lock.
 // The generated files are gitignored and never edited.
 import { spawnSync } from 'node:child_process'
@@ -12,8 +13,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readConfig } from './sdd-config.mjs'
 
-const ci = process.env.CI
-if (typeof ci === 'string' && ci !== '' && ci !== 'false' && ci !== '0') {
+/** @param {string | undefined} value */
+const set = value => typeof value === 'string' && value !== '' && value.toLowerCase() !== 'false' && value !== '0'
+if (set(process.env.CI) || set(process.env.TF_BUILD)) {
   process.exit(0)
 }
 
