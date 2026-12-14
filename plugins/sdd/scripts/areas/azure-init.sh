@@ -25,7 +25,7 @@ grep -qE '^<!-- sdd:(host|end)' "$wf" && fail "the workflow doc kept its host ma
 expected_doc "$SCRIPT_DIR/../template/.claude/sdd-workflow.md" azure-devops > "$TMP_ROOT/want-azure.md"
 cmp -s "$TMP_ROOT/want-azure.md" "$wf" || { diff "$TMP_ROOT/want-azure.md" "$wf" | head -n 20; fail "the Azure DevOps workflow doc isn't the template minus GitHub's blocks"; }
 for t in "Installing is a person's decision." 'required approvals included, unless' 'A UAT costs the owner'; do
-    tr '\n' ' ' < "$wf" | sed 's/  */ /g' | grep -qF "$t" || fail "an Azure DevOps repo's workflow doc lost a shared rule: $t"
+    tr '\r\n' '  ' < "$wf" | sed 's/  */ /g' | grep -qF "$t" || fail "an Azure DevOps repo's workflow doc lost a shared rule: $t"
 done
 echo '{}' > "$ra/package-lock.json"
 out="$(bash "$INIT" --repo "$ra" --no-install)"
