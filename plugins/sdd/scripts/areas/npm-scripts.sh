@@ -12,7 +12,7 @@ echo '{"name":"x","scripts":{"openspec":"bash scripts/sdd/openspec.sh","spec:val
 out="$(bash "$INIT" --repo "$r3" --no-install)"
 printf '%s\n' "$out" | grep -q '^  updated scripts.openspec (runs through scripts/sdd/bash.mjs' || { echo "$out"; fail "the old openspec script not updated"; }
 printf '%s\n' "$out" | grep -q '^  updated scripts\["spec:validate"\]' || { echo "$out"; fail "the old spec:validate script not updated"; }
-printf '%s\n' "$out" | grep -q 'warning: scripts\["spec:check"\] is "sh ./my-check.sh", kept (sdd expects "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh"; npm runs scripts with cmd.exe on Windows' \
+printf '%s\n' "$out" | grep -q 'warning: scripts\["spec:check"\] is "sh ./my-check.sh", kept (sdd expects "node scripts/sdd/check-specs.mjs"; npm runs scripts with cmd.exe on Windows' \
     || { echo "$out"; fail "the repo's own spec:check not kept with a warning that says why it matters"; }
 node -e '
   const p = require(process.argv[1] + "/package.json")
@@ -22,6 +22,12 @@ node -e '
 ' "$r3" || fail "npm scripts after the update"
 out="$(bash "$INIT" --repo "$r3" --no-install)"
 ! printf '%s\n' "$out" | grep -q '^  updated scripts' || { echo "$out"; fail "the update is not idempotent"; }
+# The spec:check that sdd 0.4.7 to 0.5.4 wrote now runs check-specs.mjs, with no bash.
+sed 's|"sh ./my-check.sh"|"node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh"|' "$r3/package.json" > "$TMP_ROOT/package.json" && cp "$TMP_ROOT/package.json" "$r3/package.json"
+grep -q 'bash.mjs scripts/sdd/check-specs.sh' "$r3/package.json" || fail "test setup: spec:check isn't sdd's old value"
+out="$(bash "$INIT" --repo "$r3" --no-install)"
+printf '%s\n' "$out" | grep -q '^  updated scripts\["spec:check"\]' || { echo "$out"; fail "sdd's old spec:check not updated"; }
+grep -q '"spec:check": "node scripts/sdd/check-specs.mjs"' "$r3/package.json" || { cat "$r3/package.json"; fail "spec:check after the update"; }
 # Which bash it picks, by platform, is a unit test: scripts/unit/bash.test.mjs.
 # It runs the script with its arguments as they are, and exits with its status.
 printf '#!/usr/bin/env bash\nprintf "[%%s]" "$@"\nexit 3\n' > "$TMP_ROOT/args.sh"

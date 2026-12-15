@@ -114,3 +114,28 @@ cp "$TMP_ROOT/sdd-specs.mjs.real" "$rc/scripts/sdd/sdd-specs.mjs"
 grep -q '^- openspec/changes/.*unreadable' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line not forwarded"; }
 ! grep -qi -e '##vso\[' -e '##\[' -e '::' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line forwarded a workflow command"; }
 pass "check-specs breaks workflow commands in sdd-specs' error lines"
+
+# The wrapper says when it can't start the script, and still ends with a verdict.
+mv "$rc/scripts/sdd/check-specs.mjs" "$TMP_ROOT/check-specs.mjs.real"
+expect_exit 3 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+mv "$TMP_ROOT/check-specs.mjs.real" "$rc/scripts/sdd/check-specs.mjs"
+grep -q '^- reason: .*check-specs.mjs is missing' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing check-specs.mjs not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'spec-checks: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing check-specs.mjs without a verdict"; }
+pass "check-specs.sh explains a missing check-specs.mjs, and ends with a verdict"
+
+# Stopped by a signal while the CLI archives: its own exit status, no verdict, and no checkout
+# left behind. Not on Windows, where one process can't send another a signal it can handle.
+if ! on_windows; then
+    git -C "$rc" checkout -q index-check
+    add_change "$rc" a-change
+    git -C "$rc" add -A && git -C "$rc" commit -q -m change
+    mkdir -p "$TMP_ROOT/stopped"
+    expect_exit 143 env TMPDIR="$TMP_ROOT/stopped" STUB_ARCHIVE=stop bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+    ! grep -q '^spec-checks:' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a stopped check-specs printed a verdict"; }
+    [ -z "$(git -C "$rc" worktree list | grep sdd-check-)" ] || fail "a stopped check-specs left its checkout registered"
+    [ -z "$(ls -A "$TMP_ROOT/stopped")" ] || { ls -A "$TMP_ROOT/stopped"; fail "a stopped check-specs left files behind"; }
+    # The positive control: the same run passes when nothing stops it.
+    expect_exit 0 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+    git -C "$rc" checkout -q main
+    pass "a signal stops check-specs with its own exit status, and the checkout is removed"
+fi

@@ -155,7 +155,7 @@ session:
 | Path | Owner | Purpose |
 |---|---|---|
 | `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
-| `scripts/sdd/check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy |
+| `scripts/sdd/check-specs.mjs`, `check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy. The `.sh` only starts the `.mjs`, for CI and older callers |
 | `scripts/sdd/sdd-archive.sh`, `sdd-archive.mjs` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?). Call the `.sh`: it only starts the `.mjs`, which does the work |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
 | `scripts/sdd/sdd-config.mjs` | plugin | Reads the repo's `sdd` settings from `package.json` (below) |
@@ -164,7 +164,7 @@ session:
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
 | `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
-| `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
+| `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
@@ -344,6 +344,21 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.5
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+What changes:
+
+- **`check-specs` is about four times faster on Windows.** The work is now in
+  `scripts/sdd/check-specs.mjs`, which `/sdd:init` adds: on one Windows laptop with endpoint
+  security, checking a valid change went from 13.5 seconds to 3.2. Run it as `node
+  scripts/sdd/check-specs.mjs`. `check-specs.sh` takes the same arguments and only starts it, so
+  CI and anything else that calls it needs no change. The checks, their output and the exit
+  statuses are the same.
+- **The `spec:check` npm script** runs `check-specs.mjs` directly. `/sdd:init` updates the values
+  sdd wrote; a value of your own is kept, with a warning.
+- **A signal** (Ctrl+C) exits with 128 plus its number once the temporary checkout is removed.
 
 ## Upgrading to 0.5.3
 

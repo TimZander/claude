@@ -11,7 +11,7 @@ out="$(bash "$INIT" --repo "$r" --no-install)"
 printf '%s\n' "$out" | grep -q 'warning: no package-lock.json' || fail "no warning about the missing lock file"
 pass "init warns that CI needs a lock file"
 echo '{}' > "$r/package-lock.json"
-for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/sdd-archive.mjs scripts/sdd/check-specs.sh \
+for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/sdd-archive.mjs scripts/sdd/check-specs.sh scripts/sdd/check-specs.mjs \
          scripts/sdd/setup.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
          scripts/sdd/sdd-github.mjs scripts/sdd/sdd-verdict.sh scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
          .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do
@@ -32,7 +32,7 @@ node -e '
   if (p.overrides["@fission-ai/openspec"]["cross-spawn"] !== "^7.1.1" || "cross-spawn" in p.overrides) throw "overrides cross-spawn"
   if (p.scripts.openspec !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh") throw "openspec"
   if (p.scripts["spec:validate"] !== "node scripts/sdd/bash.mjs scripts/sdd/openspec.sh validate --all --strict") throw "spec:validate"
-  if (p.scripts["spec:check"] !== "node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh") throw "spec:check"
+  if (p.scripts["spec:check"] !== "node scripts/sdd/check-specs.mjs") throw "spec:check"
   if (s.env.OPENSPEC_TELEMETRY !== "0") throw "telemetry"
   if (s.enabledPlugins["sdd@tzander-skills"] !== true) throw "enabled"
   if (s.extraKnownMarketplaces["tzander-skills"].source.repo !== "TimZander/claude") throw "marketplace"

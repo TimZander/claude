@@ -56,7 +56,7 @@ bad="$( {
     current_readme "$P/../start-work/README.md" | grep -E -- "$plain"
 } | grep -v '/start-work/scripts/test_' || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "a remedy tells the agent to run a plain npm install or npm ci, or to install itself"; }
-for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.sh" "$P/template/scripts/sdd/sdd-archive.mjs" \
+for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.mjs" "$P/template/scripts/sdd/sdd-archive.mjs" \
     "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.sh" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
     grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
 done
@@ -64,7 +64,7 @@ grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-wo
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
 
 # Every git call given a revision from a variable ends git's options before it, so a value that
-# starts with `-` is never read as an option (check-specs.sh, sdd-archive.mjs and sdd-specs.mjs
+# starts with `-` is never read as an option (check-specs.mjs, sdd-archive.mjs and sdd-specs.mjs
 # also verify each revision with `rev-parse --verify` before using it). A line-based check:
 # a call split over lines, or a revision passed unquoted or through an array, isn't seen.
 eoo_scan() {
@@ -76,7 +76,7 @@ eoo_scan() {
     fi
     if [ ${#mjs[@]} -gt 0 ]; then
         grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "${mjs[@]}" \
-            | grep -vE -- "--end-of-options|--show-toplevel|--no-index" || true
+            | grep -vE -- "--end-of-options|--show-toplevel|--git-path|--no-index" || true
     fi
     # Without --verify, rev-parse prints --end-of-options back as a line of its output.
     grep -nE "rev-parse.*--end-of-options|'rev-parse'.*'--end-of-options'" "$@" | grep -v -- '--verify' || true

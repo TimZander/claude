@@ -43,8 +43,9 @@ or `unspecified`).
    spec's text of a requirement you modify has changed since the delta was written, merge that
    newer text into the delta first: pinning records what the delta was written against.
 3. Update `tasks.md` if the work changed.
-4. Run `bash scripts/sdd/check-specs.sh --worktree` while editing, then commit the spec edits and
-   run `bash scripts/sdd/check-specs.sh` on the commit. On failure, fix and commit again. Never
+4. Run `node scripts/sdd/check-specs.mjs --worktree` while editing, then commit the spec edits and
+   run `node scripts/sdd/check-specs.mjs` on the commit (a repository set up before sdd 0.5.5 has
+   only `bash scripts/sdd/check-specs.sh`, with the same arguments). On failure, fix and commit again. Never
    push a spec commit that fails it.
 5. **Re-review** with `/sdd:spec-review <change>` only while the last review round found a
    blocker, or this round changes behaviour on real data, and only within the repo's round cap

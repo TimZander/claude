@@ -131,7 +131,6 @@ if (mode === 'package') {
     for (const [key, script, label] of [
       ['openspec', 'scripts/sdd/openspec.sh', 'scripts.openspec'],
       ['spec:validate', 'scripts/sdd/openspec.sh validate --all --strict', 'scripts["spec:validate"]'],
-      ['spec:check', 'scripts/sdd/check-specs.sh', 'scripts["spec:check"]'],
     ]) {
       const value = `node scripts/sdd/bash.mjs ${script}`
       if (scripts[key] === `bash ${script}`) {
@@ -140,6 +139,13 @@ if (mode === 'package') {
       }
       ensure(scripts, key, value, label, '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
     }
+    // Node since 0.5.5, with no bash to find or start. Both values sdd wrote before are updated.
+    const specCheck = 'node scripts/sdd/check-specs.mjs'
+    if (['bash scripts/sdd/check-specs.sh', 'node scripts/sdd/bash.mjs scripts/sdd/check-specs.sh'].includes(scripts['spec:check'])) {
+      scripts['spec:check'] = specCheck
+      console.log('updated scripts["spec:check"] (runs scripts/sdd/check-specs.mjs directly, without bash)')
+    }
+    ensure(scripts, 'spec:check', specCheck, 'scripts["spec:check"]', '; npm runs scripts with cmd.exe on Windows, where a bare `bash` is missing or runs WSL\'s, so a value that calls bash fails there')
     ensure(scripts, 'spec:pin', 'node scripts/sdd/sdd-specs.mjs pin', 'scripts["spec:pin"]')
     // Before 0.5.1 sdd added a `prepare` script that ran setup-agent-skills.mjs, and so the
     // OpenSpec CLI, on every plain `npm install`. Only the exact value it wrote is removed; a
