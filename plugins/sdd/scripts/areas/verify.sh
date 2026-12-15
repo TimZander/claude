@@ -136,13 +136,23 @@ grep -qxF -- '  | sdd-specs: cannot load the OpenSpec parsers' "$TMP_ROOT/out" |
 grep -q '^- reason: cannot re-run the archives in this checkout' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a crashed gate not called internal"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a crashed gate passed"; }
 
-# A checkout that can't do the reproduction (git or mv failing) exits 3 with the tool's own
-# words, and leaves no worktree or index.lock behind. Fakes on PATH fail one step each.
-fakegit="$TMP_ROOT/fakegit"; fakemv="$TMP_ROOT/fakemv"
-mkdir -p "$fakegit" "$fakemv"
+# A checkout that can't do the reproduction (git or the rename failing) exits 3 with the tool's
+# own words, and leaves no worktree or index.lock behind. A fake git on PATH, and a rename
+# replaced inside Node, fail one step each.
+fakegit="$TMP_ROOT/fakegit"; fakerename="$TMP_ROOT/fake-rename.cjs"
+mkdir -p "$fakegit"
 printf '#!/bin/sh\ncase " $* " in *" $SDD_FAKE_FAIL "*) echo "fatal: $SDD_FAKE_FAIL refused by the test" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$fakegit/git"
-printf '#!/bin/sh\necho "mv: refused by the test" >&2\nexit 1\n' > "$fakemv/mv"
-chmod +x "$fakegit/git" "$fakemv/mv"
+# Only the rename to the result's folder: the stub CLI makes its own, for another date.
+cat > "$fakerename" <<'SHIM'
+const fs = require('node:fs')
+const real = fs.renameSync
+fs.renameSync = (from, to) => {
+  if (String(to).endsWith('2026-03-04-packages')) { throw new Error('rename: refused by the test') }
+  return real(from, to)
+}
+require('node:module').syncBuiltinESMExports()
+SHIM
+chmod +x "$fakegit/git"
 checkout_fails() { # reason line, quoted text, env assignments
     local reason="$1" quoted="$2"
     shift 2
@@ -155,7 +165,7 @@ checkout_fails() { # reason line, quoted text, env assignments
     ! find "$rg/.git" -name index.lock | grep -q . || fail "an index.lock left behind: $reason"
 }
 checkout_fails '- cannot check out the base:' 'worktree refused by the test' PATH="$fakegit:$PATH" SDD_FAKE_FAIL=worktree
-checkout_fails '- cannot rename the archive folder of packages to 2026-03-04-packages:' 'mv: refused by the test' PATH="$fakemv:$PATH" STUB_DATE=2026-09-09
+checkout_fails '- cannot rename the archive folder of packages to 2026-03-04-packages:' 'rename: refused by the test' NODE_OPTIONS="--require=$fakerename" STUB_DATE=2026-09-09
 checkout_fails '- cannot stage the reproduced openspec/:' 'index.lock' STUB_LOCK_INDEX=1 STUB_DATE=2026-03-04
 checkout_fails '- cannot read the reproduced openspec/:' 'write-tree refused by the test' PATH="$fakegit:$PATH" SDD_FAKE_FAIL=write-tree STUB_DATE=2026-03-04
 # A PR problem found before the checkout failed stays the verdict (exit 1), with both reasons.
@@ -202,3 +212,24 @@ cp "$rq/.git/index" "$TMP_ROOT/user-index" && cp "$TMP_ROOT/user-index" "$TMP_RO
 [ "$(git -C "$rq" worktree list | wc -l | tr -d ' ')" = 1 ] || { git -C "$rq" worktree list; fail "reproduce's checkout left behind in a path with a quote"; }
 cmp -s "$TMP_ROOT/user-index" "$TMP_ROOT/user-index.before" || fail "verify wrote the index GIT_INDEX_FILE names"
 pass "verify cleans up in a path with a quote, and leaves GIT_INDEX_FILE's index alone"
+
+# The wrapper itself: verify ends with a verdict when the script it starts, or node, is missing.
+rw="$TMP_ROOT/wrapper" && mkdir -p "$rw" && cp "$T/sdd-archive.sh" "$rw/"
+expect_exit 3 bash "$rw/sdd-archive.sh" verify --base a --result b
+grep -q '^- reason: .*sdd-archive.mjs is missing' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-archive.mjs not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-archive.mjs without a verdict"; }
+cp "$T/sdd-archive.mjs" "$rw/"
+expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$BASH" "$rw/sdd-archive.sh" verify --base a --result b
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "no node without a verdict"; }
+expect_exit 3 bash "$rw/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs without a verdict"; }
+pass "verify ends with a verdict when node or one of its files is missing"
+
+# Stopped by a signal, it removes its scratch checkout and still prints a verdict. The stub gate
+# sends the signal to its parent, so it always lands in the middle of the reproduction.
+printf 'if (process.argv[2] === "gate") { process.kill(process.ppid, "SIGTERM") }\n' > "$rg/scripts/sdd/sdd-specs.mjs"
+expect_exit 143 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+git -C "$rg" checkout -q -- scripts/sdd/sdd-specs.mjs
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a stopped verify without a verdict"; }
+[ "$(git -C "$rg" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "a stopped verify left its checkout behind"
+pass "verify cleans up and fails when a signal stops it"

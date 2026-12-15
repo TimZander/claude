@@ -11,7 +11,7 @@ out="$(bash "$INIT" --repo "$r" --no-install)"
 printf '%s\n' "$out" | grep -q 'warning: no package-lock.json' || fail "no warning about the missing lock file"
 pass "init warns that CI needs a lock file"
 echo '{}' > "$r/package-lock.json"
-for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/check-specs.sh \
+for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/sdd-archive.mjs scripts/sdd/check-specs.sh \
          scripts/sdd/setup.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
          scripts/sdd/sdd-github.mjs scripts/sdd/sdd-verdict.sh scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
          .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do

@@ -156,7 +156,7 @@ session:
 |---|---|---|
 | `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
 | `scripts/sdd/check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy |
-| `scripts/sdd/sdd-archive.sh` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?) |
+| `scripts/sdd/sdd-archive.sh`, `sdd-archive.mjs` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?). Call the `.sh`: it only starts the `.mjs`, which does the work |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
 | `scripts/sdd/sdd-config.mjs` | plugin | Reads the repo's `sdd` settings from `package.json` (below) |
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
@@ -344,6 +344,22 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.3
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **`sdd-archive.sh` is much faster on Windows.** Git Bash starts each process slowly, and
+  `verify` started over 70. The work is now in `scripts/sdd/sdd-archive.mjs`, which `/sdd:init`
+  adds, and `sdd-archive.sh` only starts it: on one Windows laptop with endpoint security,
+  `verify` went from about 38 seconds to 6. `/sdd:archive-pr`, `check-specs.sh` and
+  `sdd-azure-pr.sh merge` use it, so they gain too. The commands, verdict lines and exit codes
+  are the same, so CI and anything else that calls `sdd-archive.sh` needs no change.
+- **Two small differences.** A change name that isn't valid is shown in double quotes when it
+  holds unusual characters (`"a b"`, not `a\ b`). And when git can't list a commit's folders,
+  `verify` now fails with that reason; it used to read the failure as no folders, which could
+  end in `not-an-archive-pr`.
 
 ## Upgrading to 0.5.2
 
