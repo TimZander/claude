@@ -59,7 +59,8 @@ node -e '
   if (!/^[0-9a-f]{64}$/.test(p["NAV-1 Menu"]) || p["NAV-9 a-menu"] !== null || Object.keys(p).length !== 2) throw JSON.stringify(p)
 ' "$rp/openspec/changes/a-menu/base-pins.json" || fail "pin format"
 # The pin is the SHA-256 of the normalised block, as timzander.com's spec:pin writes it.
-want="$(printf '### Requirement: NAV-1 Menu\nThe site SHALL show a menu.\n\n#### Scenario: Menu\n- **WHEN** a page loads\n- **THEN** the menu shows' | shasum -a 256 | cut -d' ' -f1)"
+# Hashed with node: shasum isn't on Windows CI, nor sha256sum on every macOS.
+want="$(printf '### Requirement: NAV-1 Menu\nThe site SHALL show a menu.\n\n#### Scenario: Menu\n- **WHEN** a page loads\n- **THEN** the menu shows' | node -e 'process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(0)).digest("hex"))')"
 grep -q "\"NAV-1 Menu\": \"$want\"" "$rp/openspec/changes/a-menu/base-pins.json" || fail "pin is not the hash of the normalised block"
 bash "$CHECK" -C "$rp" --worktree >"$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "check-specs after pinning"; }
 mkdir -p "$rp/openspec/changes/z-bad/specs/nav"
