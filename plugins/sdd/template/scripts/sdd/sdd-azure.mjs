@@ -943,5 +943,9 @@ export function run(args, io = processIo()) {
 }
 
 if (isMain()) {
+  if (process.platform === 'win32') {
+    // Without it, git.exe is looked for in the current folder before PATH.
+    process.env.NoDefaultCurrentDirectoryInExePath = '1'
+  }
   process.exit(run(process.argv.slice(2)))
 }

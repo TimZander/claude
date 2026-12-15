@@ -32,8 +32,8 @@
 //       package.json). Unfinished tasks don't fail it: the change is archived as
 //       it merged, and each change with any gets a `- note: ` line, printed
 //       before the problems (copy them into the archive PR's body).
-//       Last line, on every exit path: `archive-mechanical: success|failure|
-//       not-an-archive-pr`, preceded by `- compared base <sha> with result <sha>`
+//       Last line, on every exit path but a usage error: `archive-mechanical: success|
+//       failure|not-an-archive-pr`, preceded by `- compared base <sha> with result <sha>`
 //       when a comparison ran. Every other line on standard output starts with `- ` or
 //       `  | `, so text from the PR (paths, folder names, CLI output) never starts a line.
 //       The OpenSpec CLI always comes from this checkout's node_modules.
@@ -41,15 +41,20 @@
 // Reading a GitHub CI log's verdict is sdd-verdict.sh's, installed on GitHub only.
 //
 // Exit status: 0 success (or not-an-archive-pr, or no active change), 1 failure,
-// 2 usage error, 3 internal error, 128+n when signal n stopped it.
+// 2 usage error, 3 internal error, 128+n when signal n stopped it. A signal takes effect once
+// the process running at that moment has ended, so that the scratch checkout is removed.
 //
-// Text from git, the CLI and folder names is handled as bytes, one character each (latin1), and
-// written back the same way: decoding it as UTF-8 would turn every invalid byte into the same
-// character, so two different names could compare equal. bytes() and text() convert.
+// Output from git and the CLI is handled as bytes, one character each (latin1), and written back
+// the same way: decoding it as UTF-8 would turn every invalid byte into the same character, so
+// two different names could compare equal. bytes() and text() convert.
+//
+// The CLI's path, the install text and isMain() are also in sdd-specs.mjs or openspec.sh. They
+// are repeated here, not imported, so verify still ends with a verdict when another file is
+// missing or broken.
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
@@ -64,20 +69,30 @@ const MAX_QUOTED_LINES = 3
 const MAX_CLI_LINES = 5
 const RENAME_TRIES = 10
 const RENAME_WAIT_MS = 100
+const WRITE_WAIT_MS = 10
+// For the gate and the CLI in verify. The gate gives the CLI 5 minutes itself.
+const STEP_TIMEOUT_MS = 600_000
+// What a write fails with when its reader went away.
+const READER_GONE = ['EPIPE', 'EOF']
 
 /**
  * @typedef {{ out: (line: string) => void, err: (line: string) => void, signal?: () => number }} Io
  *   out and err take one line of bytes (latin1); signal is the number of a signal that arrived, or 0
- * @typedef {{ status: number, output: string }} Result status is -1 when it didn't run or was killed
+ * @typedef {{ status: number, output: string }} Result status is -1 when it didn't start or was killed
  * @typedef {{ change: string, folder: string }} Archived
+ * @typedef {'success' | 'failure' | 'not-an-archive-pr'} Verdict
+ * @typedef {{ config: typeof import('./sdd-config.mjs'), rule: 'default' | 'lowercase' }} NameRules
  */
 
-/** Stops the run with an exit status, once the reason is printed. */
-class Stop extends Error {
-  /** @param {number} status */
-  constructor(status) {
-    super(`exit ${status}`)
-    this.status = status
+/** The command can't run here: exit 3, with the message (bytes) as the reason. */
+class InternalError extends Error {}
+
+/** A signal stopped the command. */
+class Stopped extends Error {
+  /** @param {number} signal */
+  constructor(signal) {
+    super(`signal ${signal}`)
+    this.status = 128 + signal
   }
 }
 
@@ -85,16 +100,40 @@ class Stop extends Error {
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
 /** @param {string} s */
 const text = s => Buffer.from(s, 'latin1').toString('utf8')
-/** @param {unknown} error */
-const messageOf = error => bytes(error instanceof Error ? error.message : String(error))
+/** @param {number} ms */
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/**
+ * An error's message as one line of bytes.
+ * @param {unknown} error
+ * @returns {string}
+ */
+function messageOf(error) {
+  const message = error instanceof InternalError ? error.message : bytes(error instanceof Error ? error.message : String(error))
+  return message.replace(/[\r\n]+/g, ' ')
+}
 
 /**
  * Breaks workflow-command syntax in text from the repo: GitHub's `##[` and `::`, and Azure
- * Pipelines' `##vso[` (in any case).
+ * Pipelines' `##vso[` (in any case). A carriage return becomes a space: some log viewers start
+ * a line at one.
  * @param {string} line
  */
 export function neutralise(line) {
-  return line.replace(/##\[/g, '#\\u0023[').replace(/##(vso)\[/gi, '#\\u0023$1[').replace(/::/g, ':\\u003a')
+  return line.replace(/\r/g, ' ').replace(/##\[/g, '#\\u0023[').replace(/##(vso)\[/gi, '#\\u0023$1[').replace(/::/g, ':\\u003a')
+}
+
+/**
+ * A path or folder name for a message: as it is when it is printable ASCII, else as JSON with
+ * every invisible character escaped, so nothing in it can start a line.
+ * @param {string} name bytes
+ * @returns {string} bytes
+ */
+export function shown(name) {
+  if (/^[\x20-\x7e]+$/.test(name) && !/["\\]/.test(name)) {
+    return name
+  }
+  return bytes(JSON.stringify(text(name)).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, x => `\\u{${x.codePointAt(0)?.toString(16)}}`))
 }
 
 /**
@@ -103,16 +142,18 @@ export function neutralise(line) {
  * @returns {string[]}
  */
 export function linesOf(output) {
-  const trimmed = output.replaceAll('\0', '').replace(/\n+$/, '')
-  return trimmed === '' ? [] : trimmed.split('\n')
+  const trimmed = output.replaceAll('\0', '').replace(/[\r\n]+$/, '')
+  return trimmed === '' ? [] : trimmed.split(/\r?\n/)
 }
 
-/** @param {string} line */
-const isBlank = line => /^[ \t\r\v\f]*$/.test(line)
+/** The entries of `git ... -z` output, where names are never quoted. @param {string} output */
+const entriesOf = output => output.split('\0').filter(x => x !== '')
+/** Output's lines that aren't blank. @param {string} output */
+const filledLines = output => linesOf(output).filter(x => !/^[ \t\r\v\f]*$/.test(x))
 /** @param {string} line */
 const quoted = line => `  | ${line}`
-/** The first non-empty lines of a failed step's output, quoted. @param {string} output */
-const firstLines = output => linesOf(output).filter(x => x !== '').slice(0, MAX_QUOTED_LINES).map(quoted)
+/** The first lines of a failed step's output, quoted. @param {string} output */
+const firstLines = output => filledLines(output).slice(0, MAX_QUOTED_LINES).map(quoted)
 
 /**
  * A failed gate's output as problem lines: its own become `- ` lines; anything else it printed (a
@@ -122,42 +163,41 @@ const firstLines = output => linesOf(output).filter(x => x !== '').slice(0, MAX_
  * @returns {string[]}
  */
 export function gateProblems(change, output) {
-  const lines = linesOf(output).filter(x => !isBlank(x)).map(x => x.replace(/^sdd-specs: /, '- '))
-    .map(x => (x.startsWith('- ') ? x : quoted(x)))
+  const lines = filledLines(output).map(x => x.replace(/^sdd-specs: /, '- ')).map(x => (x.startsWith('- ') ? x : quoted(x)))
   return lines.some(x => x.startsWith('- ')) ? lines : [`- the base-pin gate failed for ${change}`, ...lines]
 }
-
-/**
- * Ascending byte order, as `LC_ALL=C sort`: each character is one byte here.
- * @param {string} a
- * @param {string} b
- */
-const byteOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 // --- child processes -------------------------------------------------------------------------
 
 /**
- * The environment for child processes. A git hook (pre-commit, say) runs this with
- * GIT_INDEX_FILE set to the user's index. The checkouts below have indexes of their own, so git
- * must never be pointed at that one.
+ * The environment for child processes: no GitHub tokens, no LFS downloads, telemetry off. A git
+ * hook (pre-commit, say) runs this with GIT_INDEX_FILE set to the user's index. The checkouts
+ * below have indexes of their own, so git must never be pointed at that one.
  */
 function childEnv() {
-  const env = { ...process.env, OPENSPEC_TELEMETRY: '0' }
-  delete env.GIT_INDEX_FILE
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...process.env, OPENSPEC_TELEMETRY: '0', GIT_LFS_SKIP_SMUDGE: '1' }
+  for (const name of ['GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']) {
+    delete env[name]
+  }
   return env
 }
 
 /**
  * Runs git and returns its standard output; its errors go to ours, or nowhere with quiet.
+ * Throws when git can't be started, unless quiet.
  * @param {string[]} args
  * @param {{ quiet?: boolean }} [options]
  * @returns {Result}
  */
 function git(args, { quiet = false } = {}) {
-  const run = spawnSync('git', args, {
+  const ran = spawnSync('git', args, {
     env: childEnv(), encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', quiet ? 'ignore' : 'inherit'],
   })
-  return { status: run.status ?? -1, output: run.stdout ?? '' }
+  if (ran.error && !quiet) {
+    throw new InternalError(`cannot run git: ${messageOf(ran.error)}`)
+  }
+  return { status: ran.status ?? -1, output: ran.stdout ?? '' }
 }
 
 /**
@@ -166,378 +206,410 @@ function git(args, { quiet = false } = {}) {
  * @param {string} log a scratch file
  * @param {string} command
  * @param {string[]} args
- * @param {string} [cwd]
+ * @param {{ cwd?: string, timeout?: number }} [options]
  * @returns {Result}
  */
-function merged(log, command, args, cwd) {
+function merged(log, command, args, options = {}) {
   const fd = openSync(log, 'w')
-  let run
+  let ran
   try {
-    run = spawnSync(command, args, { cwd, env: childEnv(), stdio: ['ignore', fd, fd] })
+    ran = spawnSync(command, args, { ...options, env: childEnv(), stdio: ['ignore', fd, fd] })
   } finally {
     closeSync(fd)
   }
   const output = readFileSync(log, 'latin1')
-  return { status: run.status ?? -1, output: run.error ? `${output}\n${messageOf(run.error)}` : output }
+  const why = ran.error ? messageOf(ran.error) : ran.signal ? `stopped by ${ran.signal}` : ''
+  return { status: ran.status ?? -1, output: why === '' ? output : `${output}\n${why}` }
 }
 
 /**
+ * Stops the command if a signal arrived. Children are waited for without the event loop, so a
+ * signal is only seen when the loop gets a turn, here.
+ * @param {Io} io
+ */
+async function checkSignal(io) {
+  await new Promise(done => setImmediate(done))
+  const signal = io.signal?.() ?? 0
+  if (signal !== 0) {
+    throw new Stopped(signal)
+  }
+}
+
+// --- the file system ---------------------------------------------------------------------------
+
+/**
  * Renames a folder. On Windows, a virus scanner or indexer holding one of its new files open
- * makes that fail for a moment, so there it is tried again.
+ * makes that fail for a moment, so there it is tried again. The options are for tests.
  * @param {string} from
  * @param {string} to
+ * @param {{ attempt?: (from: string, to: string) => void, platform?: string, wait?: (ms: number) => void }} [options]
  */
-function rename(from, to) {
+export function rename(from, to, { attempt = renameSync, platform = process.platform, wait = sleep } = {}) {
   for (let tries = 1; ; tries++) {
     try {
-      renameSync(from, to)
+      attempt(from, to)
       return
     } catch (error) {
       const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? ''
-      if (process.platform !== 'win32' || tries >= RENAME_TRIES || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) {
+      if (platform !== 'win32' || tries >= RENAME_TRIES || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) {
         throw error
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_WAIT_MS)
+      wait(RENAME_WAIT_MS)
     }
   }
 }
 
 /** Names in a folder, as `ls` lists them: no dot files, none if it isn't there. @param {string} dir */
 function listed(dir) {
+  return existsSync(dir) ? readdirSync(dir).filter(x => !x.startsWith('.')) : []
+}
+
+/** Is it a folder, or a link to one? A link that dangles or loops isn't. @param {string} path */
+function isFolder(path) {
   try {
-    return readdirSync(dir).filter(x => !x.startsWith('.'))
+    return statSync(path).isDirectory()
   } catch {
-    return []
+    return false
   }
+}
+
+/** Makes a scratch folder where `mktemp -d` would, and returns its absolute path. */
+function scratchFolder() {
+  const parent = process.env.TMPDIR || (process.platform === 'win32' ? tmpdir() : '/tmp')
+  return mkdtempSync(join(resolve(parent), 'sdd-archive-'))
+}
+
+// --- the repository ----------------------------------------------------------------------------
+
+/** @param {string} dir */
+function rootOf(dir) {
+  const { status, output } = git(['-C', dir, 'rev-parse', '--show-toplevel'])
+  if (status !== 0) {
+    throw new InternalError(`${bytes(dir)} is not a git repository`)
+  }
+  return text(output.replace(/\n+$/, ''))
+}
+
+/**
+ * sdd-config.mjs and the repository's change-name rule, from this checkout's package.json
+ * (never the PR's). Imported here, not at the top, so verify still ends with a verdict when
+ * that file is missing or broken.
+ * @param {Io} io
+ * @returns {Promise<NameRules>}
+ */
+async function nameRules(io) {
+  let reason = 'cannot load sdd-config.mjs: re-run /sdd:init'
+  try {
+    const config = await import('./sdd-config.mjs')
+    reason = 'invalid sdd settings in package.json'
+    return { config, rule: /** @type {NameRules['rule']} */ (config.readConfig().changeNames) }
+  } catch (error) {
+    io.err(neutralise(`sdd-config: ${messageOf(error)}`))
+    throw new InternalError(reason)
+  }
+}
+
+/**
+ * The active changes in a working tree, in archive order, and whether every name is valid.
+ * @param {Io} io
+ * @param {string} root
+ * @returns {Promise<{ names: string[], ok: boolean }>}
+ */
+async function activeIn(io, root) {
+  const { config, rule } = await nameRules(io)
+  const changes = join(root, CHANGES)
+  const folders = isFolder(changes)
+    ? readdirSync(changes, { withFileTypes: true })
+      .filter(x => x.name !== 'archive' && !x.name.startsWith('.'))
+      // Only a link is looked up by name: a folder name that isn't valid UTF-8 can't be, and
+      // must be refused below, not skipped.
+      .filter(x => x.isDirectory() || (x.isSymbolicLink() && isFolder(join(changes, x.name))))
+      .map(x => bytes(x.name)).sort()
+    : []
+  const bad = folders.filter(x => !config.isValidChangeName(x, rule))
+  bad.forEach(x => io.err(neutralise(`sdd-archive: not a valid change name: ${shown(x)}`)))
+  return { names: folders.filter(x => !bad.includes(x)), ok: bad.length === 0 }
+}
+
+/**
+ * Folders directly under dir at a commit. A failing git is never read as "no folders".
+ * @param {string} root
+ * @param {string} commit
+ * @param {string} dir
+ * @returns {string[]}
+ */
+function foldersAt(root, commit, dir) {
+  const { status, output } = git(['-C', root, 'ls-tree', '-d', '-z', '--name-only', '--end-of-options', commit, `${dir}/`])
+  if (status !== 0) {
+    throw new InternalError(`git ls-tree ${commit} ${dir}/ failed, so what it holds is unknown`)
+  }
+  return entriesOf(output).map(x => x.slice(dir.length + 1)).sort()
+}
+
+/**
+ * @param {string} root
+ * @param {string} rev
+ * @param {string} what
+ */
+function commitOf(root, rev, what) {
+  const { status, output } = git(['-C', root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`])
+  if (status !== 0) {
+    throw new InternalError(`${what} is not a commit`)
+  }
+  return output.trim()
+}
+
+/**
+ * The paths a PR changes outside openspec/. A submodule counts whatever .gitmodules or the git
+ * settings say to ignore: a PR that moves one isn't only an archive.
+ * @param {string} root
+ * @param {string} base
+ * @param {string} result
+ * @returns {string[]}
+ */
+function changedOutside(root, base, result) {
+  const { status, output } = git(['-C', root, 'diff', '--no-renames', '--name-only', '--ignore-submodules=none', '-z', '--end-of-options', base, result])
+  // A failed diff must never read as "nothing outside".
+  if (status !== 0) {
+    throw new InternalError(`git diff ${base} ${result} failed, so what the PR changes outside openspec/ is unknown`)
+  }
+  return entriesOf(output).filter(x => !x.startsWith('openspec/'))
 }
 
 // --- commands ----------------------------------------------------------------------------------
 
-/** One run of this script: where it prints, and whether a verdict is still owed. */
-class Archiver {
-  /**
-   * @param {Io} io
-   * @param {string} dir
-   */
-  constructor(io, dir) {
-    this.io = io
-    this.dir = dir
-    this.verifying = false
-    this.verdictPrinted = false
-  }
+/**
+ * @param {Io} io
+ * @param {string} dir
+ */
+async function cmdActive(io, dir) {
+  const { names, ok } = await activeIn(io, rootOf(dir))
+  await checkSignal(io)
+  names.forEach(x => io.out(x))
+  return ok ? 0 : 1
+}
 
-  /** @param {string} message @returns {never} */
-  internal(message) {
-    this.io.err(`sdd-archive: ${message}`)
-    if (this.verifying) {
-      this.io.out(neutralise(`- reason: ${message}`))
-    }
-    throw new Stop(3)
+/**
+ * @param {Io} io
+ * @param {string} dir
+ */
+async function cmdRun(io, dir) {
+  const root = rootOf(dir)
+  const { names, ok } = await activeIn(io, root)
+  if (!ok) {
+    return 1
   }
-
-  /** @param {string} state */
-  verdict(state) {
-    this.verdictPrinted = true
-    this.io.out(`archive-mechanical: ${state}`)
-  }
-
-  /**
-   * Stops the run if a signal arrived. Children are waited for without the event loop, so a
-   * signal is only seen when the loop gets a turn, here.
-   */
-  async checkSignal() {
-    await new Promise(resolve => setImmediate(resolve))
-    const signal = this.io.signal?.() ?? 0
-    if (signal !== 0) {
-      throw new Stop(128 + signal)
-    }
-  }
-
-  root() {
-    const { status, output } = git(['-C', this.dir, 'rev-parse', '--show-toplevel'])
-    return status === 0 ? text(output.replace(/\n+$/, '')) : this.internal(`${bytes(this.dir)} is not a git repository`)
-  }
-
-  /**
-   * sdd-config.mjs and the repository's change-name rule, from this checkout's package.json
-   * (never the PR's). Imported here, not at the top, so verify still ends with a verdict when
-   * that file is missing or broken.
-   */
-  async names() {
-    try {
-      const config = await import('./sdd-config.mjs')
-      return { ...config, rule: config.readConfig().changeNames }
-    } catch (error) {
-      this.io.err(`sdd-config: ${messageOf(error)}`)
-      return this.internal('invalid sdd settings in package.json')
-    }
-  }
-
-  /**
-   * The active changes in a working tree, in archive order, and whether every name is valid.
-   * @param {string} root
-   * @returns {Promise<{ names: string[], ok: boolean }>}
-   */
-  async active(root) {
-    const { isValidChangeName, rule } = await this.names()
-    const folders = existsSync(join(root, CHANGES))
-      ? readdirSync(join(root, CHANGES), { withFileTypes: true })
-        .filter(x => x.name !== 'archive' && !x.name.startsWith('.'))
-        // A link to a folder counts. Only a link is looked up by name: a name that isn't valid
-        // UTF-8 can't be, and must be refused below, not skipped.
-        .filter(x => x.isDirectory() || (x.isSymbolicLink() && statSync(join(root, CHANGES, x.name), { throwIfNoEntry: false })?.isDirectory()))
-        .map(x => bytes(x.name)).sort(byteOrder)
-      : []
-    const bad = folders.filter(x => !isValidChangeName(x, rule))
-    for (const name of bad) {
-      // As JSON where it holds anything unusual, so a line break in it can't start a line.
-      const shown = /^[A-Za-z0-9._-]+$/.test(name) ? name : JSON.stringify(name)
-      this.io.err(neutralise(`sdd-archive: not a valid change name: ${shown}`))
-    }
-    return { names: folders.filter(x => !bad.includes(x)), ok: bad.length === 0 }
-  }
-
-  async cmdActive() {
-    const { names, ok } = await this.active(this.root())
-    names.forEach(x => this.io.out(x))
-    return ok ? 0 : 1
-  }
-
-  async cmdRun() {
-    const root = this.root()
-    const { names, ok } = await this.active(root)
-    if (!ok) {
-      return 1
-    }
-    if (names.length === 0) {
-      this.io.out('no active change')
-      return 0
-    }
-    const cli = join(root, ...CLI)
-    if (!existsSync(cli)) {
-      this.io.err(`sdd-archive: ${NOT_INSTALLED}`)
-      return 1
-    }
-    for (const name of names) {
-      await this.checkSignal()
-      this.io.out(`archiving ${name}`)
-      const { status } = spawnSync(process.execPath, [cli, 'archive', name, '--yes'], {
-        cwd: root, env: childEnv(), stdio: ['ignore', 'inherit', 'inherit'],
-      })
-      if (status !== 0) {
-        this.io.err(`sdd-archive: \`openspec archive ${name}\` failed; later changes were not archived`)
-        return 1
-      }
-    }
+  if (names.length === 0) {
+    io.out('no active change')
     return 0
   }
-
-  /**
-   * Folders directly under dir at a commit. A failing git is never read as "no folders".
-   * @param {string} root
-   * @param {string} commit
-   * @param {string} dir
-   * @returns {string[]}
-   */
-  foldersAt(root, commit, dir) {
-    const { status, output } = git(['-C', root, 'ls-tree', '-d', '--name-only', '--end-of-options', commit, `${dir}/`])
+  const cli = join(root, ...CLI)
+  if (!existsSync(cli)) {
+    io.err(`sdd-archive: ${NOT_INSTALLED}`)
+    return 1
+  }
+  await checkSignal(io)
+  for (const name of names) {
+    io.out(`archiving ${name}`)
+    const { status, error } = spawnSync(process.execPath, [cli, 'archive', name, '--yes'], {
+      cwd: root, env: childEnv(), stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    // Before its status is judged: the signal may have stopped the CLI too.
+    await checkSignal(io)
     if (status !== 0) {
-      this.internal(`git ls-tree ${commit} ${dir}/ failed, so what it holds is unknown`)
+      if (error) {
+        io.err(neutralise(`sdd-archive: ${messageOf(error)}`))
+      }
+      io.err(`sdd-archive: \`openspec archive ${name}\` failed; later changes were not archived`)
+      return 1
     }
-    return linesOf(output).map(x => (x.startsWith(`${dir}/`) ? x.slice(dir.length + 1) : x)).sort(byteOrder)
+  }
+  return 0
+}
+
+/**
+ * @param {Io} io
+ * @param {string} dir
+ * @param {string} baseRev
+ * @param {string} resultRev
+ * @returns {Promise<Verdict>}
+ */
+async function cmdVerify(io, dir, baseRev, resultRev) {
+  const root = rootOf(dir)
+  const base = commitOf(root, baseRev, 'base')
+  const result = commitOf(root, resultRev, 'result')
+  const compared = `- compared base ${base} with result ${result}`
+
+  const before = new Set(foldersAt(root, base, ARCHIVE))
+  const added = foldersAt(root, result, ARCHIVE).filter(x => !before.has(x))
+  if (added.length === 0) {
+    await checkSignal(io)
+    io.out(compared)
+    return 'not-an-archive-pr'
   }
 
-  /**
-   * @param {string} root
-   * @param {string} rev
-   * @param {string} what
-   */
-  commit(root, rev, what) {
-    const { status, output } = git(['-C', root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`])
-    return status === 0 ? output.trim() : this.internal(`${what} is not a commit`)
+  const { config, rule } = await nameRules(io)
+  const active = new Set(foldersAt(root, base, CHANGES).filter(x => x !== 'archive' && config.isValidChangeName(x, rule)))
+  /** @type {string[]} */
+  const problems = []
+  /** @type {Map<string, string>} change → its archive folder */
+  const archived = new Map()
+  for (const folder of added) {
+    const change = config.archivedChangeName(folder, active, rule)
+    if (change === null) {
+      problems.push(`- ${shown(folder)} is not a dated archive folder of a valid change name`)
+    } else if (!active.has(change)) {
+      problems.push(`- ${folder} archives ${change}, which is not an active change on the base`)
+    } else if (archived.has(change)) {
+      problems.push(`- ${change} is archived more than once`)
+    } else {
+      archived.set(change, folder)
+    }
+  }
+  problems.push(...changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
+
+  let status = problems.length === 0 ? 0 : 1
+  if (status === 0) {
+    if (!existsSync(join(root, ...CLI))) {
+      throw new InternalError(NOT_INSTALLED)
+    }
+    const changes = [...archived].map(([change, folder]) => ({ change, folder })).sort((a, b) => (a.change < b.change ? -1 : 1))
+    // Its status counts as much as its lines: a reproduction that failed part way must never
+    // leave a partial tree to pass for a match. The gate's notes (unfinished tasks) come back
+    // apart from the problems, so no line in them can hide or stand in for a problem.
+    const reproduced = await reproduce(io, root, base, result, changes)
+    await checkSignal(io)
+    status = reproduced.status
+    problems.push(...reproduced.lines)
+    reproduced.notes.filter(x => x.startsWith('- note: ')).forEach(x => io.out(neutralise(x)))
   }
 
-  /**
-   * @param {string} baseRev
-   * @param {string} resultRev
-   */
-  async cmdVerify(baseRev, resultRev) {
-    this.verifying = true
-    const root = this.root()
-    const base = this.commit(root, baseRev, 'base')
-    const result = this.commit(root, resultRev, 'result')
+  problems.forEach(x => io.out(neutralise(x)))
+  // 3 is this checkout failing (git, the file system), not a verdict on the PR.
+  if (status === 3) {
+    throw new InternalError('cannot re-run the archives in this checkout')
+  }
+  io.out(compared)
+  return status === 0 && problems.length === 0 ? 'success' : 'failure'
+}
 
-    const before = new Set(this.foldersAt(root, base, ARCHIVE))
-    const added = this.foldersAt(root, result, ARCHIVE).filter(x => !before.has(x))
-    if (added.length === 0) {
-      this.io.out(`- compared base ${base} with result ${result}`)
-      this.verdict('not-an-archive-pr')
-      return 0
+/**
+ * Re-runs the archives on a checkout of base and compares its openspec/ tree with result's.
+ * Adds a problem line for each difference, none on a match. Its status is 0 on a match, 1 when
+ * the result isn't a faithful archive, 3 when this checkout can't do the reproduction (each
+ * failure adds its reason first). A problem with the PR found before this checkout failed keeps
+ * the 1, so it is never mistaken for a local failure to retry.
+ * @param {Io} io
+ * @param {string} root
+ * @param {string} base
+ * @param {string} result
+ * @param {Archived[]} changes
+ * @returns {Promise<{ status: number, lines: string[], notes: string[] }>}
+ */
+async function reproduce(io, root, base, result, changes) {
+  /** @type {string[]} */
+  const lines = []
+  /** @type {string[]} */
+  const notes = []
+  const done = (/** @type {number} */ status) => ({ status, lines, notes })
+  // This checkout failed: its reason, then what the tool said. A line that is already there is
+  // a problem with the PR.
+  const failedHere = (/** @type {string} */ reason, /** @type {string} */ said) => {
+    const status = lines.length === 0 ? 3 : 1
+    lines.push(reason, ...firstLines(said))
+    return done(status)
+  }
+  let scratch = ''
+  try {
+    scratch = scratchFolder()
+  } catch (error) {
+    return failedHere('- cannot make a scratch directory:', messageOf(error))
+  }
+  const checkout = join(scratch, 'base')
+  const step = async (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {{ cwd?: string, timeout?: number }} */ options = {}) => {
+    const ran = merged(join(scratch, 'log'), command, args, options)
+    await checkSignal(io)
+    return ran
+  }
+  try {
+    // No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
+    const add = await step('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, base])
+    if (add.status !== 0) {
+      return failedHere('- cannot check out the base:', add.output)
     }
 
-    const { archivedChangeName, isValidChangeName, rule } = await this.names()
-    const active = new Set(this.foldersAt(root, base, CHANGES).filter(x => x !== 'archive' && isValidChangeName(x, rule)))
-    /** @type {string[]} */
-    let problems = []
-    /** @type {Map<string, string>} change → its archive folder */
-    const archived = new Map()
-    for (const folder of added) {
-      const change = archivedChangeName(folder, active, rule)
-      if (change === null) {
-        problems.push(`- ${folder} is not a dated archive folder of a valid change name`)
-      } else if (!active.has(change)) {
-        problems.push(`- ${folder} archives ${change}, which is not an active change on the base`)
-      } else if (archived.has(change)) {
-        problems.push(`- ${change} is archived more than once`)
+    for (const { change, folder } of changes) {
+      // Pins, against the main specs as the archives before it left them. A passing gate
+      // prints only notes (unfinished tasks).
+      const gate = await step(process.execPath, [join(SCRIPT_DIR, 'sdd-specs.mjs'), 'gate', '--cli-root', root, '--dir', checkout, '--change', change],
+        { timeout: STEP_TIMEOUT_MS })
+      if (gate.status === 0) {
+        notes.push(...linesOf(gate.output))
+      } else if (gate.status === 1) {
+        lines.push(...gateProblems(change, gate.output))
       } else {
-        archived.set(change, folder)
+        // 2 (usage), 3 (internal) or killed: the gate couldn't run here.
+        return failedHere(`- the base-pin gate could not run for ${change}:`, gate.output)
+      }
+
+      const before = new Set(listed(join(checkout, ARCHIVE)))
+      const archive = await step(process.execPath, [join(root, ...CLI), 'archive', change, '--yes'], { cwd: checkout, timeout: STEP_TIMEOUT_MS })
+      if (archive.status === -1) {
+        return failedHere(`- \`openspec archive ${change}\` did not start, or was stopped:`, archive.output)
+      }
+      if (archive.status !== 0) {
+        lines.push(`- \`openspec archive ${change}\` fails on the base:`, ...filledLines(archive.output).slice(-MAX_CLI_LINES).map(quoted))
+        return done(1)
+      }
+      // The archive folder carries today's date; give it the result's name. The new folder is
+      // the one that wasn't there before this archive.
+      const made = listed(join(checkout, ARCHIVE)).filter(x => !before.has(x))
+      if (made.length !== 1) {
+        lines.push(`- \`openspec archive ${change}\` did not add exactly one archive folder`)
+        return done(1)
+      }
+      if (made[0] !== folder) {
+        try {
+          rename(join(checkout, ARCHIVE, made[0]), join(checkout, ARCHIVE, folder))
+        } catch (error) {
+          return failedHere(`- cannot rename the archive folder of ${change} to ${folder}:`, messageOf(error))
+        }
       }
     }
 
-    // A failed diff must never read as "nothing outside".
-    const diff = git(['-C', root, 'diff', '--no-renames', '--name-only', '--end-of-options', base, result])
-    if (diff.status !== 0) {
-      this.internal(`git diff ${base} ${result} failed, so what the PR changes outside openspec/ is unknown`)
+    // -f: no ignore rule (.gitignore, info/exclude, core.excludesFile; bin/, packages/...)
+    // may drop a file the archives wrote: the comparison is with all a faithful archive holds.
+    const staged = await step('git', ['-C', checkout, 'add', '-A', '-f', '--', 'openspec'])
+    if (staged.status !== 0) {
+      return failedHere('- cannot stage the reproduced openspec/:', staged.output)
     }
-    problems.push(...linesOf(diff.output).filter(x => x !== '' && !x.startsWith('openspec/')).map(x => `- changed outside openspec/: ${x}`))
-
-    if (problems.length === 0) {
-      if (!existsSync(join(root, ...CLI))) {
-        this.internal(NOT_INSTALLED)
-      }
-      const changes = [...archived].map(([change, folder]) => ({ change, folder })).sort((a, b) => byteOrder(a.change, b.change))
-      // The gate's notes (unfinished tasks) come back apart from the problems, so no line in
-      // them can hide or stand in for a problem.
-      const { status, lines, notes } = await this.reproduce(root, base, result, changes)
-      notes.filter(x => x.startsWith('- note: ')).forEach(x => this.io.out(neutralise(x)))
-      problems = lines.filter(x => x !== '')
-      // Its status counts as much as its lines: a reproduction that failed part way must never
-      // leave a partial tree to pass for a match. 3 is this checkout failing (git, the file
-      // system), not a verdict on the PR.
-      if (status === 3) {
-        problems.forEach(x => this.io.out(neutralise(x)))
-        this.internal('cannot re-run the archives in this checkout')
-      }
-      if (status !== 0 && !problems.some(x => x.startsWith('- '))) {
-        problems.push('- re-running the archives on the base failed')
-      }
+    const tree = await step('git', ['-C', checkout, 'write-tree', '--prefix=openspec/'])
+    if (tree.status !== 0) {
+      return failedHere('- cannot read the reproduced openspec/:', tree.output)
     }
-
-    problems.forEach(x => this.io.out(neutralise(x)))
-    this.io.out(`- compared base ${base} with result ${result}`)
-    this.verdict(problems.length === 0 ? 'success' : 'failure')
-    return problems.length === 0 ? 0 : 1
-  }
-
-  /**
-   * Re-runs the archives on a checkout of base and compares its openspec/ tree with result's.
-   * Adds a problem line for each difference, none on a match. Its status is 0 on a match, 1 when
-   * the result isn't a faithful archive, 3 when this checkout can't do the reproduction (each
-   * failure adds its reason first). A problem with the PR found before this checkout failed keeps
-   * the 1, so it is never mistaken for a local failure to retry.
-   * @param {string} root
-   * @param {string} base
-   * @param {string} result
-   * @param {Archived[]} changes
-   * @returns {Promise<{ status: number, lines: string[], notes: string[] }>}
-   */
-  async reproduce(root, base, result, changes) {
-    /** @type {string[]} */
-    const lines = []
-    /** @type {string[]} */
-    const notes = []
-    let status = 0
-    const done = (/** @type {number} */ s) => ({ status: s, lines, notes })
-    // This checkout failed: its reason, then what the tool said.
-    const failedHere = (/** @type {string} */ reason, /** @type {string[]} */ said) => {
-      lines.push(reason, ...said)
-      return done(status === 0 ? 3 : 1)
+    // The result has an openspec/, since it adds an archive folder there.
+    const wanted = await step('git', ['-C', root, 'rev-parse', '--verify', '--end-of-options', `${result}:openspec`])
+    if (wanted.status !== 0) {
+      return failedHere('- cannot read the result\'s openspec/:', wanted.output)
     }
-    let scratch
+    const got = tree.output.trim()
+    const want = wanted.output.trim()
+    if (got !== want) {
+      const stat = git(['-C', root, 'diff', '--stat', '--end-of-options', got, want], { quiet: true })
+      lines.push('- re-running the archives on the base does not reproduce the result\'s openspec/:', ...linesOf(stat.output).map(quoted))
+    }
+    return done(lines.length === 0 ? 0 : 1)
+  } catch (error) {
+    if (error instanceof Stopped) {
+      throw error
+    }
+    return failedHere('- the reproduction stopped:', messageOf(error))
+  } finally {
+    git(['-C', root, 'worktree', 'remove', '--force', checkout], { quiet: true })
     try {
-      scratch = mkdtempSync(join(tmpdir(), 'sdd-archive-'))
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
     } catch {
-      return failedHere('- cannot make a scratch directory', [])
-    }
-    const checkout = join(scratch, 'base')
-    const log = join(scratch, 'log')
-    try {
-      await this.checkSignal()
-      // No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
-      const add = merged(log, 'git', ['-C', root, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, base])
-      if (add.status !== 0) {
-        await this.checkSignal()
-        return failedHere('- cannot check out the base:', firstLines(add.output))
-      }
-
-      for (const { change, folder } of changes) {
-        // Pins, against the main specs as the archives before it left them. A passing gate
-        // prints only notes (unfinished tasks).
-        const gate = merged(log, process.execPath, [join(SCRIPT_DIR, 'sdd-specs.mjs'), 'gate', '--cli-root', root, '--dir', checkout, '--change', change])
-        await this.checkSignal()
-        if (gate.status === 0) {
-          notes.push(...linesOf(gate.output))
-        } else if (gate.status === 1) {
-          lines.push(...gateProblems(change, gate.output))
-          status = 1
-        } else {
-          // 2 (usage), 3 (internal) or killed: the gate couldn't run here.
-          return failedHere(`- the base-pin gate could not run for ${change}:`,
-            linesOf(gate.output).filter(x => !isBlank(x)).slice(0, MAX_QUOTED_LINES).map(quoted))
-        }
-
-        const before = new Set(listed(join(checkout, ARCHIVE)))
-        const archive = merged(log, process.execPath, [join(root, ...CLI), 'archive', change, '--yes'], checkout)
-        await this.checkSignal()
-        if (archive.status !== 0) {
-          lines.push(`- \`openspec archive ${change}\` fails on the base:`,
-            ...linesOf(archive.output).filter(x => x !== '').slice(-MAX_CLI_LINES).map(quoted))
-          return done(1)
-        }
-        // The archive folder carries today's date; give it the result's name. The new folder is
-        // the one that wasn't there before this archive.
-        const made = listed(join(checkout, ARCHIVE)).filter(x => !before.has(x))
-        if (made.length !== 1) {
-          lines.push(`- \`openspec archive ${change}\` did not add exactly one archive folder`)
-          return done(1)
-        }
-        if (made[0] !== folder) {
-          try {
-            rename(join(checkout, ARCHIVE, made[0]), join(checkout, ARCHIVE, folder))
-          } catch (error) {
-            return failedHere(`- cannot rename the archive folder of ${change} to ${folder}:`, firstLines(messageOf(error)))
-          }
-        }
-      }
-
-      // -f: no ignore rule (.gitignore, info/exclude, core.excludesFile; bin/, packages/...)
-      // may drop a file the archives wrote: the comparison is with all a faithful archive holds.
-      const staged = merged(log, 'git', ['-C', checkout, 'add', '-A', '-f', '--', 'openspec'])
-      await this.checkSignal()
-      if (staged.status !== 0) {
-        return failedHere('- cannot stage the reproduced openspec/:', firstLines(staged.output))
-      }
-      const tree = merged(log, 'git', ['-C', checkout, 'write-tree', '--prefix=openspec/'])
-      await this.checkSignal()
-      if (tree.status !== 0) {
-        return failedHere('- cannot read the reproduced openspec/:', firstLines(tree.output))
-      }
-      const got = tree.output.trim()
-      const want = git(['-C', root, 'rev-parse', '--verify', '--end-of-options', `${result}:openspec`])
-      if (want.status !== 0 || got !== want.output.trim()) {
-        lines.push('- re-running the archives on the base does not reproduce the result\'s openspec/:')
-        const stat = git(['-C', root, 'diff', '--stat', '--end-of-options', got, want.output.trim()], { quiet: true })
-        lines.push(...linesOf(stat.output).map(quoted))
-        status = 1
-      }
-      return done(status)
-    } finally {
-      git(['-C', root, 'worktree', 'remove', '--force', checkout], { quiet: true })
-      try {
-        rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
-      } catch {
-        // Left in the temporary folder: never a reason to change the verdict.
-      }
+      // Left in the temporary folder: never a reason to change the verdict.
     }
   }
 }
@@ -562,31 +634,12 @@ function verifyArgs(args) {
 }
 
 /**
- * Writes a whole line of bytes before returning, so lines keep their order with each other and
- * with a child's output. A reader that went away is no reason to stop: the cleanup still runs.
- * @param {number} fd
- * @param {string} line
- */
-function writeLine(fd, line) {
-  let rest = Buffer.from(`${line}\n`, 'latin1')
-  while (rest.length > 0) {
-    try {
-      rest = rest.subarray(writeSync(fd, rest))
-    } catch (error) {
-      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EAGAIN') {
-        return
-      }
-    }
-  }
-}
-
-/**
  * The command line: its exit status, its lines written with io.out and io.err.
  * @param {string[]} argv
- * @param {Io} [io]
+ * @param {Io} io
  * @returns {Promise<number>}
  */
-export async function run(argv, io = { out: x => writeLine(1, x), err: x => writeLine(2, x) }) {
+export async function run(argv, io) {
   const [command, ...args] = argv
   let dir = '.'
   if (args[0] === '-C') {
@@ -594,34 +647,83 @@ export async function run(argv, io = { out: x => writeLine(1, x), err: x => writ
     args.splice(0, 2)
   }
   const revs = command === 'verify' ? verifyArgs(args) : null
-  const valid = dir !== '' && (revs !== null || (['active', 'run'].includes(command) && args.length === 0))
-  if (!valid) {
+  if (dir === '' || (revs === null && !(['active', 'run'].includes(command) && args.length === 0))) {
     io.err(USAGE)
     return 2
   }
-  const archiver = new Archiver(io, dir)
+  /** @type {Verdict} */
+  let verdict = 'failure'
   let status = 3
   try {
     if (revs !== null) {
-      status = await archiver.cmdVerify(revs.base, revs.result)
+      verdict = await cmdVerify(io, dir, revs.base, revs.result)
+      status = verdict === 'failure' ? 1 : 0
     } else {
-      status = command === 'run' ? await archiver.cmdRun() : await archiver.cmdActive()
+      status = command === 'run' ? await cmdRun(io, dir) : await cmdActive(io, dir)
     }
   } catch (error) {
-    if (error instanceof Stop) {
+    if (error instanceof Stopped) {
       status = error.status
     } else {
-      io.err(`sdd-archive: ${messageOf(error)}`)
-      if (archiver.verifying && !archiver.verdictPrinted) {
-        io.out(neutralise(`- reason: ${linesOf(messageOf(error))[0] ?? 'unknown'}`))
+      const reason = neutralise(messageOf(error))
+      io.err(`sdd-archive: ${reason}`)
+      if (revs !== null) {
+        io.out(`- reason: ${reason}`)
       }
     }
   }
-  // verify always ends with a verdict line, whatever stopped it.
-  if (archiver.verifying && !archiver.verdictPrinted) {
-    archiver.verdict('failure')
+  // The only place a verdict is printed, so verify always ends with one, whatever stopped it.
+  if (revs !== null) {
+    io.out(`archive-mechanical: ${verdict}`)
   }
   return status
+}
+
+/**
+ * Writes a whole line of bytes before returning, so lines keep their order with each other and
+ * with a child's output. False when it couldn't be written. A reader that went away is no
+ * failure: it didn't want the rest.
+ * @param {number} fd
+ * @param {string} line
+ * @returns {boolean}
+ */
+function writeLine(fd, line) {
+  let rest = Buffer.from(`${line}\n`, 'latin1')
+  while (rest.length > 0) {
+    try {
+      rest = rest.subarray(writeSync(fd, rest))
+    } catch (error) {
+      const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? ''
+      if (code !== 'EAGAIN') {
+        return READER_GONE.includes(code)
+      }
+      sleep(WRITE_WAIT_MS)
+    }
+  }
+  return true
+}
+
+/**
+ * Runs the command line with the process's own streams and signals.
+ * @param {string[]} argv
+ */
+async function main(argv) {
+  if (process.platform === 'win32') {
+    // Without it, git.exe is looked for in the current folder before PATH.
+    process.env.NoDefaultCurrentDirectoryInExePath = '1'
+  }
+  let received = 0
+  for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
+    process.on(signal, (_, number) => { received ||= number })
+  }
+  let written = true
+  const status = await run(argv, {
+    out: x => { written = writeLine(1, x) && written },
+    err: x => { writeLine(2, x) },
+    signal: () => received,
+  })
+  // Output that was lost (to a full disk, say) is never a success.
+  return status === 0 && !written ? 3 : status
 }
 
 function isMain() {
@@ -632,12 +734,8 @@ function isMain() {
   }
 }
 
-if (isMain()) {
-  let received = 0
-  for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
-    process.on(signal, (_, number) => { received ||= number })
-  }
-  process.exitCode = await run(process.argv.slice(2), {
-    out: x => writeLine(1, x), err: x => writeLine(2, x), signal: () => received,
-  })
+// sdd-archive.sh sets SDD_ARCHIVE_EXIT_BASE, and explains it.
+const exitBase = process.env.SDD_ARCHIVE_EXIT_BASE
+if (exitBase !== undefined || isMain()) {
+  process.exitCode = await main(process.argv.slice(2)) + Number(exitBase ?? 0)
 }

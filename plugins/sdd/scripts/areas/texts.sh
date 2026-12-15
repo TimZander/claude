@@ -6,6 +6,8 @@ set -euo pipefail
 
 # /sdd:archive-pr checks for this exact text to tell a 0.4.3+ sdd-archive.sh from an older one.
 grep -qF -- 'add -A -f -- openspec' "$T/sdd-archive.sh" || fail "sdd-archive.sh lost the text /sdd:archive-pr checks for"
+# There it is only a comment: the call itself is in sdd-archive.mjs.
+grep -qF -- "'add', '-A', '-f', '--', 'openspec'" "$T/sdd-archive.mjs" || fail "sdd-archive.mjs no longer stages ignored files"
 grep -qF -- "grep -qF -- 'add -A -f -- openspec' scripts/sdd/sdd-archive.sh" "$SCRIPT_DIR/../skills/archive-pr/SKILL.md" \
     || fail "/sdd:archive-pr no longer checks the installed sdd-archive.sh"
 

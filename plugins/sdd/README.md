@@ -353,13 +353,25 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
 - **`sdd-archive.sh` is much faster on Windows.** Git Bash starts each process slowly, and
   `verify` started over 70. The work is now in `scripts/sdd/sdd-archive.mjs`, which `/sdd:init`
   adds, and `sdd-archive.sh` only starts it: on one Windows laptop with endpoint security,
-  `verify` went from about 38 seconds to 6. `/sdd:archive-pr`, `check-specs.sh` and
-  `sdd-azure-pr.sh merge` use it, so they gain too. The commands, verdict lines and exit codes
-  are the same, so CI and anything else that calls `sdd-archive.sh` needs no change.
-- **Two small differences.** A change name that isn't valid is shown in double quotes when it
-  holds unusual characters (`"a b"`, not `a\ b`). And when git can't list a commit's folders,
-  `verify` now fails with that reason; it used to read the failure as no folders, which could
-  end in `not-an-archive-pr`.
+  `verify` went from 17-20 seconds to 3-4. `/sdd:archive-pr`, `check-specs.sh` and
+  `sdd-azure-pr.sh merge` use it, so they gain too. The commands and verdict lines are the same,
+  so CI and anything else that calls `sdd-archive.sh` needs no change.
+- **`verify` refuses two things it let through.** A submodule moved in the archive PR counts as a
+  change outside `openspec/` even when `.gitmodules` or the git settings hide it from `git diff`.
+  And when git can't list a commit's folders, `verify` fails with that reason; it used to read the
+  failure as no folders, which could end in `not-an-archive-pr`.
+- **`verify` accepts a faithful archive with a non-ASCII file name under `openspec/`.** It used to
+  report that file as changed outside `openspec/`.
+- **Exit 3 (this checkout failed) instead of 1 (the PR failed)** when the OpenSpec CLI can't start
+  or is stopped during `verify`, or takes over 10 minutes. `verify` also needs Node for a PR that
+  isn't an archive PR.
+- **A signal** takes effect once the process running at that moment ends, so that `verify` always
+  removes its scratch checkout.
+- **Smaller differences.** A usage error prints a short usage text, and an empty `-C ''` is one. An
+  invalid change name with characters beyond printable ASCII is shown as JSON (`"日"`, `"a\nb"`).
+  The git and OpenSpec processes it starts don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't
+  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` never run
+  a `git.exe` from the current folder.
 
 ## Upgrading to 0.5.2
 
