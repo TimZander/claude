@@ -183,7 +183,8 @@ the other files:
   (`^7.1.1`, past the Windows command- and argument-injection advisories in the 7.0.6 OpenSpec
   pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
-  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, and the `prepare` script
+  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, a `spec:check` still set to
+  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
@@ -354,11 +355,18 @@ What changes:
   `scripts/sdd/check-specs.mjs`, which `/sdd:init` adds: on one Windows laptop with endpoint
   security, checking a valid change went from 13.5 seconds to 3.2. Run it as `node
   scripts/sdd/check-specs.mjs`. `check-specs.sh` takes the same arguments and only starts it, so
-  CI and anything else that calls it needs no change. The checks, their output and the exit
-  statuses are the same.
+  CI and anything else that calls it needs no change. The checks and their verdict lines are the
+  same; the next points are what differs.
 - **The `spec:check` npm script** runs `check-specs.mjs` directly. `/sdd:init` updates the values
   sdd wrote; a value of your own is kept, with a warning.
-- **A signal** (Ctrl+C) exits with 128 plus its number once the temporary checkout is removed.
+- **It explains more, and passes less.** When git fails, the reason is followed by git's own
+  words. A commit whose files git can't list is exit 3; it used to read as one without
+  `node_modules/`. A pin check that ends without a verdict is a failure.
+- **A signal** exits with 128 plus its number once the temporary checkout is removed, and prints
+  no verdict. Not on Windows, where only Ctrl+C reaches it.
+- **Its child processes** don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't download LFS files.
+- **A permission rule** that names `bash scripts/sdd/check-specs.sh` doesn't cover `node
+  scripts/sdd/check-specs.mjs`, which the workflow doc and `/sdd:spec-fix` now use.
 
 ## Upgrading to 0.5.3
 
@@ -714,7 +722,8 @@ bash plugins/sdd/scripts/test_sdd.sh init optout
 The unit tests (Node 22, for `--test` with a glob) run the scripts' pure rules in-process, in
 seconds: the Azure DevOps remote, PR, policy, completion, archive-PR and install checks
 (`sdd-azure.mjs`), the settings (`sdd-config.mjs`), which bash npm scripts run through
-(`bash.mjs`), the GitHub reporter (`sdd-github.mjs`) and the log-text cleaning (`sdd-specs.mjs`).
+(`bash.mjs`), the GitHub reporter (`sdd-github.mjs`), the log-text cleaning (`sdd-specs.mjs`), and
+the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`.
 
 The smoke test runs the installer and the installed scripts against real git repos and a stub
 OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharing `lib.sh`):
@@ -724,4 +733,5 @@ you changed rather than all of them; the `symlinks` area prints `skip:` there un
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
-there), `init`, `azure-init`, `settings` and `texts`.
+there), `pins`, `usage`, `init`, `azure-init`, `settings`, `texts`, `installed`, `archive` and
+`verify`.

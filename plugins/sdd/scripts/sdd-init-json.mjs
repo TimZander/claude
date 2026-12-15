@@ -2,7 +2,8 @@
 // already set: a different value, or a non-object where sdd adds a key, is reported as a
 // warning for the owner to reconcile. The exceptions undo what sdd itself wrote before: an npm
 // script still holding the `bash scripts/sdd/...` value of sdd before 0.4.7 is moved to
-// `node scripts/sdd/bash.mjs ...` (printed as `updated ...`), the `prepare` script it added
+// `node scripts/sdd/bash.mjs ...`, a `spec:check` sdd wrote before 0.5.5 is moved to
+// `node scripts/sdd/check-specs.mjs` (both printed as `updated ...`), the `prepare` script it added
 // before 0.5.1 is removed, and so is the SessionStart hook it added to .claude/settings.json
 // before 0.5.0 (both printed as `removed ...`).
 //

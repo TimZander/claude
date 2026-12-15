@@ -14,7 +14,7 @@ case "$self" in
     *) script="./check-specs.mjs" ;;
 esac
 
-# The last line is a verdict, whatever stops it.
+# The last line is a verdict when node or the script is missing, too.
 cannot_run() {
     echo "check-specs: $1" >&2
     echo "- reason: $1"
