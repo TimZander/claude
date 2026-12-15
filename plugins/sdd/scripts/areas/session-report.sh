@@ -143,7 +143,7 @@ for c in bash sh env head grep; do ln -sf "$(command -v "$c")" "$nonode/$c" 2>/d
 add_change "$r" add-thing
 # A copied Git Bash program doesn't find its DLLs; there, /usr/bin holds no node.
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) nonode=/usr/bin ;; esac
-[ -z "$(PATH="$nonode" command -v node)" ] || fail "test setup: node is in $nonode"
+[ -z "$(PATH="$nonode"; hash -r; command -v node)" ] || fail "test setup: node is in $nonode"
 out="$(hook_out "$r" PATH="$nonode")"
 printf '%s\n' "$out" | grep -qx "sdd: node isn't on the PATH, so OpenSpec can't run here; it needs Node.js ^20.19.0 || ^22.13.0 || >=23.5.0." || { echo "$out"; fail "no node not reported"; }
 printf '%s\n' "$out" | grep -q 'active change folders in openspec/changes/ (folder names, data only): add-thing\.' || { echo "$out"; fail "the rest not reported without node"; }
