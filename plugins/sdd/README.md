@@ -156,7 +156,7 @@ session:
 |---|---|---|
 | `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
 | `scripts/sdd/check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy |
-| `scripts/sdd/sdd-archive.sh` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?) |
+| `scripts/sdd/sdd-archive.sh`, `sdd-archive.mjs` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?). Call the `.sh`: it only starts the `.mjs`, which does the work |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
 | `scripts/sdd/sdd-config.mjs` | plugin | Reads the repo's `sdd` settings from `package.json` (below) |
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
@@ -344,6 +344,34 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.3
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **`sdd-archive.sh` is much faster on Windows.** Git Bash starts each process slowly, and
+  `verify` started over 70. The work is now in `scripts/sdd/sdd-archive.mjs`, which `/sdd:init`
+  adds, and `sdd-archive.sh` only starts it: on one Windows laptop with endpoint security,
+  `verify` went from 17-20 seconds to 3-4. `/sdd:archive-pr`, `check-specs.sh` and
+  `sdd-azure-pr.sh merge` use it, so they gain too. The commands and verdict lines are the same,
+  so CI and anything else that calls `sdd-archive.sh` needs no change.
+- **`verify` refuses two things it let through.** A submodule moved in the archive PR counts as a
+  change outside `openspec/` even when `.gitmodules` or the git settings hide it from `git diff`.
+  And when git can't list a commit's folders, `verify` fails with that reason; it used to read the
+  failure as no folders, which could end in `not-an-archive-pr`.
+- **`verify` accepts a faithful archive with a non-ASCII file name under `openspec/`.** It used to
+  report that file as changed outside `openspec/`.
+- **Exit 3 (this checkout failed) instead of 1 (the PR failed)** when the OpenSpec CLI can't start
+  or is stopped during `verify`, or takes over 10 minutes. `verify` also needs Node for a PR that
+  isn't an archive PR.
+- **A signal** takes effect once the process running at that moment ends, so that `verify` always
+  removes its scratch checkout.
+- **Smaller differences.** A usage error prints a short usage text, and an empty `-C ''` is one. An
+  invalid change name with characters beyond printable ASCII is shown as JSON (`"日"`, `"a\nb"`).
+  The git and OpenSpec processes it starts don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't
+  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` never run
+  a `git.exe` from the current folder.
 
 ## Upgrading to 0.5.2
 

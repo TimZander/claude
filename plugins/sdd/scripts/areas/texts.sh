@@ -6,6 +6,8 @@ set -euo pipefail
 
 # /sdd:archive-pr checks for this exact text to tell a 0.4.3+ sdd-archive.sh from an older one.
 grep -qF -- 'add -A -f -- openspec' "$T/sdd-archive.sh" || fail "sdd-archive.sh lost the text /sdd:archive-pr checks for"
+# There it is only a comment: the call itself is in sdd-archive.mjs.
+grep -qF -- "'add', '-A', '-f', '--', 'openspec'" "$T/sdd-archive.mjs" || fail "sdd-archive.mjs no longer stages ignored files"
 grep -qF -- "grep -qF -- 'add -A -f -- openspec' scripts/sdd/sdd-archive.sh" "$SCRIPT_DIR/../skills/archive-pr/SKILL.md" \
     || fail "/sdd:archive-pr no longer checks the installed sdd-archive.sh"
 
@@ -54,7 +56,7 @@ bad="$( {
     current_readme "$P/../start-work/README.md" | grep -E -- "$plain"
 } | grep -v '/start-work/scripts/test_' || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "a remedy tells the agent to run a plain npm install or npm ci, or to install itself"; }
-for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.sh" "$P/template/scripts/sdd/sdd-archive.sh" \
+for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.sh" "$P/template/scripts/sdd/sdd-archive.mjs" \
     "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.sh" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
     grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
 done
@@ -62,7 +64,7 @@ grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-wo
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
 
 # Every git call given a revision from a variable ends git's options before it, so a value that
-# starts with `-` is never read as an option (check-specs.sh, sdd-archive.sh and sdd-specs.mjs
+# starts with `-` is never read as an option (check-specs.sh, sdd-archive.mjs and sdd-specs.mjs
 # also verify each revision with `rev-parse --verify` before using it). A line-based check:
 # a call split over lines, or a revision passed unquoted or through an array, isn't seen.
 eoo_scan() {
@@ -113,8 +115,8 @@ bad="$(grep -rniE 'merg(e|es|ed|ing) without (a |any )?review|without waiting fo
     "$P/template" "$P/skills" "$P/commands" "$P/README.md" "$P/../../.github" || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "text says an archive PR merges without review"; }
 rule="still apply, required approvals included, unless \`archiveBypassReviewers\` lets an Azure DevOps archive PR complete past a minimum-reviewer count"
-for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.sh" "$P/skills/archive-pr/SKILL.md" "$P/README.md"; do
-    tr '\r\n' '  ' < "$f" | sed 's/[#*] */ /g; s/  */ /g' | grep -qF -- "$rule" || fail "${f##*/} doesn't state the archive rule"
+for f in "$P/template/.claude/sdd-workflow.md" "$P/template/scripts/sdd/sdd-archive.mjs" "$P/skills/archive-pr/SKILL.md" "$P/README.md"; do
+    tr '\r\n' '  ' < "$f" | sed 's/[#*] */ /g; s|// | |g; s/  */ /g' | grep -qF -- "$rule" || fail "${f##*/} doesn't state the archive rule"
 done
 pass "every text says an archive PR is verified mechanical and the repository's policies still apply"
 

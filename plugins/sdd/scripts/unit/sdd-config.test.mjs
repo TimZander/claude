@@ -174,6 +174,19 @@ test('archivedChangeName_realDatePrefix_givesTheChange', () => {
   }
 })
 
+test('archivedChangeName_activeChangeNamedWithADate_isTheWholeFolderName', () => {
+  // Arrange
+  const folder = '2026-03-04-add-x'
+
+  // Act
+  const active = archivedChangeName(folder, new Set([folder, 'add-x']), 'default')
+  const refusedByRule = archivedChangeName(folder, new Set([folder]), 'lowercase')
+
+  // Assert
+  assert.equal(active, folder)
+  assert.equal(refusedByRule, 'add-x')
+})
+
 test('archivedChangeName_impossibleDatePrefix_isNotAnArchiveFolder', () => {
   // Arrange
   const folders = ['9999-99-99-add-x', '2026-13-01-add-x', '2026-00-10-add-x', '2026-04-31-add-x', '2026-02-29-add-x', '1900-02-29-add-x', '2026-01-00-add-x']
