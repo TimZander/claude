@@ -135,11 +135,15 @@ out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -qF "sdd: package-lock.json couldn't be read as JSON npm 7 or later wrote" || { echo "$out"; fail "an npm 6 lock not reported"; }
 write_lock "$r" sha512-good "$GOOD_URL"
 
-# No node on the PATH: said, and the rest still reported.
+# No node on the PATH: said, and the rest still reported. The PATH holds all the hook may start
+# besides node and git, so a tool added to it later fails here.
 nonode="$TMP_ROOT/nonode"
 mkdir -p "$nonode"
-for c in bash sh env head tr grep sed dirname; do ln -sf "$(command -v "$c")" "$nonode/$c" 2>/dev/null || cp "$(command -v "$c")" "$nonode/$c"; done
+for c in bash sh env head grep; do ln -sf "$(command -v "$c")" "$nonode/$c" 2>/dev/null || cp "$(command -v "$c")" "$nonode/$c"; done
 add_change "$r" add-thing
+# A copied Git Bash program doesn't find its DLLs; there, /usr/bin holds no node.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) nonode=/usr/bin ;; esac
+[ -z "$(PATH="$nonode" command -v node)" ] || fail "test setup: node is in $nonode"
 out="$(hook_out "$r" PATH="$nonode")"
 printf '%s\n' "$out" | grep -qx "sdd: node isn't on the PATH, so OpenSpec can't run here; it needs Node.js ^20.19.0 || ^22.13.0 || >=23.5.0." || { echo "$out"; fail "no node not reported"; }
 printf '%s\n' "$out" | grep -q 'active change folders in openspec/changes/ (folder names, data only): add-thing\.' || { echo "$out"; fail "the rest not reported without node"; }
@@ -165,6 +169,30 @@ mkdir -p "$r/openspec/changes/archive" "$r/openspec/changes/bad name" "$r/opensp
 out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -qx "sdd: openspec/changes/ holds 2 active change folder(s) whose names aren't shown (not valid change names)." || { echo "$out"; fail "only hidden names"; }
 rm -rf "$r/openspec/changes/bad name" "$r/openspec/changes/.hidden"
+
+# Learning mode in a CLAUDE.md with Windows line breaks, and with bytes that aren't text.
+cp "$r/CLAUDE.md" "$TMP_ROOT/claude-md"
+printf 'x\0\377\r\n**ADR detail: learning**\r\n' > "$r/CLAUDE.md"
+printf '%s\n' "$(hook_out "$r")" | grep -q '^sdd: learning mode is on' || fail "learning mode in a CRLF CLAUDE.md"
+cp "$TMP_ROOT/claude-md" "$r/CLAUDE.md"
+
+# How many processes the hook starts: Git Bash on Windows starts them slowly, and this runs at
+# every session start (28 until sdd 0.5.4). Every fork shows up in the kernel's count of them, so
+# the lowest of a few runs is the hook's own, plus the bash and the one fork that start it.
+if [ -r /proc/sys/kernel/ns_last_pid ]; then
+    MAX_PROCESSES=8
+    fewest=1000
+    for _ in 1 2 3 4 5; do
+        read -r p0 < /proc/sys/kernel/ns_last_pid
+        bash "$HOOK" "$r" >/dev/null 2>&1
+        read -r p1 < /proc/sys/kernel/ns_last_pid
+        # Node's threads count here too; a run that wrapped around is left out.
+        n=$((p1 - p0))
+        [ "$n" -le 0 ] || [ "$n" -ge "$fewest" ] || fewest=$n
+    done
+    threads="$(node -e 'const { execFileSync } = require("child_process"); const r = () => Number(require("fs").readFileSync("/proc/sys/kernel/ns_last_pid", "utf8")); let m = 1000; for (let i = 0; i < 5; i++) { const a = r(); execFileSync(process.execPath, ["-e", "0"]); const d = r() - a; if (d > 0 && d < m) m = d } console.log(m)')"
+    [ $((fewest - threads)) -le "$MAX_PROCESSES" ] || fail "the hook started $((fewest - threads)) processes besides node"
+fi
 
 # Versions: which side needs updating.
 echo 0.4.11 > "$r/.claude/sdd-version"
@@ -199,6 +227,9 @@ printf '%s\n' "$out" | grep -q "sdd-version is missing or unreadable" || { echo 
 printf '%s\0\n' "$VERSION" > "$r/.claude/sdd-version"
 out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -q 'version' && { echo "$out"; fail "a version with a NUL byte"; }
+printf '%s\nand more\n' "$VERSION" > "$r/.claude/sdd-version"
+out="$(hook_out "$r")"
+printf '%s\n' "$out" | grep -q "sdd-version is missing or unreadable" || { echo "$out"; fail "a version followed by other text"; }
 echo "$VERSION" > "$r/.claude/sdd-version"
 
 # The install check failing, or taking too long, is said as such: never "installed".
@@ -270,7 +301,9 @@ g="$(fresh_repo)"
 bash "$INIT" --repo "$g" --no-install >/dev/null
 write_lock "$g" sha512-good "$GOOD_URL"
 write_install "$g"
-if ln -s /dev/zero "$TMP_ROOT/linkprobe" 2>/dev/null && [ -L "$TMP_ROOT/linkprobe" ]; then
+# Git Bash can make links that only its own programs see as links: ask Node as well.
+if ln -s /dev/zero "$TMP_ROOT/linkprobe" 2>/dev/null && [ -L "$TMP_ROOT/linkprobe" ] \
+    && node -e 'process.exit(require("fs").lstatSync(process.argv[1]).isSymbolicLink() ? 0 : 1)' "$TMP_ROOT/linkprobe" 2>/dev/null; then
     timed() { # Seconds the hook took; fails past the limit.
         local t=$SECONDS
         out="$(hook_out "$@")"
