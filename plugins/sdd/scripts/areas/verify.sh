@@ -68,6 +68,41 @@ done
 expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
 pass "verify fails, and doesn't pass, when git diff or git ls-tree fails"
 
+# Links under openspec/ on the base: `openspec archive` follows a capability folder that is a link,
+# and writes spec.md where it points. Both commits are made in the index, so this runs on Windows
+# too, where git checks the link out as a text file.
+rl="$(fresh_repo)"
+mkdir -p "$rl/scripts" && cp -R "$T" "$rl/scripts/sdd" && install_stub "$rl" && echo node_modules > "$rl/.gitignore"
+linked="$TMP_ROOT/linked-capability"
+mkdir -p "$linked" && echo 'not in the checkout' > "$linked/spec.md"
+add_change "$rl" y
+git -C "$rl" add -A
+blob="$(printf '%s' "$(node_path "$linked")" | git -C "$rl" hash-object -w --stdin)"
+git -C "$rl" update-index --add --cacheinfo "120000,$blob,openspec/specs/y"
+git -C "$rl" commit -q -m base && git -C "$rl" reset -q --hard
+lbase="$(git -C "$rl" rev-parse HEAD)"
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/y openspec/changes/archive/2026-01-01-y
+git -C "$rl" commit -q -m archive
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base "$lbase" --result HEAD
+[ "$(cat "$linked/spec.md")" = 'not in the checkout' ] || { cat "$TMP_ROOT/out"; fail "a linked capability folder: verify wrote outside its checkout"; }
+grep -qx -- '- symbolic link or submodule on the base: openspec/specs/y' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a linked capability folder not named"; }
+grep -q "^- compared base $lbase with result " "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a linked capability folder: no comparison line"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a linked capability folder passed verify"; }
+# A submodule on the base is refused too.
+git -C "$rl" checkout -q -f -b submodule "$lbase"
+git -C "$rl" rm -q --cached openspec/specs/y
+git -C "$rl" update-index --add --cacheinfo "160000,$lbase,openspec/specs/sub"
+git -C "$rl" commit -q -m submodule
+sbase="$(git -C "$rl" rev-parse HEAD)"
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/y openspec/changes/archive/2026-01-01-y
+git -C "$rl" commit -q -m archive
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base "$sbase" --result HEAD
+grep -qx -- '- symbolic link or submodule on the base: openspec/specs/sub' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a submodule not named"; }
+# When git can't list them, that is no "no links".
+expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='ls-tree -r' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q '^- reason: git ls-tree [0-9a-f]* openspec failed, so what it holds is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing listing of openspec/ not reported"; }
+pass "verify refuses links and submodules under openspec/ on the base, and writes nothing through them"
+
 # 0.4.3: verify compares what the PR holds, whatever .gitignore says. Here a .NET-style rule
 # ignores the files of a change named `packages`, which was force-added on the base.
 rg="$(fresh_repo)"

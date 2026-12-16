@@ -26,7 +26,9 @@
 //       re-running `openspec archive` for those changes on <base> reproduces
 //       <result>'s openspec/ tree exactly (every file counts: ignore rules don't
 //       apply), and nothing outside openspec/ changed. A reproduction that fails is
-//       a failure, never a match.
+//       a failure, never a match. So is a <base> with symbolic links or submodules under
+//       openspec/, and nothing is archived: `openspec archive` writes through a linked
+//       capability folder, outside the checkout.
 //       Right before each archive, in that order, the change's base pins must
 //       match the main specs as they are at that moment (unless pins are off in
 //       package.json). Unfinished tasks don't fail it: the change is archived as
@@ -350,6 +352,22 @@ function foldersAt(root, commit, dir) {
 }
 
 /**
+ * The symbolic links and submodules under openspec/ at a commit. A failing git is never read as
+ * "none".
+ * @param {NameRules['config']} config
+ * @param {string} root
+ * @param {string} commit
+ * @returns {string[]}
+ */
+function specialAt(config, root, commit) {
+  const { status, output } = git(['-C', root, 'ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit, '--', 'openspec'])
+  if (status !== 0) {
+    throw new InternalError(`git ls-tree ${commit} openspec failed, so what it holds is unknown`)
+  }
+  return config.specialEntries(config.treeEntries(output))
+}
+
+/**
  * @param {string} root
  * @param {string} rev
  * @param {string} what
@@ -470,6 +488,8 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
     }
   }
   problems.push(...changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
+  // Only the base's: a link only the result has can't match what the archives reproduce.
+  problems.push(...specialAt(config, root, base).map(x => `- symbolic link or submodule on the base: ${shown(x)}`))
 
   let status = problems.length === 0 ? 0 : 1
   if (status === 0) {
