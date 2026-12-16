@@ -295,6 +295,9 @@ code in it or fake its verdict. On GitHub:
 - **The CLI always comes from the trusted checkout.** It is taken from that checkout's
   `node_modules`, never from the PR's tree, and a revision that tracks `node_modules/` fails
   outright.
+- **`check-specs` refuses links.** A revision with a symbolic link or a submodule under
+  `openspec/` fails before the CLI runs, because `openspec archive` writes through a linked
+  capability folder, outside the temporary checkout.
 - **Text from the PR can't start a log line.** CLI output and repo paths are quoted (`  | `,
   `- `), with `::` and `##[` broken. Change names must match `[A-Za-z0-9][A-Za-z0-9._-]*` as a
   whole (a name with a line break fails), or the stricter `lowercase` rule. In the comment, PR
@@ -345,6 +348,18 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.6
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **`check-specs` refuses a revision with a symbolic link or a submodule under `openspec/`.**
+  With `openspec/specs/<capability>` committed as a link, `openspec archive` (1.14.1) wrote
+  `spec.md` where the link points, outside the temporary checkout, and the check passed. Such a
+  revision now fails before the CLI runs, and each link is listed. The requirements check and the
+  main specs' diff already refused them. If your repository has such a link, replace it with the
+  files it points to.
 
 ## Upgrading to 0.5.5
 
