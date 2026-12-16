@@ -46,7 +46,8 @@ In a path inside single quotes, write a `'` as `'\''`.
 
 1. **Gather the facts.** Run `<handoff> state`. It reports the branch, its upstream and how far
    ahead or behind it is, uncommitted files, stashes, other worktrees, and whether this is a
-   cloud session.
+   cloud session. If it refuses because the folder may be left over from a worktree, ask the user
+   which checkout the note belongs in.
 2. **Pick the note's path.** Run `<handoff> new` either way: it adds `docs/handoffs/` to the
    repository's `.git/info/exclude`, a local ignore list that is never committed, so the note
    stays out of `git status` and out of every commit. Use **$ARGUMENTS** if it names a path in

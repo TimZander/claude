@@ -50,6 +50,7 @@ expect_exit 2 bash "$H" commit -C "$r" a b
 expect_exit 1 bash "$H" state -C "$TMP_ROOT"
 expect_exit 1 bash "$H" drop -C "$r" "docs/handoffs/../x.md"
 expect_exit 1 bash "$H" drop -C "$r" "notes/x.md"
+(cd "$r" && expect_exit 1 bash "$H" state -C "") || fail "an empty -C was taken for none"
 pass "usage errors exit 2, outside a repo or a bad note path exits 1"
 
 # --- new: free note names, kept out of git ------------------------------------------------
@@ -264,13 +265,14 @@ expect_exit 2 bash "$H" find -C "$r" a b
 expect_exit 2 bash "$H" open -C "$r" extra
 expect_exit 0 bash "$H" open -C "$r"
 expect_rows "with no other worktree" "$r"
+mkdir "$r/sub" && echo x > "$r/sub/x" && git -C "$r" add sub && git -C "$r" commit -q -m sub && git -C "$r" push -q 2>/dev/null
 lw="$TMP_ROOT/linked tree.$RANDOM"
 git -C "$r" worktree add -q -b side "$lw" 2>/dev/null
 before="$(cat "$r/.git/info/exclude")"
 expect_rows "with no notes anywhere" "$lw"
 [ ! -e "$r/docs" ] && [ ! -e "$lw/docs" ] || fail "find created a folder"
 [ "$(cat "$r/.git/info/exclude")" = "$before" ] || fail "find changed the exclude list"
-mkdir -p "$r/$D/2026-04-30.md" "$lw/sub"
+mkdir -p "$r/$D/2026-04-30.md"
 put "$r/$n1" "Main old"
 put "$r/$D/2026-05-01-2.md" 'Open C:\new'
 put "$r/$D/custom.md" Custom
@@ -332,6 +334,14 @@ expect_rows "committed notes, their copies, and the remote branch's" "$r" \
     "$cut${T}cut${T}$c2${T}$b2${T}Two" "$cut${T}cut${T}$c1${T}$b1${T}One" \
     "remote${T}side${T}$c2${T}$b2${T}Two" "remote${T}side${T}$c1${T}$b1${T}One"
 git -C "$lw" rm -q --cached "$c3" && unput "$lw" "$c3"
+# A committed note that was edited since is no copy of the others.
+put "$lw/$c2" "Two, edited"
+expect_rows "a committed note edited since" "$r" "=$c2" "$lw${T}side${T}$c2${T}edited${T}Two, edited" \
+    "$cut${T}cut${T}$c2${T}$b2${T}Two" "remote${T}side${T}$c2${T}$b2${T}Two"
+put "$lw/$c2" Two
+# A wildcard would reach every committed note.
+expect_exit 1 bash "$H" drop -C "$lw" "$D/2026*.md"
+[ -e "$lw/$c1" ] && [ -e "$lw/$c2" ] || fail "drop deleted the notes a wildcard matches"
 (cd "$r" && bash "$H" drop -C "$lw" "$c1" >/dev/null 2>&1) || fail "drop -C of a committed note"
 [ "$(git -C "$r" rev-parse origin/side)" = "$(git -C "$lw" rev-parse HEAD)" ] || fail "drop -C did not push the other branch"
 expect_rows "the copy of a dropped note" "$r" "=$c1" "$cut${T}cut${T}$c1${T}$b1${T}One"
@@ -343,6 +353,11 @@ away="remote${T}away${T}$c1${T}$(blob "$r" "$c1")${T}Away"
 git -C "$r" checkout -q main
 expect_rows "a note on a remote branch" "$r" "$away"
 expect_rows "a named note on a remote branch" "$r" "=$c1" "$away"
+# A clone that fetches only some branches doesn't see it, and says so.
+git clone -q --single-branch --branch main "$(git -C "$r" remote get-url origin)" "$TMP_ROOT/single"
+ERR_OK=1 expect_rows "in a single-branch clone" "$TMP_ROOT/single"
+grep -q "fetches only some of origin's branches" "$TMP_ROOT/err" || fail "find hid that it searched only some branches"
+bash "$H" remote -C "$TMP_ROOT/single" 2>&1 | grep -q "fetches only some of origin's branches" || fail "remote hid that it searched only some branches"
 git -C "$r" push -q origin --delete away 2>/dev/null
 url="$(git -C "$r" remote get-url origin)"
 git -C "$r" remote set-url origin "$TMP_ROOT/gone.git"
@@ -371,7 +386,7 @@ unput "$bad" "$n1"
 # the main checkout: its note is listed as such, and nothing run on it or in it touches the main
 # checkout's note of the same name. (Its folder is named to come after "$lw" or not: sorted.)
 git -C "$r" worktree add -q -b nested "$r/a/x" 2>/dev/null && unput "$r/a/x" .git
-put "$r/a/x/$n1" Lost && mkdir "$r/a/x/sub"
+put "$r/a/x/$n1" Lost
 lost="$r/a/x${T}?${T}$n1${T}?${T}Lost"
 nested_is_lost() {
     local what="$1" c d
@@ -393,9 +408,17 @@ mkdir "$r/a/x/.git"
 nested_is_lost "a worktree with an empty .git folder"
 rmdir "${r:?}/a/x/.git" && echo "gitdir: $TMP_ROOT/nowhere" > "$r/a/x/.git"
 nested_is_lost "a worktree whose .git points nowhere"
-[ -n "$(cd "$r/a" && bash "$H" open)" ] || fail "open refused an ordinary subdirectory"
+[ -n "$(cd "$r/sub" && bash "$H" open)" ] || fail "open refused an ordinary subdirectory"
+# Left over from a worktree that git has forgotten, such as by a `git worktree remove` that
+# couldn't delete everything.
+unput "$r/a/x" .git && git -C "$r" worktree prune
+for d in "$r/a/x" "$r/a/x/sub"; do
+    (cd "$d" && expect_exit 1 bash "$H" find && expect_exit 1 bash "$H" drop "$n1") || fail "find or drop ran in a leftover folder"
+done
+[ -e "$r/$n1" ] || fail "the main checkout's note was deleted from a leftover folder"
 # The folder reused by an unrelated repository: its notes are not this repository's.
-unput "$r/a/x" .git && git init -q -b foreign "$r/a/x"
+git -C "$r" worktree add -q -f -b reused "$r/a/y" 2>/dev/null && put "$r/a/y/$n1" Foreign
+unput "$r/a/y" .git && git init -q -b foreign "$r/a/y"
 expect_rows "an unrelated repository's notes" "$r" "$here" "$side"
 rm -rf "${r:?}/a"
 # Worktrees whose folder is gone, still registered with git.
@@ -423,6 +446,12 @@ git -C "$TMP_ROOT/sep" worktree add -q -b sepx "$TMP_ROOT/sepx" 2>/dev/null
 put "$TMP_ROOT/sepx/$n1" Next
 ERR_OK=1 expect_rows "a separate git directory" "$TMP_ROOT/sepw" "$TMP_ROOT/sepx${T}sepx${T}$n1${T}local${T}Next"
 grep -qF "not searched for notes: $TMP_ROOT/sep.git" "$TMP_ROOT/err" || fail "find missed a main checkout silently"
+# An emptied submodule folder: git answers with the checkout around it there too.
+git -C "$r" -c protocol.file.allow=always submodule --quiet add -b main "$(git -C "$r" remote get-url origin)" module 2>/dev/null
+git -C "$r" submodule --quiet deinit -f module 2>/dev/null
+[ -d "$r/module" ] && [ ! -e "$r/module/.git" ] || fail "test setup: the submodule was not emptied"
+(cd "$r/module" && expect_exit 1 bash "$H" drop "$n1") || fail "drop ran in an emptied submodule"
+[ -e "$r/$n1" ] || fail "the superproject's note was deleted from an emptied submodule"
 # A note with Windows line endings.
 mkdir -p "$TMP_ROOT/sepw/$D" && printf '## Next action\r\n\r\nRun it\r\n' > "$TMP_ROOT/sepw/$n1"
 [ "$(bash "$H" open -C "$TMP_ROOT/sepw")" = "$n1${T}Run it" ] || fail "next action of a note with Windows line endings"

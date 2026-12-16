@@ -6,9 +6,10 @@
 # work, so it behaves the same on every run.
 #
 # Every subcommand works on one checkout: the one around the current directory, or with `-C <dir>`
-# the one whose root is <dir>, such as another worktree. Note paths are relative to its root. It
-# refuses to run in or on a worktree that lost its .git: git answers for whatever checkout is
-# around it, and `drop` would delete that one's note.
+# the one whose root is <dir>, such as another worktree. Note paths are relative to its root. In
+# what is left of a worktree without its .git, or an emptied submodule, git answers for whatever
+# checkout is around it, and `drop` would delete that one's note. So without `-C` it refuses to
+# run in a subdirectory where the checkout tracks no file.
 #
 #   bash handoff.sh state  [-C <dir>]
 #       Facts for a note's "Current state", one `key: value` line each: branch, upstream,
@@ -31,11 +32,12 @@
 #       on this machine (place: the worktree's folder), each newest first; and when this checkout
 #       has none, those on origin's branches (place `remote`), after a fetch.
 #       The kind is `local`, or `committed <blob>`: every branch cut from a committed note's has
-#       a copy, and equal blobs are copies of one note. Branch and kind are `?` in a folder that
-#       git no longer takes for a checkout.
+#       a copy, and equal blobs are copies of one note. A committed note changed since is
+#       `edited`. Branch and kind are `?` in a folder that git no longer takes for a checkout.
 #       With <note>, only that one: a file name or path looks in all those places, a full path in
 #       its own worktree. Fails when there is no such note.
-#       Says on stderr what it couldn't search. It doesn't notice a worktree whose folder isn't
+#       Says on stderr what it couldn't search, including the branches that a single-branch or
+#       shallow clone doesn't fetch. It doesn't notice a worktree whose folder isn't
 #       there: deleted, or registered by another system's git (C:/... seen from WSL). Without
 #       <note> it lists, like `open` and `remote`, only date names (<date>.md, <date>-<n>.md).
 #       Read-only, but for the fetch.
@@ -43,7 +45,7 @@
 #   bash handoff.sh remote [-C <dir>]
 #       Notes on other branches: fetches origin and prints `<branch>\t<note>\t<next action>`
 #       per note committed on a remote branch. For a handoff committed in another session,
-#       which lives on its work branch.
+#       which lives on its work branch. Says on stderr when the clone fetches only some branches.
 #
 #   bash handoff.sh commit [-C <dir>] <note>
 #       Commits only the note, and pushes the current branch, so the note outlives the
@@ -103,6 +105,7 @@ dir=""
 if [ "${1:-}" = "-C" ]; then
     [ $# -ge 2 ] || usage
     dir="$2"
+    [ -n "$dir" ] || die "-C needs a folder"
     shift 2
 fi
 start="$PWD"
@@ -111,12 +114,10 @@ root="$(git -C "${dir:-.}" rev-parse --show-toplevel 2>/dev/null)" || die "${dir
 if [ -n "$dir" ]; then
     [ "$dir" -ef "$root" ] || die "$dir is not the root of a git checkout (git takes it for part of $root)"
 elif ! [ . -ef "$root" ]; then
-    # In a subdirectory: of the checkout, or of a worktree inside it that lost its .git?
-    inside="$root/$(git rev-parse --show-prefix)"
-    while IFS= read -r wt; do
-        case "$wt" in "$root"/*) ;; *) continue ;; esac
-        case "$inside" in "$wt"/*) die "the worktree $wt is not a checkout any more (git takes it for part of $root)" ;; esac
-    done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+    # `./` is the folder of an emptied submodule itself.
+    case "$(git ls-files 2>/dev/null | head -n 1)" in
+        ""|./) die "$start holds no file that the checkout around it ($root) tracks, so it may be left over from a worktree; if you do mean that checkout, name it with -C" ;;
+    esac
 fi
 cd "$root"
 
@@ -154,6 +155,8 @@ note_rel() {
         *) die "a note must be a .md file in $DIR_REL/: $1" ;;
     esac
     case "$n" in *'|'*|*' '*|*..*|*$'\t'*) die "a note path can't contain spaces, tabs, | or ..: $1" ;; esac
+    # git would take these for wildcards, and drop every note they match.
+    case "$n" in *'*'*|*'?'*|*'['*) die "a note path can't contain *, ? or [: $1" ;; esac
     printf '%s' "$n"
 }
 
@@ -228,7 +231,7 @@ kind_of() {
 
 # `find`'s lines for the checkout at $2, shown as $1; with $3, only for the note of that name.
 checkout_rows() {
-    local found common tree="" branch="?" kind f
+    local found common tree="" branch="?" kind blob f
     if ! has_notes "$2" "$3"; then
         if [ -d "$2" ] && [ ! -e "$2/.git" ]; then
             echo "handoff: not searched for notes: $2 is not a checkout" >&2
@@ -248,8 +251,20 @@ checkout_rows() {
     note_names "$2" "$3" | while IFS= read -r f; do
         kind="?"
         [ "$branch" = "?" ] || kind="$(kind_of "$tree" "$f")"
+        case "$kind" in
+            committed*)
+                blob="$(git -C "$2" hash-object -- "$DIR_REL/$f" 2>/dev/null || true)"
+                [ "$kind" = "committed ${blob:0:7}" ] || kind=edited ;;
+        esac
         printf '%s\t%s\t%s/%s\t%s\t%s\n' "$1" "$branch" "$DIR_REL" "$f" "$kind" "$(next_action < "$2/$DIR_REL/$f")"
     done
+}
+
+# Fetches origin. Says so when that doesn't cover all its branches, as in a single-branch clone.
+fetch_origin() {
+    git fetch -q origin 2>/dev/null || return 1
+    git config --get-all remote.origin.fetch | grep -qE '^\+?refs/heads/\*:refs/remotes/origin/\*$' \
+        || echo "handoff: this clone fetches only some of origin's branches; the others are not searched for notes" >&2
 }
 
 # The same for origin's branches, as last fetched; with $1, only for the note of that name.
@@ -345,7 +360,7 @@ cmd_find() {
         return 0
     fi
     case "$rows" in here$'\t'*) return 0 ;; esac
-    if git fetch -q origin 2>/dev/null; then
+    if fetch_origin; then
         remote="$(remote_rows "$name")"
         [ -z "$remote" ] || printf '%s\n' "$remote"
     else
@@ -356,7 +371,7 @@ cmd_find() {
 
 cmd_remote() {
     [ $# -eq 0 ] || usage
-    git fetch -q origin 2>/dev/null || die "cannot fetch origin"
+    fetch_origin || die "cannot fetch origin"
     remote_rows "" | cut -f 2,3,5
 }
 

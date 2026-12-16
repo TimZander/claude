@@ -38,7 +38,7 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
    - **Nothing**: there's nothing to resume. Say so and stop.
 
    Names are only dates, so the same name can be different notes; equal `committed <blob>` kinds
-   are copies of one note. List copies once, with the place whose branch the note's **Current
+   are copies of one note, and an `edited` note is a copy of none. List copies once, with the place whose branch the note's **Current
    state** names. If there is none, the note may already have been picked up: say so.
 
    **To resume one in another worktree from here**, work in that worktree for all the steps below.
