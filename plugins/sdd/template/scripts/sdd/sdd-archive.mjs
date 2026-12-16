@@ -18,7 +18,8 @@
 //       rule ("sdd": { "changeNames": "lowercase" } in package.json).
 //
 //   bash sdd-archive.sh run     [-C <dir>]
-//       Archives every active change in that order. Stops at the first failure.
+//       Archives every active change in that order. Stops at the first failure, and before the
+//       first when openspec/ has a symbolic link or submodule, on disk or in the index.
 //
 //   bash sdd-archive.sh verify  [-C <dir>] --base <rev> --result <rev>
 //       Is <result> a mechanical archive of <base>? True when every folder it
@@ -26,7 +27,8 @@
 //       re-running `openspec archive` for those changes on <base> reproduces
 //       <result>'s openspec/ tree exactly (every file counts: ignore rules don't
 //       apply), and nothing outside openspec/ changed. A reproduction that fails is
-//       a failure, never a match.
+//       a failure, never a match; so is a <base> with symbolic links or submodules
+//       under openspec/, where the CLI could write outside the checkout.
 //       Right before each archive, in that order, the change's base pins must
 //       match the main specs as they are at that moment (unless pins are off in
 //       package.json). Unfinished tasks don't fail it: the change is archived as
@@ -52,7 +54,7 @@
 // are repeated here, not imported, so verify still ends with a verdict when another file is
 // missing or broken.
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -170,17 +172,44 @@ export function gateProblems(change, output) {
 // --- child processes -------------------------------------------------------------------------
 
 /**
- * The environment for child processes: no GitHub tokens, no LFS downloads, telemetry off. A git
- * hook (pre-commit, say) runs this with GIT_INDEX_FILE set to the user's index. The checkouts
- * below have indexes of their own, so git must never be pointed at that one.
+ * What points git at another repository, work tree or index than the folder it runs in: a git
+ * hook sets some (pre-commit, GIT_INDEX_FILE), and so does an alias for a bare repository. The
+ * checkouts made here have their own, so no child process gets these: with GIT_WORK_TREE set,
+ * `verify` compared the user's checkout with itself, and passed. Also in sdd-specs.mjs.
  */
+const GIT_ELSEWHERE = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']
+
+/**
+ * For git where it makes a checkout, or stages one: the whole commit, not the part that the
+ * user's sparse checkout (which git copies to a new worktree) would leave, and every later edit
+ * to it seen, which core.ignoreStat would hide.
+ */
+export const WHOLE_CHECKOUT = ['-c', 'core.sparseCheckout=false', '-c', 'core.ignoreStat=false']
+
+/**
+ * git arguments that print only `true` at the top of a checkout's own work tree. A core.worktree
+ * in the repository's config, with extensions.worktreeConfig, also holds in a new worktree: git
+ * there would read the user's checkout.
+ */
+export const AT_TOP = ['rev-parse', '--is-inside-work-tree', '--show-prefix']
+export const NOT_AT_TOP = 'git reads another folder than the temporary checkout: is core.worktree set in the repository\'s config?'
+
+/**
+ * This process's environment for a child: no GitHub tokens, no LFS downloads, nothing that points
+ * git elsewhere, and commits read as they are, not as a refs/replace/ entry shows them.
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function cleanEnv() {
+  const unwanted = [...GIT_ELSEWHERE, 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']
+  // Windows ignores the case of these names, but a copy of process.env doesn't.
+  const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
+  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
+  return { ...Object.fromEntries(kept), GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
+}
+
+/** The environment for child processes, with OpenSpec's telemetry off. */
 function childEnv() {
-  /** @type {NodeJS.ProcessEnv} */
-  const env = { ...process.env, OPENSPEC_TELEMETRY: '0', GIT_LFS_SKIP_SMUDGE: '1' }
-  for (const name of ['GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']) {
-    delete env[name]
-  }
-  return env
+  return { ...cleanEnv(), OPENSPEC_TELEMETRY: '0' }
 }
 
 /**
@@ -379,6 +408,44 @@ function changedOutside(root, base, result) {
   return entriesOf(output).filter(x => !x.startsWith('openspec/'))
 }
 
+/**
+ * The symbolic links (on Windows, junctions too) at or under a path on disk, tracked or not.
+ * @param {string} root
+ * @param {string} path from root, with slashes
+ * @returns {string[]} their paths from root (bytes)
+ */
+function linksOnDisk(root, path) {
+  const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
+  if (stat?.isSymbolicLink()) {
+    return [bytes(path)]
+  }
+  return stat?.isDirectory() ? readdirSync(join(root, path)).flatMap(x => linksOnDisk(root, `${path}/${x}`)) : []
+}
+
+/**
+ * A problem line for each symbolic link or submodule under openspec/, from git's list of it and
+ * those found on disk. `openspec archive` writes through a capability folder that is a link,
+ * outside the checkout, and the link itself stays as it was, so comparing trees doesn't show it.
+ * @param {NameRules['config']} config
+ * @param {string} where
+ * @param {string[]} list the git arguments that list openspec/ with its modes
+ * @param {string[]} [onDisk]
+ * @returns {string[]}
+ */
+function linkProblems(config, where, list, onDisk = []) {
+  const { status, output } = git(list)
+  if (status !== 0) {
+    throw new InternalError(`git ${list[2]} failed, so whether ${where} has links under openspec/ is unknown`)
+  }
+  // Entry by entry, not by path: an unmerged path has one for each side.
+  const listed = entriesOf(output).filter(x => config.isSpecialMode(x.split(' ')[0])).map(x => x.slice(x.indexOf('\t') + 1))
+  const links = [...new Set([...listed, ...onDisk])].sort()
+  return links.length === 0 ? [] : [
+    `- ${where} has symbolic links or submodules under openspec/: refusing to archive there`,
+    ...links.map(x => `- symbolic link or submodule: ${shown(x)}`),
+  ]
+}
+
 // --- commands ----------------------------------------------------------------------------------
 
 /**
@@ -409,6 +476,12 @@ async function cmdRun(io, dir) {
   const cli = join(root, ...CLI)
   if (!existsSync(cli)) {
     io.err(`sdd-archive: ${NOT_INSTALLED}`)
+    return 1
+  }
+  const { config } = await nameRules(io)
+  const links = linkProblems(config, 'this checkout', ['-C', root, 'ls-files', '-s', '-z', '--', 'openspec'], linksOnDisk(root, 'openspec'))
+  if (links.length > 0) {
+    links.forEach(x => io.err(neutralise(x)))
     return 1
   }
   await checkSignal(io)
@@ -470,6 +543,7 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
     }
   }
   problems.push(...changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
+  problems.push(...linkProblems(config, 'the base', ['-C', root, 'ls-tree', '-r', '-z', '--full-tree', '--end-of-options', base, '--', 'openspec']))
 
   let status = problems.length === 0 ? 0 : 1
   if (status === 0) {
@@ -536,9 +610,13 @@ async function reproduce(io, root, base, result, changes) {
   }
   try {
     // No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
-    const add = await step('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, base])
+    const add = await step('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', ...WHOLE_CHECKOUT, 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, base])
     if (add.status !== 0) {
       return failedHere('- cannot check out the base:', add.output)
+    }
+    const top = await step('git', ['-C', checkout, ...AT_TOP])
+    if (top.output.trim() !== 'true') {
+      return failedHere(`- ${NOT_AT_TOP}`, top.output)
     }
 
     for (const { change, folder } of changes) {
@@ -582,7 +660,7 @@ async function reproduce(io, root, base, result, changes) {
 
     // -f: no ignore rule (.gitignore, info/exclude, core.excludesFile; bin/, packages/...)
     // may drop a file the archives wrote: the comparison is with all a faithful archive holds.
-    const staged = await step('git', ['-C', checkout, 'add', '-A', '-f', '--', 'openspec'])
+    const staged = await step('git', ['-C', checkout, ...WHOLE_CHECKOUT, 'add', '-A', '-f', '--', 'openspec'])
     if (staged.status !== 0) {
       return failedHere('- cannot stage the reproduced openspec/:', staged.output)
     }

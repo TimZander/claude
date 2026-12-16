@@ -96,6 +96,14 @@ grep -qF -- '+The site SHALL show a top menu.' "$TMP_ROOT/diff.md" || { cat "$TM
 grep -qF -- '+++ b/openspec/specs/nav/spec.md' "$TMP_ROOT/diff.md" || fail "diff paths not labelled openspec/specs"
 pass "a change PR passes requirements-through-change and gets a main-spec diff"
 
+# The same diff from a sparse checkout without the main specs, with GIT_DIR naming no repository.
+printf '/*\n!/openspec/specs/\n' | git -C "$rp" sparse-checkout set --no-cone --stdin  # as arguments, Git Bash rewrites them
+[ ! -e "$rp/openspec/specs/nav" ] || fail "test setup: the checkout isn't sparse"
+expect_exit 0 env GIT_DIR="$(node_path "$TMP_ROOT/no-such-repo")" node "$SPECS" spec-diff -C "$rp" --base main --result HEAD --out "$TMP_ROOT/diff-sparse.md"
+cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-sparse.md" || { cat "$TMP_ROOT/diff-sparse.md"; fail "spec-diff differs from a sparse checkout"; }
+git -C "$rp" sparse-checkout disable
+pass "spec-diff reads the whole revision, whatever GIT_DIR or a sparse checkout says"
+
 git -C "$rp" checkout -q -b direct
 sed -i.bak 's/show a footer/show a big footer/' "$rp/openspec/specs/nav/spec.md" && rm "$rp/openspec/specs/nav/spec.md.bak"
 git -C "$rp" commit -q -am direct

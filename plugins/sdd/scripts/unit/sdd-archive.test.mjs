@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { captured, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { gateProblems, linesOf, neutralise, rename, run, shown } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
+const { cleanEnv, gateProblems, linesOf, neutralise, rename, run, shown } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
 
 /** Text as sdd-archive.mjs handles it: one character per byte. @param {string} s */
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
@@ -31,6 +31,31 @@ function failing(code, failures) {
     wait: () => { calls.waits++ },
   }
 }
+
+test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
+  // Arrange
+  const onWindows = process.platform === 'win32'
+  const unwanted = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN']
+  const before = { ...process.env }
+  t.after(() => {
+    Object.keys(process.env).filter(x => !(x in before)).forEach(x => { delete process.env[x] })
+    Object.assign(process.env, before)
+  })
+  // Windows keeps the case a name was first set with, and git finds it in any case.
+  for (const name of unwanted) {
+    delete process.env[name]
+    process.env[onWindows ? name.toLowerCase() : name] = 'elsewhere'
+  }
+  process.env.SDD_TEST_KEPT = 'kept'
+
+  // Act
+  const env = cleanEnv()
+
+  // Assert
+  assert.deepEqual(Object.keys(env).filter(x => unwanted.includes(x.toUpperCase())), [])
+  assert.equal(env.SDD_TEST_KEPT, 'kept')
+  assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1')
+})
 
 test('run_BadCommandLine_PrintsUsageAndNoVerdict', async () => {
   // Arrange

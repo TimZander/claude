@@ -296,9 +296,9 @@ code in it or fake its verdict. On GitHub:
 - **The CLI always comes from the trusted checkout.** It is taken from that checkout's
   `node_modules`, never from the PR's tree, and a revision that tracks `node_modules/` fails
   outright.
-- **`check-specs` refuses links.** A revision with a symbolic link or a submodule under
-  `openspec/` fails before the CLI runs, because `openspec archive` writes through a linked
-  capability folder, outside the temporary checkout.
+- **`check-specs` and `verify` refuse links.** A revision (for `verify`, the base) with a symbolic
+  link or a submodule under `openspec/` fails before the CLI runs, because `openspec archive`
+  writes through a linked capability folder, outside the temporary checkout.
 - **Text from the PR can't start a log line.** CLI output and repo paths are quoted (`  | `,
   `- `), with `::` and `##[` broken. Change names must match `[A-Za-z0-9][A-Za-z0-9._-]*` as a
   whole (a name with a line break fails), or the stricter `lowercase` rule. In the comment, PR
@@ -349,6 +349,33 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.8
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **The archive gate refuses links under `openspec/`.** When the base has a symbolic link or a
+  submodule there, `sdd-archive verify` fails and lists them, and `sdd-archive run` stops before
+  it archives, for an untracked link too. With a capability folder committed as a link,
+  `openspec archive` wrote where the link points, outside the checkout, and `verify` could still
+  pass. Replace such a link with the files it points to, in a PR of its own.
+  `requirements-through-change` reports their requirements as added without a change, so where that
+  check is required, the repository's owner has to let that one PR through.
+- **`GIT_DIR` and `GIT_WORK_TREE` no longer mislead the checks.** With both set (by an alias for a
+  bare repository, say), `verify` compared your own checkout with itself, so it passed an altered
+  archive, and `check-specs` read the active changes of your work tree instead of the revision's.
+  Both, and `sdd-specs.mjs`, now always use the repository of the folder they are given. CI sets
+  neither variable. A bare repository reached only through `GIT_DIR` is now an error (exit 3): give
+  them a checkout.
+- **Local git settings no longer mislead them either.** `verify` passed an altered archive when a
+  `refs/replace/` entry showed another commit in its place, and one that applied nothing with
+  `core.ignoreStat` on; both are now ignored. With `core.worktree` set and
+  `extensions.worktreeConfig` on, git in the temporary checkout would read yours, so `verify` and
+  `check-specs` stop with that reason (exit 3).
+- **A sparse checkout is checked whole.** From one without `openspec/specs/`, `check-specs` passed
+  an invalid spec, `verify` refused a faithful archive, and `sdd-specs.mjs spec-diff` couldn't
+  archive a change that modifies a requirement.
 
 ## Upgrading to 0.5.7
 

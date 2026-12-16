@@ -41,7 +41,7 @@ import { closeSync, copyFileSync, existsSync, openSync, readFileSync, realpathSy
 import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { neutralise, run as sddArchive, scratchFolder } from './sdd-archive.mjs'
+import { AT_TOP, cleanEnv, neutralise, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT } from './sdd-archive.mjs'
 import { specialEntries, treeEntries } from './sdd-config.mjs'
 
 /**
@@ -132,21 +132,6 @@ export function pinReport({ ok, out }) {
 
 // --- child processes -------------------------------------------------------------------------
 
-/**
- * The environment for child processes: no GitHub tokens and no LFS downloads. A git hook
- * (pre-commit, say) sets GIT_INDEX_FILE to the user's index; git here works in checkouts with
- * indexes of their own, so it must never be pointed at that one.
- * @param {Record<string, string>} extra
- */
-function childEnv(extra) {
-  /** @type {NodeJS.ProcessEnv} */
-  const env = { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' }
-  for (const name of ['GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN']) {
-    delete env[name]
-  }
-  return { ...env, ...extra }
-}
-
 function stopIfSignalled() {
   if (signalled !== 0 && !cleaning) {
     throw new Stopped()
@@ -168,7 +153,7 @@ async function run(command, args, { cwd, env = {}, stdio }) {
   const result = await new Promise((done, reject) => {
     let out = ''
     let err = ''
-    const child = spawn(command, args, { cwd, env: childEnv(env), stdio })
+    const child = spawn(command, args, { cwd, env: { ...cleanEnv(), ...env }, stdio })
     nodeChild = command === process.execPath ? child : null
     child.stdout?.setEncoding('latin1').on('data', x => { out += x })
     child.stderr?.setEncoding('latin1').on('data', x => { err += x })
@@ -368,7 +353,10 @@ async function check(opts, scratch) {
   /** @type {Cli} */
   const cli = (...args) => logged(log, [cliFile, ...args], { cwd: checkout, env: { OPENSPEC_TELEMETRY: '0' } })
   try {
-    await git(root, `cannot check out ${rev}`, ['-c', 'core.hooksPath=/dev/null', ...NO_FSMONITOR, 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, commit])
+    await git(root, `cannot check out ${rev}`, ['-c', 'core.hooksPath=/dev/null', ...NO_FSMONITOR, ...WHOLE_CHECKOUT, 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, commit])
+    if ((await git(checkout, NOT_AT_TOP, AT_TOP)).trim() !== 'true') {
+      throw new InternalError(NOT_AT_TOP)
+    }
     const now = await cli('validate', '--all', '--strict', '--no-interactive')
     quote(now.out)
     verdict('spec-validate', now.ok)

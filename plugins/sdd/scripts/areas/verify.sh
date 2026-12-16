@@ -53,6 +53,120 @@ out="$(STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5
     || { echo "$out"; fail "verify with overlapping names"; }
 pass "verify renames the folder each archive added, not a look-alike"
 
+# The same archive still passes, and the user's index is left alone, when GIT_DIR and GIT_WORK_TREE
+# name the user's work tree, and from a sparse checkout without the main specs.
+git -C "$r5" ls-files -s > "$TMP_ROOT/r5-index"
+expect_exit 0 env GIT_DIR="$(node_path "$r5/.git")" GIT_WORK_TREE="$(node_path "$r5")" STUB_DATE=2026-09-09 \
+    bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+git -C "$r5" ls-files -s | cmp -s - "$TMP_ROOT/r5-index" || fail "verify changed the user's index"
+# With the PR checked out, git would otherwise compare that checkout with itself: a tampered archive passes.
+git -C "$r5" checkout -q -b tampered
+echo tampered >> "$r5/openspec/specs/foo/spec.md"
+git -C "$r5" commit -q -am tampered
+expect_exit 1 env GIT_DIR="$(node_path "$r5/.git")" GIT_WORK_TREE="$(node_path "$r5")" STUB_DATE=2026-09-09 \
+    bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a tampered archive refused for another reason"; }
+git -C "$r5" checkout -q main
+printf '/*\n!/openspec/specs/\n' | git -C "$r5" sparse-checkout set --no-cone --stdin  # as arguments, Git Bash rewrites them
+[ ! -e "$r5/openspec/specs/foo" ] || fail "test setup: the checkout isn't sparse"
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+git -C "$r5" sparse-checkout disable
+pass "verify re-runs the archives on the whole base, whatever GIT_WORK_TREE or a sparse checkout says"
+
+# The same through the repository's config: with extensions.worktreeConfig, a core.worktree there
+# also holds in the scratch checkout, so git in it reads the user's checkout (here, the tampered PR).
+git -C "$r5" checkout -q tampered
+git -C "$r5" config extensions.worktreeConfig true
+git -C "$r5" config core.worktree "$(node_path "$r5")"
+expect_exit 3 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q 'core.worktree' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.worktree not given as the reason"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a tampered archive passed with core.worktree set"; }
+git -C "$r5" config --unset core.worktree
+git -C "$r5" config --unset extensions.worktreeConfig
+git -C "$r5" checkout -q main
+pass "verify fails when core.worktree points its checkout elsewhere"
+
+# A local refs/replace/ entry shows another commit in place of the tampered one.
+git -C "$r5" replace tampered main
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a replaced commit refused for another reason"; }
+git -C "$r5" replace -d tampered >/dev/null
+pass "verify reads the commits themselves, not their replacements"
+
+# A PR that only copies the change into archive/, neither applying it nor moving it. With
+# core.ignoreStat, git doesn't see what the archive edited.
+git -C "$r5" checkout -q -b copied
+add_change "$r5" foo newer
+git -C "$r5" add -A && git -C "$r5" commit -q -m "change foo again"
+cp -R "$r5/openspec/changes/foo" "$r5/openspec/changes/archive/2026-04-04-foo"
+git -C "$r5" add -A && git -C "$r5" commit -q -m "copied, not archived"
+git -C "$r5" config core.ignoreStat true
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base HEAD~1 --result HEAD
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.ignoreStat: refused for another reason"; }
+git -C "$r5" config --unset core.ignoreStat
+git -C "$r5" checkout -q main
+pass "verify sees every file the archives edit, whatever core.ignoreStat says"
+
+# `openspec archive` follows a capability folder that is a link, and writes spec.md where it points.
+# The link stays, so the reproduction would match. It is made in the index, so this runs on Windows
+# too, where git checks it out as a text file.
+rl="$(fresh_repo)"
+mkdir -p "$rl/scripts" && cp -R "$T" "$rl/scripts/sdd" && install_stub "$rl" && echo node_modules > "$rl/.gitignore"
+outside="$TMP_ROOT/linked-capability"
+mkdir -p "$outside" && echo 'not in the checkout' > "$outside/spec.md"
+add_change "$rl" linked-cap
+git -C "$rl" add -A
+blob="$(printf '%s' "$(node_path "$outside")" | git -C "$rl" hash-object -w --stdin)"
+git -C "$rl" update-index --add --cacheinfo "120000,$blob,openspec/specs/linked-cap"
+git -C "$rl" commit -q -m base && git -C "$rl" reset -q --hard
+git -C "$rl" checkout -q -b arc
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/linked-cap openspec/changes/archive/2026-02-03-linked-cap
+git -C "$rl" commit -q -m archive && git -C "$rl" checkout -q main
+untouched() { # what ran
+    [ "$(cat "$outside/spec.md")" = 'not in the checkout' ] || { cat "$TMP_ROOT/out"; fail "$1 wrote through a linked capability folder"; }
+    grep -qx -- '- symbolic link or submodule: openspec/specs/linked-cap' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1 didn't name the link"; }
+}
+for pins in true false; do
+    echo "{ \"sdd\": { \"pins\": $pins } }" > "$rl/package.json"
+    expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base main --result arc
+    untouched "verify (pins: $pins)"
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "verify passed a base with a linked capability folder (pins: $pins)"; }
+done
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" run -C "$rl"
+untouched run
+[ -d "$rl/openspec/changes/linked-cap" ] || fail "run archived a change beside a linked capability folder"
+# A submodule is refused too.
+git -C "$rl" checkout -q -b sub-base main
+git -C "$rl" rm -q --cached openspec/specs/linked-cap
+git -C "$rl" update-index --add --cacheinfo "160000,$(git -C "$rl" rev-parse main),openspec/specs/sub"
+git -C "$rl" commit -q -m submodule
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/linked-cap openspec/changes/archive/2026-02-03-linked-cap
+git -C "$rl" commit -q -m archive
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base HEAD~1 --result HEAD
+grep -qx -- '- symbolic link or submodule: openspec/specs/sub' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a submodule not named"; }
+# A listing that fails is never "no links".
+expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='ls-tree -r' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q '^- reason: git ls-tree failed, so whether the base has links under openspec/ is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing listing of openspec/ not reported"; }
+pass "verify and run refuse links under openspec/, and write nothing through them"
+
+# run writes to the files on disk, where a link may be untracked, or in a merge conflict whose last
+# side is a file. A junction, so it is a real link on Windows too.
+ru="$(fresh_repo)"
+mkdir -p "$ru/scripts" "$ru/openspec/specs" && cp -R "$T" "$ru/scripts/sdd" && install_stub "$ru" && echo node_modules > "$ru/.gitignore"
+add_change "$ru" linked-cap
+git -C "$ru" add -A && git -C "$ru" commit -q -m base
+node -e 'require("fs").symlinkSync(process.argv[1], process.argv[2], "junction")' "$(node_path "$outside")" "$(node_path "$ru/openspec/specs/linked-cap")"
+for how in untracked unmerged; do
+    if [ "$how" = unmerged ]; then
+        blob="$(printf '%s' "$(node_path "$outside")" | git -C "$ru" hash-object -w --stdin)"
+        printf '120000 %s 2\topenspec/specs/linked-cap\n100644 %s 3\topenspec/specs/linked-cap\n' "$blob" "$blob" | git -C "$ru" update-index --index-info
+    fi
+    expect_exit 1 bash "$ru/scripts/sdd/sdd-archive.sh" run -C "$ru"
+    untouched "run ($how)"
+    [ -d "$ru/openspec/changes/linked-cap" ] || fail "run archived a change beside an $how link"
+done
+pass "run refuses a link that is untracked or unmerged"
+
 # A failing `git diff` is a failure, never "nothing changed outside openspec/" (fail-open under
 # pipefail with `| grep -v ... || true`, found in review).
 expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='diff --no-renames --name-only' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD

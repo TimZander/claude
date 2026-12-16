@@ -207,6 +207,45 @@ ends "a link outside openspec/" 'spec-checks: success'
 git -C "$rc" checkout -q -f index-check
 pass "check-specs refuses links and submodules under openspec/, and writes nothing through them"
 
+# --- the revision is checked, not the caller's work tree ----------------------------------------------
+# GIT_DIR and GIT_WORK_TREE (an alias for a bare repository, say) name the caller's work tree, where
+# the change isn't; the revision has it, and it doesn't archive.
+git -C "$rc" checkout -q -b no-change index-check
+git -C "$rc" rm -rq openspec/changes/a-change && git -C "$rc" commit -q -m "no change"
+expect_exit 1 env GIT_DIR="$(node_path "$rc/.git")" GIT_WORK_TREE="$(node_path "$rc")" STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
+ends "GIT_DIR and GIT_WORK_TREE set" '- `openspec archive a-change` failed:' 'archived-specs: failure' 'spec-checks: failure'
+pass "check-specs checks the revision when GIT_DIR and GIT_WORK_TREE name another work tree"
+# The repository's config can do the same: with extensions.worktreeConfig, a core.worktree there
+# also holds in the checkout check-specs makes.
+git -C "$rc" config extensions.worktreeConfig true
+git -C "$rc" config core.worktree "$(node_path "$rc")"
+expect_exit 3 env STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
+grep -q '^- reason: .*core.worktree' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.worktree not given as the reason"; }
+ends "core.worktree set" 'spec-checks: failure'
+git -C "$rc" config --unset core.worktree
+git -C "$rc" config --unset extensions.worktreeConfig
+pass "check-specs fails when core.worktree points its checkout elsewhere"
+
+# A sparse checkout without the main specs: git gives a new worktree the same patterns, but the
+# revision is checked whole.
+git -C "$rc" checkout -q -b bad-spec index-check
+mkdir -p "$rc/openspec/specs/bad" && echo INVALID > "$rc/openspec/specs/bad/spec.md"
+git -C "$rc" add -A && git -C "$rc" commit -q -m "bad spec"
+printf '/*\n!/openspec/specs/\n' | git -C "$rc" sparse-checkout set --no-cone --stdin  # as arguments, Git Bash rewrites them
+[ ! -e "$rc/openspec/specs/bad" ] || fail "test setup: the checkout isn't sparse"
+expect_exit 1 bash "$CS" -C "$rc"
+ends "a sparse checkout" 'spec-validate: failure' 'spec-checks: failure'
+git -C "$rc" sparse-checkout disable
+git -C "$rc" checkout -q -f index-check
+pass "check-specs checks the whole revision from a sparse checkout"
+
+# A local refs/replace/ entry shows a valid commit in place of the bad one.
+git -C "$rc" replace bad-spec index-check
+expect_exit 1 bash "$CS" -C "$rc" --rev bad-spec
+ends "a replaced commit" 'spec-validate: failure' 'spec-checks: failure'
+git -C "$rc" replace -d bad-spec >/dev/null
+pass "check-specs checks the revision itself, not its replacement"
+
 # --- this checkout can't do the check: exit 3, the reason, a verdict -----------------------------
 mkdir -p "$TMP_ROOT/no-repo"
 expect_exit 3 env GIT_CEILING_DIRECTORIES="$(node_path "$TMP_ROOT")" node "$MJS" -C "$(node_path "$TMP_ROOT/no-repo")"

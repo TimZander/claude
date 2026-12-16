@@ -230,12 +230,12 @@ function git(cwd, args) {
   return runGit(cwd, args).toString('utf8')
 }
 
-/** The environment for child processes: no GitHub tokens, telemetry and colour off. */
+/** The environment for child processes: cleanEnv() in sdd-archive.mjs, with telemetry and colour off. */
 function childEnv() {
-  const env = { ...process.env, OPENSPEC_TELEMETRY: '0', NO_COLOR: '1', GIT_LFS_SKIP_SMUDGE: '1' }
-  delete env.GITHUB_TOKEN
-  delete env.GH_TOKEN
-  return env
+  const unwanted = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN']
+  const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
+  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
+  return { ...Object.fromEntries(kept), OPENSPEC_TELEMETRY: '0', NO_COLOR: '1', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
 }
 
 /** The openspec/ tree of one commit (`ref`) or of a directory on disk (`dir`). */
@@ -605,7 +605,7 @@ function withWorktree(repo, ref, fn) {
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
+    git(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'core.sparseCheckout=false', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
     let removed = true
