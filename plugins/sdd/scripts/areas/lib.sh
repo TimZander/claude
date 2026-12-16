@@ -246,12 +246,12 @@ malformed_commit() { # repo, commit, twice|slash|unsorted, name, text
 
 # A change whose delta is plain text (copied over the main spec when archived), with empty
 # base pins.
-# Binds a filter to every file under openspec/ in this clone, by a config that git includes only in a
+# Binds a filter to the files of a pattern in this clone, by a config that git includes only in a
 # linked worktree, such as the temporary checkouts the checks make.
-worktree_filter() { # repo, clean|smudge, command
-    git config --file "$1/.git/in-worktrees" "filter.hidden.$2" "$3"
+worktree_filter() { # repo, pattern, clean|smudge, command
+    git config --file "$1/.git/in-worktrees" "filter.hidden.$3" "$4"
     git -C "$1" config 'includeIf.gitdir:**/worktrees/**.path' in-worktrees
-    echo 'openspec/** filter=hidden' > "$1/.git/info/attributes"
+    echo "$2 filter=hidden" > "$1/.git/info/attributes"
     [ -z "$(git -C "$1" config --get-regexp '^filter\.hidden' || true)" ] || fail "test setup: the filter applies in the repository itself"
 }
 no_worktree_filter() { # repo

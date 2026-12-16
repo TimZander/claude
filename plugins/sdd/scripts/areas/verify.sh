@@ -139,8 +139,9 @@ expect_exit 1 env GIT_CONFIG="$(node_path "$TMP_ROOT/empty-config")" STUB_DATE=2
 grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "GIT_CONFIG: refused for another reason"; }
 git -C "$r5" config --remove-section filter.tamper
 rm "$r5/.git/info/attributes"
-# One that applies only in the temporary checkout.
-worktree_filter "$r5" clean "sed '\$a tampered'"
+# One that applies only in the temporary checkout, to the file the PR altered: on others, it would
+# make the trees differ, and fail the PR for that.
+worktree_filter "$r5" 'openspec/specs/foo/**' clean "sed '\$a tampered'"
 expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
 grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a filter for worktrees: refused for another reason"; }
 no_worktree_filter "$r5"
@@ -189,17 +190,22 @@ grep -q "^- malformed commit, names out of git's order" "$TMP_ROOT/out" || { cat
 pass "verify refuses a commit whose top folder is out of git's order"
 
 # More problems than one call takes arguments are still the PR's (exit 1), each on its line.
-many="$(node -e '
-  const [repo, commit, count] = process.argv.slice(1)
+many() { # the folder the files go in, at the top or in openspec/
+    node -e '
+  const [repo, commit, count, folder] = process.argv.slice(1)
   const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input, maxBuffer: Infinity }).toString()
   const blob = git(["hash-object", "-w", "--stdin"], "x").trim()
   const files = git(["mktree"], Array.from({ length: Number(count) }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("")).trim()
-  const top = git(["mktree"], `${git(["ls-tree", commit])}040000 tree ${files}\tmany\n`).trim()
+  const add = (tree, name, id) => git(["mktree"], `${git(["ls-tree", tree]).split("\n").filter(x => !x.endsWith(`\t${name}`)).join("\n")}040000 tree ${id}\t${name}\n`.replace(/([^\n])(040000 tree \S+\t\S+\n)$/, "$1\n$2")).trim()
+  const top = folder === "" ? add(commit, "many", files) : add(commit, folder, add(`${commit}:${folder}`, "many", files))
   console.log(git(["commit-tree", "-p", commit, "-m", "many", top]).trim())
-' "$(node_path "$r5")" main 200000)"
-expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$many"
+' "$(node_path "$r5")" main 200000 "$1"
+}
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$(many "")"
 [ "$(grep -c '^- changed outside openspec/: many/f' "$TMP_ROOT/out")" = 200000 ] || fail "not every one of many problems printed"
-pass "verify names every one of very many files changed outside openspec/"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$(many openspec)"
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { tail -n 5 "$TMP_ROOT/out"; fail "very many files under openspec/: refused for another reason"; }
+pass "verify gives its verdict on a PR that changes very many files"
 
 # `openspec archive` follows a capability folder that is a link, and writes spec.md where it points.
 # The link stays, so the reproduction would match. It is made in the index, so this runs on Windows

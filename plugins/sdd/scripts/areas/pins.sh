@@ -132,6 +132,29 @@ for path in openspec/Specs/evil/spec.md openspec/specs/nav/SPEC.md; do
     expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
     grep -q '^- another spelling of ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$path not refused"; }
 done
+# Two names that differ in bytes only read as one, and the second's text hid what the first adds.
+# Made as objects: not every disk takes such names.
+same_text="$(node -e '
+  const [repo] = process.argv.slice(1)
+  const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input })
+  const blob = x => git(["hash-object", "-w", "--stdin"], x).toString().trim()
+  const spec = x => git(["mktree"], `100644 blob ${blob(x)}\tspec.md\n`).toString().trim()
+  const put = (tree, name, id) => git(["mktree", "-z"], Buffer.concat([
+    ...git(["ls-tree", "-z", tree]).toString("latin1").split("\0").filter(x => x !== "" && !x.endsWith(`\t${name}`)).map(x => Buffer.from(`${x}\0`, "latin1")),
+    Buffer.from(`040000 tree ${id}\t`), Buffer.from(name, "latin1"), Buffer.from("\0")])).toString().trim()
+  let specs = put("main:openspec/specs", "nav\xef\xbf\xbd", spec("### Requirement: EVIL\nThe site SHALL x.\n"))
+  specs = put(specs, "nav\xff", spec("nothing here\n"))
+  const top = put("main", "openspec", put("main:openspec", "specs", specs))
+  console.log(git(["commit-tree", "-p", "main", "-m", "same text", top]).toString().trim())
+' "$(node_path "$rp")")"
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$same_text"
+grep -q '^- two names that read the same: ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "two names that read the same not refused"; }
+# What the base already has is no reason to refuse a PR that touches nothing there.
+git -C "$rp" checkout -q -f --detach main
+git -C "$rp" update-index --add --cacheinfo "120000,$blob,openspec/specs/old-link"
+git -C "$rp" commit -q -m "a link from before" && linked_base="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard
+echo code > "$rp/code.txt" && git -C "$rp" add code.txt && git -C "$rp" commit -q -m "only code"
+expect_exit 0 node "$SPECS" requirements -C "$rp" --base "$linked_base" --result HEAD
 git -C "$rp" checkout -q -f "$rp_branch"
 # A main spec added in a top folder that is out of git's order, and a change there without pins.
 mkdir -p "$rp/openspec/changes/unpinned/specs/nav" && echo x > "$rp/openspec/changes/unpinned/proposal.md"

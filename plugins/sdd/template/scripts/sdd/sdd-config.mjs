@@ -171,11 +171,15 @@ export function isSpecialMode(mode) {
 
 /**
  * Could a disk that ignores case take a name for this one (in lower case)? macOS also takes `ſ`
- * for `s`: here as a character, or as its two bytes, since some callers read git's output as bytes.
+ * for `s` and the Kelvin sign for `k`: here each as a character, or as its bytes, since some callers
+ * read git's output as bytes.
  * @param {string} name
  * @param {string} wanted
  */
-const sameOnSomeDisk = (name, wanted) => name.replace(/\u017f|\u00c5\u00bf/g, 's').toLowerCase() === wanted
+const sameOnSomeDisk = (name, wanted) => name.replace(/\u017f|\u00c5\u00bf/g, 's').replace(/\u212a|\u00e2\u0084\u00aa/g, 'k').toLowerCase() === wanted
+
+/** Is this path in openspec/, in any spelling that a disk may take for it? @param {string} path */
+export const mayBeInOpenspec = path => sameOnSomeDisk(path.split('/')[0], 'openspec')
 
 /** @param {string} output of a git command with -z @returns {string[]} */
 const entriesOf = output => output.split('\0').filter(x => x !== '')
@@ -285,6 +289,20 @@ function withoutFolder(entries) {
   return entries.map(pathOf).filter(x => x.includes('/') && !folders.has(x.slice(0, x.lastIndexOf('/'))))
 }
 
+/**
+ * The paths that read the same as one before them, though their bytes differ: what isn't valid UTF-8
+ * reads as U+FFFD. Checks that read names as text would take the two for one file.
+ * @param {string[]} paths as bytes
+ * @returns {string[]}
+ */
+function readTheSame(paths) {
+  const seen = new Set()
+  return [...new Set(paths)].filter(x => {
+    const read = Buffer.from(x, 'latin1').toString('utf8')
+    return seen.has(read) || !seen.add(read)
+  })
+}
+
 /** git arguments that list a commit's top folder, for commitFlaws. @param {string} commit */
 export const listTop = commit => ['ls-tree', '-z', '--full-tree', '--end-of-options', commit]
 /** git arguments that list its openspec/, folders included, for commitFlaws. @param {string} commit */
@@ -305,13 +323,14 @@ export function commitFlaws(top, under = '') {
   const names = atTop.map(pathOf)
   const entries = entriesOf(under)
   const paths = entries.map(pathOf)
-  const inside = entries.filter(x => pathOf(x).startsWith('openspec/'))
+  const inside = paths.filter(x => x.startsWith('openspec/'))
   const slashed = new Set([...names.filter(x => x.includes('/')), ...withoutFolder(entries)])
-  const twice = new Set([...repeated(names), ...repeated(inside.map(pathOf))])
+  const twice = new Set([...repeated(names), ...repeated(inside)])
   return [
     ...[...slashed].map(name => ({ what: 'malformed commit, a name with a slash', name })),
     ...[...twice].map(name => ({ what: 'malformed commit, two entries with one name', name })),
     ...[...outOfOrder(atTop), ...outOfOrder(entries)].map(name => ({ what: "malformed commit, names out of git's order", name })),
+    ...readTheSame(inside).map(name => ({ what: 'two names that read the same', name })),
     ...otherSpellings(names),
     ...otherSpellingsBelow(paths),
     ...links(entries),

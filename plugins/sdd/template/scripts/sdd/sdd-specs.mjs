@@ -50,13 +50,15 @@ import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanEnv, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
-import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
+import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, mayBeInOpenspec, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
 const ARCHIVE_DIR = `${CHANGES_DIR}/archive`
 const SHA256 = /^[0-9a-f]{64}$/
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+// For git, which lists every file of a commit.
+const MAX_GIT_OUTPUT_BYTES = 8 * MAX_OUTPUT_BYTES
 const CLI_TIMEOUT_MS = 300_000
 
 export class InternalError extends Error {}
@@ -223,7 +225,7 @@ export function codeSpan(text) {
  * @returns {Buffer}
  */
 function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, env: childEnv(), maxBuffer: MAX_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
+  return execFileSync('git', args, { cwd, env: childEnv(), maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 /** @param {string} cwd @param {string[]} args */
@@ -811,12 +813,13 @@ async function cmdRequirements(env, baseRev, resultRev) {
     return items.length === 0 ? 0 : 1
   }
   const p = loadPair(env, baseRev, resultRev)
-  // First: a file that a disk would put in openspec/ doesn't count as one in it below.
+  // Also in another spelling: a disk that ignores case puts OpenSpec/ in it. What the base already
+  // has there is no fault of a PR that touches none of it.
+  if (!p.files.some(mayBeInOpenspec) && p.baseActive.size === 0) {
+    return verdict([])
+  }
   if (p.unsafe.length > 0) {
     return verdict(p.unsafe)
-  }
-  if (!p.files.some(x => x.startsWith('openspec/')) && p.baseActive.size === 0) {
-    return verdict([])
   }
   const parser = await env.parser()
   const items = []

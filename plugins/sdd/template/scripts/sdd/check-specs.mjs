@@ -39,7 +39,7 @@
 // itself can't start this file (a broken NODE_OPTIONS, a damaged install), the status is node's
 // and there is no verdict either: a caller must read a missing verdict as a failure.
 import { spawn } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, openSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -255,14 +255,20 @@ async function worktreeCommit(root, scratch) {
     const written = Math.floor(statSync(real).mtimeMs / MS_PER_SECOND)
     utimesSync(index, written, written)
     // The copy also has the user's marks for files to take as unchanged (core.ignoreStat sets them
-    // too), and `add` would skip those. `ls-files -v` shows a marked file's letter in lower case.
-    const marked = (await git(root, unreadable, [...as, 'ls-files', '-v', '-z'], env)).split('\0').filter(x => /^[a-z] /.test(x)).map(x => x.slice(2))
-    if (marked.length > 0) {
+    // too), and `add` would skip those. `ls-files -v` shows a marked file's letter in lower case. An
+    // S is a file that a sparse checkout leaves out: that mark goes only if the file is there.
+    const tagged = (await git(root, unreadable, [...as, 'ls-files', '-v', '-z'], env)).split('\0')
+    const onDisk = (/** @type {string} */ x) => lstatSync(Buffer.from(`${bytes(root)}/${x}`, 'latin1'), { throwIfNoEntry: false }) !== undefined
+    const marks = {
+      '--no-assume-unchanged': tagged.filter(x => /^[a-z] /.test(x)).map(x => x.slice(2)),
+      '--no-skip-worktree': tagged.filter(x => /^s /i.test(x)).map(x => x.slice(2)).filter(onDisk),
+    }
+    for (const [option, paths] of Object.entries(marks).filter(([, x]) => x.length > 0)) {
       const list = join(scratch, 'marked')
-      writeFileSync(list, marked.map(x => `${x}\0`).join(''), 'latin1')
+      writeFileSync(list, paths.map(x => `${x}\0`).join(''), 'latin1')
       const fd = openSync(list, 'r')
       try {
-        await git(root, unreadable, [...as, 'update-index', '--no-assume-unchanged', '-z', '--stdin'], env, fd)
+        await git(root, unreadable, [...as, 'update-index', option, '-z', '--stdin'], env, fd)
       } finally {
         closeSync(fd)
       }

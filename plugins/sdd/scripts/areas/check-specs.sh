@@ -301,7 +301,7 @@ ends "a smudge filter, with GIT_CONFIG" 'spec-validate: failure' 'spec-checks: f
 rm "$rc/.git/info/attributes"
 git -C "$rc" config --remove-section filter.mend
 # One that applies only in the temporary checkout.
-worktree_filter "$rc" smudge 'sed s/INVALID/fine/'
+worktree_filter "$rc" 'openspec/**' smudge 'sed s/INVALID/fine/'
 expect_exit 1 bash "$CS" -C "$rc" --rev bad-spec
 ends "a smudge filter for worktrees" 'spec-validate: failure' 'spec-checks: failure'
 no_worktree_filter "$rc"
@@ -341,7 +341,27 @@ expect_exit 0 bash "$CS" -C "$rc" --worktree
 ends "--worktree, a deleted file" 'spec-validate: success' 'spec-checks: success'
 git -C "$rc" update-index --no-assume-unchanged openspec/specs/bad/spec.md
 git -C "$rc" checkout -q -f index-check
+# Nor does the mark that a sparse checkout gives files it leaves out hide one that is on disk.
+git -C "$rc" checkout -q -f good-spec
+git -C "$rc" update-index --skip-worktree openspec/specs/good/spec.md
+echo INVALID > "$rc/openspec/specs/good/spec.md"
+[ -z "$(git -C "$rc" status --porcelain)" ] || fail "test setup: git sees the edit (skip-worktree)"
+expect_exit 1 bash "$CS" -C "$rc" --worktree
+ends "--worktree, skip-worktree" 'spec-validate: failure' 'spec-checks: failure'
+git -C "$rc" update-index --no-skip-worktree openspec/specs/good/spec.md
+git -C "$rc" checkout -q -f index-check
 pass "check-specs --worktree sees edits that git was told to ignore"
+
+# The user's hooks don't run on the copy of their index.
+mkdir -p "$TMP_ROOT/hooks.rc"
+printf '#!/bin/sh\necho ran >> "%s"\n' "$TMP_ROOT/hook-ran" > "$TMP_ROOT/hooks.rc/post-index-change" && chmod +x "$TMP_ROOT/hooks.rc/post-index-change"
+git -C "$rc" config core.hooksPath "$(node_path "$TMP_ROOT/hooks.rc")"
+echo new > "$rc/untracked.txt" # Without it, git has nothing to write to the copy.
+expect_exit 0 bash "$CS" -C "$rc" --worktree
+rm "$rc/untracked.txt"
+git -C "$rc" config --unset core.hooksPath
+[ ! -e "$TMP_ROOT/hook-ran" ] || fail "--worktree ran a post-index-change hook"
+pass "check-specs --worktree runs no hook"
 
 # An edit in the same second as `git add`, of the same size: git knows to look again by the time of
 # the index file, which a copy of it must keep.

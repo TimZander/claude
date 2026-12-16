@@ -101,6 +101,7 @@ test('commitFlaws_FoldersSortAsIfTheirNameEndedInASlash_IsGitsOrder', () => {
 
 test('commitFlaws_OtherSpellingsBelowOpenspec_NameEachOnceWhereOpenSpecReads', () => {
   // Arrange
+  const kelvin = Buffer.from('tas\u212as.md', 'utf8').toString('latin1')
   const files = under([
     '100644 blob a1\topenspec/Specs/a/spec.md',
     '100644 blob a1\topenspec/Specs/b/spec.md',
@@ -108,6 +109,7 @@ test('commitFlaws_OtherSpellingsBelowOpenspec_NameEachOnceWhereOpenSpecReads', (
     '100644 blob a1\topenspec/changes/Archive/2026-01-01-x/proposal.md',
     '100644 blob a1\topenspec/changes/x/SPECS/nav/spec.md',
     '100644 blob a1\topenspec/changes/x/Tasks.md',
+    `100644 blob a1\topenspec/changes/x/${kelvin}`,
     '100644 blob a1\topenspec/changes/x/Base-Pins.json',
     '100644 blob a1\topenspec/changes/x/specs/nav/Spec.md',
     '100644 blob a1\topenspec/specs/deep/er/SPEC.MD',
@@ -125,6 +127,7 @@ test('commitFlaws_OtherSpellingsBelowOpenspec_NameEachOnceWhereOpenSpecReads', (
     'another spelling of specs/: openspec/changes/x/SPECS',
     'another spelling of tasks.md: openspec/changes/x/Tasks.md',
     'another spelling of spec.md: openspec/changes/x/specs/nav/Spec.md',
+    `another spelling of tasks.md: openspec/changes/x/${kelvin}`,
     'another spelling of spec.md: openspec/specs/deep/er/SPEC.MD',
   ])
 })
@@ -190,6 +193,20 @@ test('indexFlaws_OtherSpellingBelowOpenspec_IsNamed', () => {
 
   // Assert
   assert.deepEqual(flaws, [{ what: 'another spelling of openspec/specs/', name: 'openspec/Specs' }])
+})
+
+test('commitFlaws_NamesThatDecodeToOne_NamesTheSecond', () => {
+  // Arrange
+  const replacement = 'openspec/specs/nav\xef\xbf\xbd/spec.md'
+  const invalid = 'openspec/specs/nav\xff/spec.md'
+  const both = under([`100644 blob a1\t${replacement}`, `100644 blob a2\t${invalid}`])
+  const one = under([`100644 blob a2\t${invalid}`])
+
+  // Act
+  const flaws = [both, one].map(x => commitFlaws(top(['openspec']), x))
+
+  // Assert
+  assert.deepEqual(flaws, [[{ what: 'two names that read the same', name: 'openspec/specs/nav\xff' }, { what: 'two names that read the same', name: invalid }], []])
 })
 
 test('tracksNodeModules_AnySpelling_IsSeenOnlyAtTheTop', () => {

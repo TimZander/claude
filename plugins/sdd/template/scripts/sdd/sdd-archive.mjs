@@ -745,7 +745,8 @@ async function reproduce(io, root, base, result, changes) {
     const want = idIn(wanted.output)
     if (got === '' || got !== want) {
       const stat = git(['-C', root, 'diff', '--stat', '--end-of-options', got, want], { quiet: true })
-      lines.push('- re-running the archives on the base does not reproduce the result\'s openspec/:', ...linesOf(stat.output).map(quoted))
+      lines.push('- re-running the archives on the base does not reproduce the result\'s openspec/:')
+      addAll(lines, linesOf(stat.output).map(quoted))
     }
     return done(lines.length === 0 ? 0 : 1)
   } catch (error) {
