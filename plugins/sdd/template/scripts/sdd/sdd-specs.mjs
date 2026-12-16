@@ -49,13 +49,11 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { archivedChangeName, isValidChangeName, readConfig, TRUSTED_ROOT } from './sdd-config.mjs'
+import { archivedChangeName, isSpecialMode, isValidChangeName, readConfig, specialEntries, SYMLINK_MODE, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
 const ARCHIVE_DIR = `${CHANGES_DIR}/archive`
-const SYMLINK_MODE = '120000'
-const SUBMODULE_MODE = '160000'
 const SHA256 = /^[0-9a-f]{64}$/
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 const CLI_TIMEOUT_MS = 300_000
@@ -256,12 +254,11 @@ export class Tree {
     if (this.entries !== null) {
       return this.entries
     }
-    const entries = new Map()
+    /** @type {Map<string, string>} */
+    let entries = new Map()
     if (this.ref !== undefined) {
       const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, '--', 'openspec'])
-      for (const line of out.split('\0').filter(x => x !== '')) {
-        entries.set(line.slice(line.indexOf('\t') + 1), line.split(' ')[0])
-      }
+      entries = treeEntries(out)
     } else {
       const root = /** @type {string} */ (this.dir)
       const walk = (/** @type {string} */ d) => {
@@ -293,13 +290,13 @@ export class Tree {
 
   /** Symbolic links and submodules under openspec/. */
   specialEntries() {
-    return [...this.openspecEntries()].filter(([, m]) => m === SYMLINK_MODE || m === SUBMODULE_MODE).map(([p]) => p).sort()
+    return specialEntries(this.openspecEntries())
   }
 
   /** @param {string} path @returns {string | null} */
   text(path) {
     const mode = this.openspecEntries().get(path)
-    if (mode === undefined || mode === SYMLINK_MODE || mode === SUBMODULE_MODE) {
+    if (mode === undefined || isSpecialMode(mode)) {
       return null
     }
     if (this.ref !== undefined) {

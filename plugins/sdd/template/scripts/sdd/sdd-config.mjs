@@ -152,6 +152,33 @@ export function readConfig(root = TRUSTED_ROOT) {
   return config
 }
 
+export const SYMLINK_MODE = '120000'
+const SUBMODULE_MODE = '160000'
+
+/**
+ * Path → git file mode, from the output of `git ls-tree -r -z`.
+ * @param {string} output
+ * @returns {Map<string, string>}
+ */
+export function treeEntries(output) {
+  return new Map(output.split('\0').filter(x => x !== '').map(x => [x.slice(x.indexOf('\t') + 1), x.split(' ')[0]]))
+}
+
+/** @param {string | undefined} mode a git file mode */
+export function isSpecialMode(mode) {
+  return mode === SYMLINK_MODE || mode === SUBMODULE_MODE
+}
+
+/**
+ * The symbolic links and submodules among a tree's entries. Under openspec/, the checks refuse
+ * them: what they hold isn't in the commit, and OpenSpec writes through some links.
+ * @param {Map<string, string>} entries path → git file mode
+ * @returns {string[]}
+ */
+export function specialEntries(entries) {
+  return [...entries].filter(([, x]) => isSpecialMode(x)).map(([x]) => x).sort()
+}
+
 const DATE_PREFIX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/
 
 /**
