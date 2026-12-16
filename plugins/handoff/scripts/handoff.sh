@@ -5,6 +5,12 @@
 # the base branch. The commands decide what to write; this script does the file and git
 # work, so it behaves the same on every run.
 #
+# Every subcommand works on one checkout: the one around the current directory, or with `-C <dir>`
+# the one whose root is <dir>, such as another worktree. Note paths are relative to its root. In
+# what is left of a worktree without its .git, or an emptied submodule, git answers for whatever
+# checkout is around it, and `drop` would delete that one's note. So without `-C` it refuses to
+# run in a subdirectory where the checkout tracks no file.
+#
 #   bash handoff.sh state  [-C <dir>]
 #       Facts for a note's "Current state", one `key: value` line each: branch, upstream,
 #       ahead/behind, uncommitted files, stashes, other worktrees, and `cloud: yes|no`
@@ -20,10 +26,26 @@
 #       line, the next action being the first line under the note's "## Next action".
 #       A note is open as long as its file exists. Prints nothing when there is none.
 #
+#   bash handoff.sh find   [-C <dir>] [<note>]
+#       The notes /pickup chooses from, one `<place>\t<branch>\t<note>\t<kind>\t<next action>`
+#       line each: this checkout's (place `here`), then those in the repository's other worktrees
+#       on this machine (place: the worktree's folder), each newest first; and when this checkout
+#       has none, those on origin's branches (place `remote`), after a fetch.
+#       The kind is `local`, or `committed <blob>`: every branch cut from a committed note's has
+#       a copy, and equal blobs are copies of one note. A committed note changed since is
+#       `edited`. Branch and kind are `?` in a folder that git no longer takes for a checkout.
+#       With <note>, only that one: a file name or path looks in all those places, a full path in
+#       its own worktree. Fails when there is no such note.
+#       Says on stderr what it couldn't search, including the branches that a single-branch or
+#       shallow clone doesn't fetch. It doesn't notice a worktree whose folder isn't
+#       there: deleted, or registered by another system's git (C:/... seen from WSL). Without
+#       <note> it lists, like `open` and `remote`, only date names (<date>.md, <date>-<n>.md).
+#       Read-only, but for the fetch.
+#
 #   bash handoff.sh remote [-C <dir>]
 #       Notes on other branches: fetches origin and prints `<branch>\t<note>\t<next action>`
 #       per note committed on a remote branch. For a handoff committed in another session,
-#       which lives on its work branch.
+#       which lives on its work branch. Says on stderr when the clone fetches only some branches.
 #
 #   bash handoff.sh commit [-C <dir>] <note>
 #       Commits only the note, and pushes the current branch, so the note outlives the
@@ -79,13 +101,24 @@ die() {
 [ $# -ge 1 ] || usage
 cmd="$1"
 shift
-dir="."
+dir=""
 if [ "${1:-}" = "-C" ]; then
     [ $# -ge 2 ] || usage
     dir="$2"
+    [ -n "$dir" ] || die "-C needs a folder"
     shift 2
 fi
-root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || die "$dir is not inside a git repository"
+start="$PWD"
+root="$(git -C "${dir:-.}" rev-parse --show-toplevel 2>/dev/null)" || die "${dir:-.} is not inside a git repository"
+# -ef (the same folder) is built in: it starts no process, which Git Bash does slowly.
+if [ -n "$dir" ]; then
+    [ "$dir" -ef "$root" ] || die "$dir is not the root of a git checkout (git takes it for part of $root)"
+elif ! [ . -ef "$root" ]; then
+    # `./` is the folder of an emptied submodule itself.
+    case "$(git ls-files 2>/dev/null | head -n 1)" in
+        ""|./) die "$start holds no file that the checkout around it ($root) tracks, so it may be left over from a worktree; if you do mean that checkout, name it with -C" ;;
+    esac
+fi
 cd "$root"
 
 # Keep docs/handoffs/ out of `git status` and out of commits, without touching any committed
@@ -109,8 +142,8 @@ newest_first() {
 # The first line under a note's "## Next action", read from stdin, cut to 120 characters.
 next_action() {
     local line
-    line="$(awk '/^## / { if (f) exit; f = ($0 ~ /^## Next action/); next } f && NF { print; exit }' \
-        | tr '\t\r' '  ' | cut -c 1-120)"
+    line="$(awk '{ sub(/\r$/, "") } /^## / { if (f) exit; f = ($0 ~ /^## Next action/); next } f && NF { print; exit }' \
+        | tr '\t' ' ' | cut -c 1-120)"
     printf '%s' "${line:-(no next action)}"
 }
 
@@ -122,6 +155,8 @@ note_rel() {
         *) die "a note must be a .md file in $DIR_REL/: $1" ;;
     esac
     case "$n" in *'|'*|*' '*|*..*|*$'\t'*) die "a note path can't contain spaces, tabs, | or ..: $1" ;; esac
+    # git would take these for wildcards, and drop every note they match.
+    case "$n" in *'*'*|*'?'*|*'['*) die "a note path can't contain *, ? or [: $1" ;; esac
     printf '%s' "$n"
 }
 
@@ -142,15 +177,16 @@ ahead_behind() {
 
 # The paths of the repository's other worktrees: every one but this checkout, which needn't be
 # the first `git worktree list` shows (relay can run from a linked worktree), and never a bare
-# repository's own entry, which has no checkout.
+# repository's own entry, which has no checkout. For a main checkout with a separate git directory
+# (a submodule's, say) git lists that directory instead; it isn't another worktree of itself.
 other_worktrees() {
-    local here wt
-    here="$(pwd -P)"
+    local wt own
+    own="$(git rev-parse --git-dir)"
     git worktree list --porcelain \
         | awk '/^worktree / { p = substr($0, 10) } /^bare$/ { p = "" }
                /^$/ { if (p != "") print p; p = "" } END { if (p != "") print p }' \
         | while IFS= read -r wt; do
-            [ "$(cd "$wt" 2>/dev/null && pwd -P)" = "$here" ] || printf '%s\n' "$wt"
+            [ "$wt" -ef . ] || [ "$wt" -ef "$own" ] || printf '%s\n' "$wt"
         done
 }
 
@@ -160,15 +196,103 @@ wt_sha() {
     if [ -e "$1/.git" ]; then git -C "$1" rev-parse --short HEAD 2>/dev/null || echo "?"; else echo "?"; fi
 }
 
+# A checkout's branch, or `(detached at <sha>)`.
+branch_of() {
+    git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null \
+        || echo "(detached at $(git -C "$1" rev-parse --short HEAD 2>/dev/null || echo none))"
+}
+
+# Whether the checkout at $1 may have notes, or with $2 that one. Starts no process, so that the
+# many worktrees without any cost nothing.
+has_notes() {
+    local f
+    if [ -n "$2" ]; then [ -f "$1/$DIR_REL/$2" ]; return; fi
+    for f in "$1/$DIR_REL"/[0-9]*.md; do
+        [ ! -f "$f" ] || return 0
+    done
+    return 1
+}
+
+# The file names of the notes in the checkout at $1, newest first; with $2, only that one.
+note_names() {
+    local f
+    if [ -n "$2" ]; then echo "$2"; return 0; fi
+    ls -1 "$1/$DIR_REL" | newest_first | while IFS= read -r f; do
+        [ ! -f "$1/$DIR_REL/$f" ] || echo "$f"
+    done
+}
+
+# The kind of the note with file name $2: `committed <blob>` when it is in $1, the output of
+# `git ls-tree <commit> docs/handoffs/`, or `local`.
+kind_of() {
+    local before="${1%%$'\t'"$DIR_REL/$2"$'\n'*}"
+    if [ "$before" = "$1" ]; then printf local; else printf 'committed %.7s' "${before##* }"; fi
+}
+
+# `find`'s lines for the checkout at $2, shown as $1; with $3, only for the note of that name.
+checkout_rows() {
+    local found common tree="" branch="?" kind blob f
+    if ! has_notes "$2" "$3"; then
+        if [ -d "$2" ] && [ ! -e "$2/.git" ]; then
+            echo "handoff: not searched for notes: $2 is not a checkout" >&2
+        fi
+        return 0
+    fi
+    # For a folder that isn't a checkout git fails, or answers for the one around it.
+    if found="$(git -C "$2" rev-parse --show-toplevel --git-common-dir 2>/dev/null)" \
+        && [ "${found%%$'\n'*}" -ef "$2" ]; then
+        common="${found#*$'\n'}"
+        case "$common" in /*|[A-Za-z]:*) ;; *) common="$2/$common" ;; esac
+        # An unrelated repository has taken over the folder: not this repository's notes.
+        [ "$common" -ef "$(git rev-parse --git-common-dir)" ] || return 0
+        branch="$(branch_of "$2")"
+        tree="$(git -C "$2" ls-tree HEAD "$DIR_REL/" 2>/dev/null || true)"$'\n'
+    fi
+    note_names "$2" "$3" | while IFS= read -r f; do
+        kind="?"
+        [ "$branch" = "?" ] || kind="$(kind_of "$tree" "$f")"
+        case "$kind" in
+            committed*)
+                blob="$(git -C "$2" hash-object -- "$DIR_REL/$f" 2>/dev/null || true)"
+                [ "$kind" = "committed ${blob:0:7}" ] || kind=edited ;;
+        esac
+        printf '%s\t%s\t%s/%s\t%s\t%s\n' "$1" "$branch" "$DIR_REL" "$f" "$kind" "$(next_action < "$2/$DIR_REL/$f")"
+    done
+}
+
+# Fetches origin. Says so when that doesn't cover all its branches, as in a single-branch clone.
+fetch_origin() {
+    git fetch -q origin 2>/dev/null || return 1
+    git config --get-all remote.origin.fetch | grep -qE '^\+?refs/heads/\*:refs/remotes/origin/\*$' \
+        || echo "handoff: this clone fetches only some of origin's branches; the others are not searched for notes" >&2
+}
+
+# The same for origin's branches, as last fetched; with $1, only for the note of that name.
+remote_rows() {
+    local ref tree f
+    # One cat-file for all branches: most have no notes, and a process for each would be slow.
+    git for-each-ref --format="%(refname):$DIR_REL %(refname)" refs/remotes/origin \
+        | git cat-file --batch-check='%(objecttype) %(rest)' | sed -n 's/^tree //p' \
+        | while IFS= read -r ref; do
+            [ "$ref" != refs/remotes/origin/HEAD ] || continue
+            tree="$(git ls-tree "$ref" "$DIR_REL/")"$'\n'
+            printf '%s' "$tree" | sed "s#^.*\t$DIR_REL/##" \
+                | if [ -n "$1" ]; then grep -xF -- "$1" || true; else newest_first; fi \
+                | while IFS= read -r f; do
+                    printf 'remote\t%s\t%s/%s\t%s\t%s\n' "${ref#refs/remotes/origin/}" "$DIR_REL" "$f" \
+                        "$(kind_of "$tree" "$f")" "$(git show "$ref:$DIR_REL/$f" | next_action)"
+                done
+        done
+}
+
 # Copies stdin with a prefix on each line, up to 20 lines, then says how many more there were.
 capped() {
     awk -v p="$1" 'NR <= 20 { print p $0 } END { if (NR > 20) printf "%s... and %d more\n", p, NR - 20 }'
 }
 
 cmd_state() {
-    local branch upstream counts status worktrees wt
-    branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "(detached at $(git rev-parse --short HEAD 2>/dev/null || echo none))")"
-    echo "branch: $branch"
+    local upstream counts status worktrees wt
+    echo "branch: $(branch_of .)"
     if upstream="$(upstream_of HEAD)"; then
         counts="$(ahead_behind "$upstream")"
         echo "upstream: $upstream"
@@ -205,25 +329,50 @@ cmd_new() {
 
 cmd_open() {
     [ $# -eq 0 ] || usage
-    [ -d "$DIR_REL" ] || return 0
-    local f
-    ls -1 "$DIR_REL" | newest_first | while IFS= read -r f; do
-        printf '%s/%s\t%s\n' "$DIR_REL" "$f" "$(next_action < "$DIR_REL/$f")"
-    done
+    checkout_rows here . "" 2>/dev/null | cut -f 3,5
+}
+
+cmd_find() {
+    [ $# -le 1 ] || usage
+    local arg="" folder="" name="" wt rows remote=""
+    if [ $# -eq 1 ]; then
+        arg="${1//\\//}"
+        arg="${arg#./}"
+        case "$arg" in
+            "$DIR_REL"/*) ;;
+            */"$DIR_REL"/*)
+                folder="${arg%/"$DIR_REL"/*}"
+                arg="$DIR_REL/${arg##*/"$DIR_REL"/}"
+                case "$folder" in /*|[A-Za-z]:*) ;; *) folder="$start/$folder" ;; esac ;;
+            */*) ;;
+            *) arg="$DIR_REL/$arg" ;;
+        esac
+        arg="$(note_rel "$arg")"
+        name="${arg#"$DIR_REL"/}"
+    fi
+    rows="$({ echo .; other_worktrees; } | while IFS= read -r wt; do
+        [ -z "$folder" ] || [ "$wt" -ef "$folder" ] || continue
+        if [ "$wt" = . ]; then checkout_rows here . "$name"; else checkout_rows "$wt" "$wt" "$name"; fi
+    done)"
+    [ -z "$rows" ] || printf '%s\n' "$rows"
+    if [ -n "$folder" ]; then
+        [ -n "$rows" ] || die "no such note in this repository's worktrees: $1"
+        return 0
+    fi
+    case "$rows" in here$'\t'*) return 0 ;; esac
+    if fetch_origin; then
+        remote="$(remote_rows "$name")"
+        [ -z "$remote" ] || printf '%s\n' "$remote"
+    else
+        echo "handoff: remote branches not searched: cannot fetch origin" >&2
+    fi
+    [ -z "$name" ] || [ -n "$rows$remote" ] || die "no note $arg in this repository's worktrees or on origin's branches"
 }
 
 cmd_remote() {
     [ $# -eq 0 ] || usage
-    git fetch -q origin 2>/dev/null || die "cannot fetch origin"
-    local b f
-    git for-each-ref --format='%(refname:short)' refs/remotes/origin | grep -v '^origin/HEAD$' | grep -vx origin \
-        | while IFS= read -r b; do
-            git ls-tree --name-only "$b" "$DIR_REL/" 2>/dev/null | sed "s#^$DIR_REL/##" | newest_first \
-                | while IFS= read -r f; do
-                    printf '%s\t%s/%s\t%s\n' "${b#origin/}" "$DIR_REL" "$f" \
-                        "$(git show "$b:$DIR_REL/$f" | next_action)"
-                done
-        done
+    fetch_origin || die "cannot fetch origin"
+    remote_rows "" | cut -f 2,3,5
 }
 
 cmd_commit() {
@@ -408,6 +557,7 @@ case "$cmd" in
     state) [ $# -eq 0 ] || usage; cmd_state ;;
     new) cmd_new "$@" ;;
     open) cmd_open "$@" ;;
+    find) cmd_find "$@" ;;
     remote) cmd_remote "$@" ;;
     commit) cmd_commit "$@" ;;
     relay) cmd_relay "$@" ;;
