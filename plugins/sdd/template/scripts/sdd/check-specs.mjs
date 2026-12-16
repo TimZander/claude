@@ -24,7 +24,8 @@
 // the checkout of <rev>, and a <rev> that tracks node_modules/ fails outright. CI relies on this
 // to check a PR without running its code. A <rev> with symbolic links or submodules under
 // openspec/ fails too, before the CLI runs: `openspec archive` writes through a linked capability
-// folder, outside the checkout.
+// folder, outside the checkout. So does one with another spelling of openspec/, such as OpenSpec/
+// (a disk that ignores case checks it out into openspec/), or with a malformed top folder.
 //
 // Prints `spec-validate: <state>`, `archived-specs: <state>` and `base-pins: <state>`, then as
 // its last line `spec-checks: success|failure`. Pins are checked only when they are on
@@ -41,12 +42,12 @@ import { closeSync, copyFileSync, existsSync, openSync, readFileSync, realpathSy
 import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AT_TOP, cleanEnv, neutralise, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT } from './sdd-archive.mjs'
-import { openspecLinks } from './sdd-config.mjs'
+import { AT_TOP, cleanEnv, LIST_FILTERS, neutralise, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
+import { commitFlaws, tracksNodeModules } from './sdd-config.mjs'
 
 /**
  * @typedef {{ dir: string, rev: string, worktree: boolean, archive: boolean }} Options
- * @typedef {{ ok: boolean, out: string, err: string }} Result out and err are bytes, one character each (latin1)
+ * @typedef {{ ok: boolean, status: number | null, out: string, err: string }} Result status is null after a signal; out and err are bytes, one character each (latin1)
  * @typedef {{ cwd?: string, env?: Record<string, string>, stdio: import('node:child_process').StdioOptions }} RunOptions
  * @typedef {(...args: string[]) => Promise<Result>} Cli
  */
@@ -159,7 +160,7 @@ async function run(command, args, { cwd, env = {}, stdio }) {
     child.stderr?.setEncoding('latin1').on('data', x => { err += x })
     child.on('error', error => reject(new InternalError(`cannot run ${command}: ${error.message}`)))
     child.on('close', (code, signal) => {
-      done({ ok: code === 0, out, err: signal === null ? err : `${err}stopped by ${signal}\n` })
+      done({ ok: code === 0, status: code, out, err: signal === null ? err : `${err}stopped by ${signal}\n` })
     })
   }).finally(() => { nodeChild = null })
   stopIfSignalled()
@@ -193,8 +194,8 @@ async function git(cwd, reason, args, env) {
 async function logged(log, args, options = {}) {
   const fd = openSync(log, 'w')
   try {
-    const { ok, err } = await run(process.execPath, args, { ...options, stdio: ['ignore', fd, fd] })
-    return { ok, out: readFileSync(log, 'latin1') + err, err }
+    const { ok, status, err } = await run(process.execPath, args, { ...options, stdio: ['ignore', fd, fd] })
+    return { ok, status, out: readFileSync(log, 'latin1') + err, err }
   } finally {
     closeSync(fd)
   }
@@ -247,6 +248,11 @@ async function worktreeCommit(root, scratch) {
     copyFileSync(real, index)
   }
   const env = { GIT_INDEX_FILE: index }
+  if (existsSync(index)) {
+    // The copy also has the user's marks for files to take as unchanged (core.ignoreStat sets
+    // them too), and `add` would skip those. This drops the marks of the files that changed.
+    await git(root, unreadable, [...WHOLE_CHECKOUT, 'update-index', '-q', '--really-refresh'], env)
+  }
   await git(root, unreadable, [...NO_FSMONITOR, 'add', '-A', '.'], env)
   const tree = await git(root, unreadable, [...NO_FSMONITOR, 'write-tree'], env)
   return git(root, unreadable, ['commit-tree', '-m', 'sdd: working tree', tree], IDENTITY)
@@ -332,13 +338,14 @@ async function check(opts, scratch) {
   }
   const unlisted = `cannot list the files of ${rev}`
   const refusals = []
-  if (await git(root, unlisted, ['ls-tree', '--name-only', '--end-of-options', commit, 'node_modules']) !== '') {
+  const top = await git(root, unlisted, ['ls-tree', '-z', '--full-tree', '--end-of-options', commit])
+  if (tracksNodeModules(top)) {
     refusals.push(`- ${oneLine(rev)} tracks node_modules/: refusing to check it`)
   }
-  const special = openspecLinks(await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit]))
-  if (special.length > 0) {
-    refusals.push(`- ${oneLine(rev)} has symbolic links or submodules under openspec/: refusing to check it`)
-    refusals.push(...special.map(x => `- symbolic link or submodule: ${oneLine(text(x))}`))
+  const flaws = commitFlaws(top, await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit, 'openspec']))
+  if (flaws.length > 0) {
+    refusals.push(`- ${oneLine(rev)} has what openspec/ can't have: refusing to check it`)
+    refusals.push(...flaws.map(x => `- ${x.what}: ${oneLine(text(x.name))}`))
   }
   if (refusals.length > 0) {
     refusals.forEach(x => say(x))
@@ -352,8 +359,13 @@ async function check(opts, scratch) {
   const log = join(scratch, 'out')
   /** @type {Cli} */
   const cli = (...args) => logged(log, [cliFile, ...args], { cwd: checkout, env: { OPENSPEC_TELEMETRY: '0' } })
+  const filters = await run('git', LIST_FILTERS, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
+  // 1: there are none.
+  if (filters.status !== 0 && filters.status !== 1) {
+    throw new InternalError('cannot list the git filters of this repository', filters.err)
+  }
   try {
-    await git(root, `cannot check out ${rev}`, ['-c', 'core.hooksPath=/dev/null', ...NO_FSMONITOR, ...WHOLE_CHECKOUT, 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, commit])
+    await git(root, `cannot check out ${rev}`, ['-c', 'core.hooksPath=/dev/null', ...WHOLE_CHECKOUT, ...withoutFilters(filters.out), 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, commit])
     if ((await git(checkout, NOT_AT_TOP, AT_TOP)).trim() !== 'true') {
       throw new InternalError(NOT_AT_TOP)
     }

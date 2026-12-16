@@ -49,7 +49,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { archivedChangeName, isSpecialMode, isValidChangeName, openspecLinks, readConfig, SYMLINK_MODE, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
+import { cleanEnv, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
@@ -230,12 +231,9 @@ function git(cwd, args) {
   return runGit(cwd, args).toString('utf8')
 }
 
-/** The environment for child processes: cleanEnv() in sdd-archive.mjs, with telemetry and colour off. */
+/** The environment for child processes, with telemetry and colour off. */
 function childEnv() {
-  const unwanted = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN']
-  const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
-  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
-  return { ...Object.fromEntries(kept), OPENSPEC_TELEMETRY: '0', NO_COLOR: '1', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
+  return { ...cleanEnv(), OPENSPEC_TELEMETRY: '0', NO_COLOR: '1' }
 }
 
 /** The openspec/ tree of one commit (`ref`) or of a directory on disk (`dir`). */
@@ -597,10 +595,11 @@ function openspec(cliRoot, cwd, args) {
  * @returns {T}
  */
 function withWorktree(repo, ref, fn) {
+  // Only read from disk, for a comment on the PR: git stages nothing here, as `verify` does.
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'core.sparseCheckout=false', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
+    git(repo, ['-c', 'core.hooksPath=/dev/null', ...WHOLE_CHECKOUT, 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
     let removed = true
@@ -731,8 +730,9 @@ function loadPair(env, baseRev, resultRev) {
   const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', baseSha, resultSha]).split('\0').filter(x => x !== '')
   const baseActive = new Set(base.activeChanges())
   const rule = env.config.changeNames
-  const links = openspecLinks(git(env.repo, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', resultSha]))
-  const unsafe = links.map(x => `symbolic link or submodule: ${x}`)
+  const top = git(env.repo, ['ls-tree', '-z', '--full-tree', '--end-of-options', resultSha])
+  const flaws = commitFlaws(top, git(env.repo, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', resultSha, 'openspec']))
+  const unsafe = flaws.map(x => `${x.what}: ${x.name}`)
   for (const name of result.activeChanges().filter(x => !isValidChangeName(x, rule))) {
     unsafe.push(`not a valid change name: ${name}`)
   }
@@ -747,7 +747,7 @@ function loadPair(env, baseRev, resultRev) {
       archives.push({ folder, name })
     }
   }
-  return { baseSha, resultSha, base, result, files: parts, baseActive, archives, existing, unsafe }
+  return { baseSha, resultSha, base, result, files: parts, baseActive, archives, existing, unsafe, top }
 }
 
 const MAIN_SPEC = /^openspec\/specs\/(.+)\/spec\.md$/
@@ -1005,7 +1005,7 @@ async function cmdSpecDiff(env, baseRev, resultRev, out) {
   if (p.unsafe.length > 0) {
     return done('failure', `${HEADER}\n\nThis PR has unsafe OpenSpec content, so no diff is shown.`, p.unsafe)
   }
-  if (git(env.repo, ['ls-tree', '--name-only', '--end-of-options', p.resultSha, 'node_modules']).trim() !== '') {
+  if (tracksNodeModules(p.top)) {
     return done('failure', `${HEADER}\n\nThis PR tracks \`node_modules/\`, so no diff is shown.`, ['the result tracks node_modules/'])
   }
   const active = p.result.activeChanges()

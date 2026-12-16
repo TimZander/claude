@@ -49,6 +49,16 @@ echo dirty > "$awc/dirty.txt"
 expect_exit 1 apr merge --default main --pr 7
 grep -q 'clean checkout of main' "$TMP_ROOT/out" || fail "a dirty checkout ran"
 ends failed "a dirty checkout"
+# GIT_DIR and GIT_WORK_TREE naming a clean clone don't make this checkout a clean one.
+git clone -q "$ao" "$TMP_ROOT/clean-clone"
+ado_scenario "$ahead"
+(
+    GIT_DIR="$(node_path "$TMP_ROOT/clean-clone/.git")" GIT_WORK_TREE="$(node_path "$TMP_ROOT/clean-clone")"
+    export GIT_DIR GIT_WORK_TREE
+    expect_exit 1 apr merge --default main --pr 7
+)
+grep -q 'clean checkout of main' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "GIT_WORK_TREE hid a dirty checkout"; }
+ends failed "a dirty checkout, with GIT_WORK_TREE naming a clean one"
 rm "$awc/dirty.txt"
 # A failing ls-remote is a failure, not a branch behind.
 ado_scenario "$ahead"

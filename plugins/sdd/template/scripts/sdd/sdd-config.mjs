@@ -169,20 +169,85 @@ export function isSpecialMode(mode) {
   return mode === SYMLINK_MODE || mode === SUBMODULE_MODE
 }
 
-// openspec/ as a disk that ignores case finds it (macOS, Windows), `ſ` for `s` included, as a
-// character or as its two bytes.
-const IN_OPENSPEC = /^open(?:s|\u017f|\u00c5\u00bf)pec(?:\/|$)/iu
+/**
+ * Could a disk that ignores case take a name for this one (in lower case)? macOS also takes `ſ`
+ * for `s`: here as a character, or as its two bytes, since some callers read git's output as bytes.
+ * @param {string} name
+ * @param {string} wanted
+ */
+const sameOnSomeDisk = (name, wanted) => name.replace(/\u017f|\u00c5\u00bf/g, 's').toLowerCase() === wanted
+
+/** @param {string} output of a git command with -z @returns {string[]} */
+const entriesOf = output => output.split('\0').filter(x => x !== '')
+/** The path in an entry of `git ls-tree -z` or `git ls-files -s -z`. @param {string} entry */
+const pathOf = entry => entry.slice(entry.indexOf('\t') + 1)
+/** What is there more than once. @param {string[]} list */
+function repeated(list) {
+  const seen = new Set()
+  return [...new Set(list.filter(x => seen.has(x) || !seen.add(x)))]
+}
 
 /**
- * The symbolic links and submodules under openspec/, in any case, from git's list of a whole tree
- * or index. The checks refuse them: what they hold isn't in the commit, and OpenSpec writes
- * through some links. An unmerged path has an entry for each side, and each one counts.
- * @param {string} output of `git ls-tree -r -z --full-tree <commit>`, or `git ls-files -s -z`
- * @returns {string[]}
+ * @typedef {{ what: string, name: string }} Flaw a reason to refuse, and the name of what has it
  */
-export function openspecLinks(output) {
-  const links = output.split('\0').filter(x => isSpecialMode(x.split(' ')[0])).map(x => x.slice(x.indexOf('\t') + 1))
-  return [...new Set(links.filter(x => IN_OPENSPEC.test(x)))].sort()
+
+/**
+ * The symbolic links and submodules under openspec/. What they hold isn't in the commit, and
+ * OpenSpec writes through some links. An unmerged path has an entry for each side; each counts.
+ * @param {string[]} entries
+ * @returns {Flaw[]}
+ */
+function links(entries) {
+  const found = entries.filter(x => isSpecialMode(x.split(' ')[0])).map(pathOf).filter(x => x === 'openspec' || x.startsWith('openspec/'))
+  return [...new Set(found)].sort().map(name => ({ what: 'symbolic link or submodule', name }))
+}
+
+/**
+ * The names at the top, other than openspec, that a disk may take for it: what they hold would be
+ * checked out into openspec/, unseen by checks that read openspec/ from git.
+ * @param {string[]} names
+ * @returns {Flaw[]}
+ */
+function otherSpellings(names) {
+  const found = names.filter(x => x !== 'openspec' && sameOnSomeDisk(x, 'openspec'))
+  return [...new Set(found)].sort().map(name => ({ what: 'another spelling of openspec/', name }))
+}
+
+/**
+ * Why a commit's openspec/ can't be checked or archived as it is; none when it can. Git itself
+ * never writes the malformed ones, and not every server refuses them: a checkout gets the files
+ * of the last entry, while git reads the first.
+ * @param {string} top of `git ls-tree -z --full-tree <commit>`
+ * @param {string} [under] of `git ls-tree -r -z --full-tree <commit> openspec`
+ * @returns {Flaw[]}
+ */
+export function commitFlaws(top, under = '') {
+  const names = entriesOf(top).map(pathOf)
+  const entries = entriesOf(under)
+  return [
+    ...names.filter(x => x.includes('/')).map(name => ({ what: 'malformed commit, a name with a slash', name })),
+    ...[...repeated(names), ...repeated(entries.map(pathOf))].map(name => ({ what: 'malformed commit, two entries with one name', name })),
+    ...otherSpellings(names),
+    ...links(entries),
+  ]
+}
+
+/**
+ * The same for the index.
+ * @param {string} output of `git ls-files -s -z`
+ * @returns {Flaw[]}
+ */
+export function indexFlaws(output) {
+  const entries = entriesOf(output)
+  return [...otherSpellings(entries.map(x => pathOf(x).split('/')[0])), ...links(entries)]
+}
+
+/**
+ * Does the commit track node_modules/, in any spelling that a disk may take for it?
+ * @param {string} top of `git ls-tree -z --full-tree <commit>`
+ */
+export function tracksNodeModules(top) {
+  return entriesOf(top).some(x => sameOnSomeDisk(pathOf(x), 'node_modules'))
 }
 
 const DATE_PREFIX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/

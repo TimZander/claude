@@ -97,11 +97,10 @@ grep -qF -- '+++ b/openspec/specs/nav/spec.md' "$TMP_ROOT/diff.md" || fail "diff
 pass "a change PR passes requirements-through-change and gets a main-spec diff"
 
 # The same diff from a sparse checkout without the main specs, with GIT_DIR naming no repository.
-printf '/*\n!/openspec/specs/\n' | git -C "$rp" sparse-checkout set --no-cone --stdin  # as arguments, Git Bash rewrites them
-[ ! -e "$rp/openspec/specs/nav" ] || fail "test setup: the checkout isn't sparse"
+sparse_checkout "$rp" openspec/specs/nav
 expect_exit 0 env GIT_DIR="$(node_path "$TMP_ROOT/no-such-repo")" node "$SPECS" spec-diff -C "$rp" --base main --result HEAD --out "$TMP_ROOT/diff-sparse.md"
 cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-sparse.md" || { cat "$TMP_ROOT/diff-sparse.md"; fail "spec-diff differs from a sparse checkout"; }
-git -C "$rp" sparse-checkout disable
+whole_checkout "$rp"
 pass "spec-diff reads the whole revision, whatever GIT_DIR or a sparse checkout says"
 
 # A link under a folder that differs from openspec/ in case only: neither check runs the CLI there.
@@ -111,15 +110,35 @@ git -C "$rp" commit -q -m "other case" && cased="$(git -C "$rp" rev-parse HEAD)"
 for args in "requirements" "spec-diff --out $(node_path "$TMP_ROOT/diff-case.md")"; do
     # shellcheck disable=SC2086 # the command and its option
     expect_exit 1 node "$SPECS" $args -C "$rp" --base main --result "$cased"
-    grep -qx -- '- symbolic link or submodule: OpenSpec/Specs/nav' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$args: a link under OpenSpec/ not named"; }
+    grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$args: a link under OpenSpec/ not refused"; }
 done
-pass "requirements and spec-diff refuse a link under OpenSpec/"
+# A plain file there is refused too: on a disk that ignores case it is a main spec, added without a change.
+git -C "$rp" update-index --add --cacheinfo "100644,$blob,OpenSpec/specs/sneaky/spec.md"
+git -C "$rp" commit -q -m "plain" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$cased"
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a file under OpenSpec/ not refused"; }
+for how in twice slash; do
+    expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$(malformed_commit "$rp" HEAD "$how" nav other)"
+    grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not refused"; }
+done
+pass "requirements and spec-diff refuse other spellings of openspec/, and malformed commits"
 
 git -C "$rp" checkout -q -b direct
 sed -i.bak 's/show a footer/show a big footer/' "$rp/openspec/specs/nav/spec.md" && rm "$rp/openspec/specs/nav/spec.md.bak"
 git -C "$rp" commit -q -am direct
 expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
 grep -qx -- '- nav / NAV-2 Footer: edited without a change' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "direct edit not reported"; }
+# Nor do a refs/replace/ entry, GIT_WORK_TREE or a hook's index change what it reads or writes.
+git -C "$rp" replace direct change-a
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result direct
+git -C "$rp" replace -d direct >/dev/null
+git -C "$rp" ls-files -s > "$TMP_ROOT/rp-index"
+cp "$rp/.git/index" "$TMP_ROOT/hook-index" && cp "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before"
+expect_exit 0 env GIT_WORK_TREE="$(node_path "$TMP_ROOT")" GIT_INDEX_FILE="$(node_path "$TMP_ROOT/hook-index")" \
+    node "$SPECS" spec-diff -C "$rp" --base main --result change-a --out "$TMP_ROOT/diff-env.md"
+cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-env.md" || { cat "$TMP_ROOT/diff-env.md"; fail "spec-diff differs with GIT_WORK_TREE and GIT_INDEX_FILE set"; }
+cmp -s "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before" || fail "spec-diff wrote to the index GIT_INDEX_FILE names"
+git -C "$rp" ls-files -s | cmp -s - "$TMP_ROOT/rp-index" || fail "spec-diff changed the user's index"
 git -C "$rp" checkout -q change-a && git -C "$rp" branch -qD direct
 pass "requirements-through-change fails a direct edit of a main spec"
 

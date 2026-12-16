@@ -206,6 +206,39 @@ main().catch(e => { console.error(e); process.exit(1) })
 EOF
 }
 
+# Makes the checkout sparse, without openspec/specs/. Patterns go through standard input: as
+# arguments, Git Bash rewrites them. whole_checkout undoes it, with the setting git adds for it.
+sparse_checkout() { # repo, a path that must be gone
+    printf '/*\n!/openspec/specs/\n' | git -C "$1" sparse-checkout set --no-cone --stdin
+    [ ! -e "$1/$2" ] || fail "test setup: the checkout isn't sparse"
+}
+whole_checkout() { # repo
+    git -C "$1" sparse-checkout disable
+    rm -f "$(git -C "$1" rev-parse --absolute-git-dir)/config.worktree"
+    git -C "$1" config --unset extensions.worktreeConfig || true
+}
+
+# A commit on <commit>'s parent whose top folder git itself would never write, with <commit>'s files
+# and, where a checkout writes it last, another openspec/specs/<name>/spec.md: in a second entry
+# named openspec (twice), or in one named by the whole path (slash). Prints its id.
+malformed_commit() { # repo, commit, twice|slash, name, text
+    node -e '
+      const [repo, commit, how, name, content] = process.argv.slice(1)
+      const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input })
+      const id = (args, input) => git(args, input).toString().trim()
+      const entry = (mode, x, sha) => Buffer.concat([Buffer.from(mode + " " + x + "\0"), Buffer.from(sha, "hex")])
+      const tree = x => id(["hash-object", "-t", "tree", "-w", "--literally", "--stdin"], x)
+      const blob = id(["hash-object", "-w", "--stdin"], content + "\n")
+      const top = git(["cat-file", "tree", commit + "^{tree}"])
+      const real = Buffer.from("40000 openspec\0")
+      const at = top.indexOf(real) + real.length + 20
+      const extra = how === "slash" ? entry("100644", "openspec/specs/" + name + "/spec.md", blob)
+        : entry("40000", "openspec", tree(entry("40000", "specs", tree(entry("40000", name, tree(entry("100644", "spec.md", blob)))))))
+      const made = tree(Buffer.concat([top.subarray(0, at), extra, top.subarray(at)]))
+      console.log(id(["commit-tree", "-p", commit + "^", "-m", "malformed", made]))
+    ' "$(node_path "$1")" "$2" "$3" "$4" "$5"
+}
+
 # A change whose delta is plain text (copied over the main spec when archived), with empty
 # base pins.
 add_change() {

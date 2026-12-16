@@ -203,7 +203,21 @@ git -C "$rc" checkout -q -f -b other-case index-check
 git -C "$rc" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/a-change"
 git -C "$rc" commit -q -m other-case
 expect_exit 1 bash "$CS" -C "$rc" --rev other-case
-ends "a link under OpenSpec/" '- symbolic link or submodule: OpenSpec/Specs/a-change' 'spec-checks: failure'
+ends "a link under OpenSpec/" '- another spelling of openspec/: OpenSpec' 'spec-checks: failure'
+! grep -q '^  | ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a link under OpenSpec/: the CLI ran"; }
+# So is a plain file there, and one in another spelling of node_modules/.
+for path in OpenSpec/specs/a-change/spec.md Node_Modules/x/index.js; do
+    git -C "$rc" checkout -q -f -b "plain-${path%%/*}" index-check
+    git -C "$rc" update-index --add --cacheinfo "100644,$blob,$path"
+    git -C "$rc" commit -q -m plain
+    expect_exit 1 bash "$CS" -C "$rc" --rev "plain-${path%%/*}"
+    ends "a file in ${path%%/*}/" 'spec-validate: failure' 'archived-specs: failure' 'base-pins: failure' 'spec-checks: failure'
+done
+for how in twice slash; do
+    expect_exit 1 bash "$CS" -C "$rc" --rev "$(malformed_commit "$rc" index-check "$how" a-change other)"
+    grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not refused"; }
+    ends "a malformed commit ($how)" 'spec-checks: failure'
+done
 # A link anywhere else is no reason to refuse.
 git -C "$rc" checkout -q -f -b other-link index-check
 git -C "$rc" update-index --add --cacheinfo "120000,$blob,docs-link"
@@ -237,11 +251,10 @@ pass "check-specs fails when core.worktree points its checkout elsewhere"
 git -C "$rc" checkout -q -b bad-spec index-check
 mkdir -p "$rc/openspec/specs/bad" && echo INVALID > "$rc/openspec/specs/bad/spec.md"
 git -C "$rc" add -A && git -C "$rc" commit -q -m "bad spec"
-printf '/*\n!/openspec/specs/\n' | git -C "$rc" sparse-checkout set --no-cone --stdin  # as arguments, Git Bash rewrites them
-[ ! -e "$rc/openspec/specs/bad" ] || fail "test setup: the checkout isn't sparse"
+sparse_checkout "$rc" openspec/specs/bad
 expect_exit 1 bash "$CS" -C "$rc"
 ends "a sparse checkout" 'spec-validate: failure' 'spec-checks: failure'
-git -C "$rc" sparse-checkout disable
+whole_checkout "$rc"
 git -C "$rc" checkout -q -f index-check
 pass "check-specs checks the whole revision from a sparse checkout"
 
@@ -251,6 +264,48 @@ expect_exit 1 bash "$CS" -C "$rc" --rev bad-spec
 ends "a replaced commit" 'spec-validate: failure' 'spec-checks: failure'
 git -C "$rc" replace -d bad-spec >/dev/null
 pass "check-specs checks the revision itself, not its replacement"
+
+# A smudge filter that only this clone has shows a valid spec in place of the bad one.
+git -C "$rc" config filter.mend.smudge 'sed s/INVALID/fine/'
+echo 'openspec/** filter=mend' > "$rc/.git/info/attributes"
+expect_exit 1 bash "$CS" -C "$rc" --rev bad-spec
+ends "a smudge filter" 'spec-validate: failure' 'spec-checks: failure'
+git -C "$rc" config 'filter.a=b.smudge' cat
+expect_exit 3 bash "$CS" -C "$rc" --rev bad-spec
+grep -q '^- reason: the git filter "a=b" ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a filter that can't be turned off not given as the reason"; }
+ends "a filter that can't be turned off" 'spec-checks: failure'
+git -C "$rc" config --remove-section 'filter.a=b'
+rm "$rc/.git/info/attributes"
+git -C "$rc" config --remove-section filter.mend
+# With no filters at all, what git traces isn't taken for an error.
+expect_exit 0 env GIT_TRACE=1 bash "$CS" -C "$rc" --rev index-check
+ends "GIT_TRACE" 'spec-checks: success'
+pass "check-specs checks the files as they are committed, whatever filters this clone has"
+
+# --worktree reads the files on disk, also those git was told to take as unchanged: by
+# core.ignoreStat when it checked them out, or by hand.
+git -C "$rc" checkout -q -b good-spec index-check
+mkdir -p "$rc/openspec/specs/good" && echo fine > "$rc/openspec/specs/good/spec.md"
+git -C "$rc" add -A && git -C "$rc" commit -q -m "good spec"
+for how in core.ignoreStat assume-unchanged; do
+    if [ "$how" = core.ignoreStat ]; then
+        git -C "$rc" config core.ignoreStat true
+        rm "$rc/openspec/specs/good/spec.md" && git -C "$rc" checkout -q -- openspec/specs/good/spec.md
+    else
+        git -C "$rc" update-index --assume-unchanged openspec/specs/good/spec.md
+    fi
+    echo INVALID > "$rc/openspec/specs/good/spec.md"
+    [ -z "$(git -C "$rc" status --porcelain)" ] || fail "test setup: git sees the edit ($how)"
+    git -C "$rc" ls-files -v > "$TMP_ROOT/flags"
+    expect_exit 1 bash "$CS" -C "$rc" --worktree
+    ends "--worktree, $how" 'spec-validate: failure' 'spec-checks: failure'
+    git -C "$rc" ls-files -v | cmp -s - "$TMP_ROOT/flags" || fail "--worktree changed the user's index ($how)"
+    [ "$how" != core.ignoreStat ] || git -C "$rc" config --unset core.ignoreStat
+    git -C "$rc" update-index --no-assume-unchanged openspec/specs/good/spec.md
+    git -C "$rc" checkout -q -f good-spec
+done
+git -C "$rc" checkout -q -f index-check
+pass "check-specs --worktree sees edits that git was told to ignore"
 
 # --- this checkout can't do the check: exit 3, the reason, a verdict -----------------------------
 mkdir -p "$TMP_ROOT/no-repo"
