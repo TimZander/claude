@@ -27,15 +27,14 @@ It works the same in a terminal, the desktop app and a cloud session. In a cloud
 ### Several worktrees
 
 A note belongs to the checkout that holds its work: `/handoff` writes it there, and `/pickup`
-resumes the notes of the checkout it runs in, so run `/pickup` from the same folder. `/pickup`
-also looks in the repository's other worktrees on this machine (`handoff.sh elsewhere`). It tells
-you where those notes are, with their branches and next actions, but doesn't resume one from
-the wrong folder unless you tell it to, because the branch and the uncommitted files are over
-there. To do that, give it the note's full path.
+resumes the newest note of the checkout it runs in, so run `/pickup` from the same folder. It also
+tells you about the notes in the repository's other worktrees on this machine, with their branches
+and next actions, but it doesn't resume one by itself, because the branch and the uncommitted files
+are over there. To resume one from where you are, give `/pickup` the note's full path.
 
-A committed note has a copy on every branch cut from its branch, so it can be listed for several
-worktrees. In a repository with a separate git directory (`git init --separate-git-dir`), git
-doesn't record where the main checkout is; `elsewhere` then says that it can't look there.
+A committed note has a copy on every branch cut from its branch, so it can turn up in several
+worktrees. The main checkout of a submodule, or of a repository with a separate git directory, can't
+be found from its linked worktrees; `/pickup` then says that it wasn't searched.
 
 ### Cloud sessions: relay instead of `/clear`
 
@@ -113,7 +112,7 @@ Outside a cloud session nothing is committed unless you ask. An older version ke
 
 - `commands/handoff.md`, `commands/pickup.md`, `commands/relay.md`: the commands;
   `commands/hh.md`, `commands/hp.md` and `commands/hr.md` are shortcuts that follow them.
-- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `open`, `elsewhere`,
+- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `find`, `open`,
   `remote`, `commit`, `relay`, `allowed`, `drop` (see its header).
 
 ## Tests

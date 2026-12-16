@@ -1,6 +1,6 @@
 ---
 description: Cloud sessions only. Hand the work to a new cloud session instead of using /clear - write and push a /handoff note, start a new session on the same branch that resumes it with /pickup, then archive this one. Use in a cloud session whenever you would otherwise /clear.
-argument-hint: "[optional: a note path in docs/handoffs/; defaults to docs/handoffs/<date>.md]"
+argument-hint: "[optional: a note path, docs/handoffs/<date>.md or <date>-<n>.md; defaults to docs/handoffs/<date>.md]"
 allowed-tools: Bash, Read, Write, Glob, ToolSearch, mcp__claude-code-remote__create_session, mcp__claude-code-remote__get_session, mcp__claude-code-remote__archive_session
 ---
 
@@ -35,9 +35,11 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
    with **$ARGUMENTS** as its arguments, except for two things. The note goes in the checkout
    whose branch the new session is to continue, because that branch is what it clones: this one,
    even when some of the work is in other worktrees, or another worktree when all of it is there
-   (then give every `<handoff>` command here `-C '<worktree>'` right after its subcommand). And
-   leave the notes `elsewhere` lists alone. Add a fifth section after **Decisions & gotchas**,
-   because the new session starts from a fresh clone, on a new container:
+   and it is on a work branch (not a detached HEAD). Then give every `<handoff>` command here
+   `-C '<worktree>'` right after its subcommand, and run step 6's `git status` as
+   `git -C '<worktree>' status`. And leave notes in other worktrees alone. Add a fifth section
+   after **Decisions & gotchas**, because the new session starts from a fresh clone, on a new
+   container:
 
    ```markdown
    ## Recreate the environment

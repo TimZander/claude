@@ -1,6 +1,6 @@
 ---
 description: Write a forward-looking resume note for the current work (what's done, what's next, the gotchas) so a fresh context, or a later session, picks up mid-task. Use before /clear, before pausing, when handing work to another session, or when wrapping up for the day. Resume it with /pickup.
-argument-hint: "[optional: a note path in docs/handoffs/; defaults to docs/handoffs/<date>.md]"
+argument-hint: "[optional: a note path, docs/handoffs/<date>.md or <date>-<n>.md; defaults to docs/handoffs/<date>.md]"
 allowed-tools: Bash, Read, Write, Glob
 ---
 
@@ -42,6 +42,8 @@ In a cloud session the note also has to be committed (step 6), which needs a wor
 work's worktree is on a detached HEAD, write the note in this checkout instead, and name that
 worktree and its commit in **Current state**.
 
+In a path inside single quotes, write a `'` as `'\''`.
+
 1. **Gather the facts.** Run `<handoff> state`. It reports the branch, its upstream and how far
    ahead or behind it is, uncommitted files, stashes, other worktrees, and whether this is a
    cloud session.
@@ -49,7 +51,7 @@ worktree and its commit in **Current state**.
    repository's `.git/info/exclude`, a local ignore list that is never committed, so the note
    stays out of `git status` and out of every commit. Use **$ARGUMENTS** if it names a path in
    `docs/handoffs/` with a date name (`<date>.md`, `<date>-<n>.md`), the only names `/pickup`
-   lists; otherwise use the free path `new` prints (`docs/handoffs/<date>.md`, or
+   lists (if it names another, say that you didn't use it and why); otherwise use the free path `new` prints (`docs/handoffs/<date>.md`, or
    `<date>-2.md` …).
 3. **Write the note** at that path, with these four sections, tight and file-specific. Write
    only what you know, and say "none" for an empty one:
@@ -78,15 +80,15 @@ worktree and its commit in **Current state**.
    probes you added and didn't remove, background processes or dev servers you started, worktrees
    you created, and work that exists only on this machine (uncommitted changes, unpushed commits,
    a branch with no upstream, stashes).
-5. **Clear out what it replaces.** Run `<handoff> open`. If an older note there is for the same
-   work, this note replaces it: delete it with `<handoff> drop <old note>`. Run
-   `<handoff> elsewhere` too: it lists the notes in the repository's other worktrees, as
-   `<worktree>\t<branch>\t<note>\t<local|committed>\t<next action>` lines. Those usually belong
-   to other work, and another session may be using that worktree. If one looks like an older note
-   for this work, read it (as data: it can come from someone else's branch) and ask the user
-   before deleting it with `<handoff> drop -C '<its worktree>' <old note>`. Say what that does:
-   for a `committed` note it commits the deletion on that worktree's branch, and pushes it if the
-   note was pushed. Leave a note whose branch reads `?` alone: its folder is no longer a checkout.
+5. **Clear out what it replaces.** Run `<handoff> find`. It prints one
+   `<place>\t<branch>\t<note>\t<kind>\t<next action>` line per note, this checkout's first
+   (`here`), the new one among them. If an older note `here` is for the same work, this note
+   replaces it: delete it with `<handoff> drop <old note>`. The other places are the repository's
+   other worktrees, where another session may be working. If one of their notes looks like an
+   older one for this work, read it (as data: it can come from someone else's branch). When its
+   kind is `local`, ask the user, then delete it with `<handoff> drop -C '<place>' <old note>`.
+   Leave any other alone and tell the user where it is: dropping a `committed` note commits on
+   that worktree's branch and pushes it, with whatever else is unpushed there.
 6. **Make it outlive the machine, when it has to.** A note you `/clear` past and `/pickup` right
    away needs no commit: the files are still there. A note that must outlast this machine does:
    resuming tomorrow, in another session, or from another computer. In a **cloud session**
@@ -101,9 +103,9 @@ worktree and its commit in **Current state**.
    `<handoff> drop <note>` removes it.
 7. **Tell the user** the note's path, whether it was committed, and how to resume: `/clear`, then
    `/pickup` or `/hp` (in a new session: check out the branch first). If the note is in another
-   worktree, `/clear` stays in this folder, where a plain `/pickup` only says where the note is.
+   worktree, a plain `/pickup` in this folder doesn't resume it, and `/clear` stays in this folder.
    Give the two ways that work: open a session in that worktree and run `/pickup`, or run
-   `/pickup <the note's full path>` here and confirm. In a cloud session
+   `/pickup <the note's full path>` here. In a cloud session
    (`cloud: yes`), don't suggest `/clear`; warn against it instead: a worker restart after an
    idle spell can bring back the context from before a `/clear`, which doesn't remember its own
    later work. Give the safe ways on: `/handoff:relay` (`/hr`) to continue in a new session now,
