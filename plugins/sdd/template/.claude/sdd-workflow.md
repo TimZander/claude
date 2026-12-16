@@ -28,7 +28,7 @@ correct spec as a bug fix. Read `openspec/conventions.md` before writing or chan
    **pin** it: `npm run spec:pin -- <change>` records the text of every requirement the deltas
    touch, so an archive can tell when another change edited it first. Re-pin after every delta
    edit.
-2. **Check** with `bash scripts/sdd/check-specs.sh`: the specs must validate both now and once
+2. **Check** with `node scripts/sdd/check-specs.mjs`: the specs must validate both now and once
    the change is archived, and every active change must be pinned. It checks `HEAD`; add
    `--worktree` to check uncommitted edits while you work.
 3. **Spec review** with `/sdd:spec-review <change>`. It runs as a fresh agent, before any code.
@@ -110,7 +110,7 @@ doesn't carry over.
 - **On GitHub, CI checks a PR with the default branch's tools.** `sdd-checks` runs the scripts
   and the pinned OpenSpec CLI from the default branch, and reads the PR only as data. A PR that
   changes `scripts/sdd/`, `.github/workflows/` or the OpenSpec pin in `package.json` is checked
-  with the old ones until it merges, so run `bash scripts/sdd/check-specs.sh` locally on such a
+  with the old ones until it merges, so run `node scripts/sdd/check-specs.mjs` locally on such a
   PR.
 <!-- sdd:end -->
 <!-- sdd:host azure-devops -->

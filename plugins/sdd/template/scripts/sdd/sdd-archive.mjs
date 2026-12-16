@@ -48,7 +48,7 @@
 // the same way: decoding it as UTF-8 would turn every invalid byte into the same character, so
 // two different names could compare equal. bytes() and text() convert.
 //
-// The CLI's path, the install text and isMain() are also in sdd-specs.mjs or openspec.sh. They
+// The CLI's path, the install text and isMain() are also in sdd-specs.mjs, check-specs.mjs or openspec.sh. They
 // are repeated here, not imported, so verify still ends with a verdict when another file is
 // missing or broken.
 import { spawnSync } from 'node:child_process'
@@ -273,10 +273,13 @@ function isFolder(path) {
   }
 }
 
-/** Makes a scratch folder where `mktemp -d` would, and returns its absolute path. */
-function scratchFolder() {
+/**
+ * Makes a scratch folder where `mktemp -d` would, and returns its absolute path.
+ * @param {string} prefix
+ */
+export function scratchFolder(prefix) {
   const parent = process.env.TMPDIR || (process.platform === 'win32' ? tmpdir() : '/tmp')
-  return mkdtempSync(join(resolve(parent), 'sdd-archive-'))
+  return mkdtempSync(join(resolve(parent), prefix))
 }
 
 // --- the repository ----------------------------------------------------------------------------
@@ -521,7 +524,7 @@ async function reproduce(io, root, base, result, changes) {
   }
   let scratch = ''
   try {
-    scratch = scratchFolder()
+    scratch = scratchFolder('sdd-archive-')
   } catch (error) {
     return failedHere('- cannot make a scratch directory:', messageOf(error))
   }

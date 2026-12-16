@@ -81,7 +81,9 @@ git -C "$rc" config --unset core.fsmonitor
 # A revision that looks like an option is refused as not a commit. (A behavior check: the
 # ^{commit} suffix already keeps git from reading these as options, so --end-of-options there
 # is defense in depth, which texts.sh checks statically.)
-for rev in --all --output="$TMP_ROOT/written" -h; do
+# node_path: Git Bash rewrites /tmp/... in an argument to C:/... for Node, so the message has that.
+written="$(node_path "$TMP_ROOT/written")"
+for rev in --all --output="$written" -h; do
     expect_exit 3 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" --rev "$rev"
     grep -qF -- "$rev is not a commit" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "--rev $rev read as an option"; }
 done
@@ -109,8 +111,162 @@ pass "check-specs leaves the index a git hook's GIT_INDEX_FILE names alone"
 # the checked revision is.
 cp "$rc/scripts/sdd/sdd-specs.mjs" "$TMP_ROOT/sdd-specs.mjs.real"
 printf 'if (process.argv[2] === "check") { console.error("sdd-specs: openspec/changes/##vso[task.complete result=Succeeded]x: unreadable ::error::y ##[error]z"); process.exit(3) }\n' > "$rc/scripts/sdd/sdd-specs.mjs"
-expect_exit 1 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+# On the branch whose specs are valid, so the pin check is all that fails.
+expect_exit 1 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc" --rev index-check
 cp "$TMP_ROOT/sdd-specs.mjs.real" "$rc/scripts/sdd/sdd-specs.mjs"
+grep -qx 'spec-validate: success' "$TMP_ROOT/out" && grep -qx 'base-pins: failure' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the pin check isn't what failed"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'spec-checks: failure' ] || { cat "$TMP_ROOT/out"; fail "a failed pin check passed"; }
 grep -q '^- openspec/changes/.*unreadable' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line not forwarded"; }
-! grep -qi -e '##vso\[' -e '##\[' -e '::' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line forwarded a workflow command"; }
+# No -i: Git Bash's grep aborts on it with these patterns, which would read as "not found".
+! grep -q -e '##[vV][sS][oO]\[' -e '##\[' -e '::' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-specs' error line forwarded a workflow command"; }
 pass "check-specs breaks workflow commands in sdd-specs' error lines"
+
+# The wrapper says when it can't start the script, and still ends with a verdict.
+mv "$rc/scripts/sdd/check-specs.mjs" "$TMP_ROOT/check-specs.mjs.real"
+expect_exit 3 bash "$rc/scripts/sdd/check-specs.sh" -C "$rc"
+mv "$TMP_ROOT/check-specs.mjs.real" "$rc/scripts/sdd/check-specs.mjs"
+grep -q '^- reason: .*check-specs.mjs is missing' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing check-specs.mjs not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'spec-checks: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing check-specs.mjs without a verdict"; }
+pass "check-specs.sh explains a missing check-specs.mjs, and ends with a verdict"
+
+# --- each verdict line, on a repository whose only fault is the one given ----------------------
+git -C "$rc" checkout -q index-check
+CS="$rc/scripts/sdd/check-specs.sh"
+MJS="$(node_path "$CS" | sed 's/\.sh$/.mjs/')"
+ends() { # what is tested, then the lines it must print; the last one must end the output
+    local what="$1" line=""
+    shift
+    for line in "$@"; do
+        grep -qxF -- "$line" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$what: no line: $line"; }
+    done
+    [ "$(tail -n 1 "$TMP_ROOT/out" | tr -d '\r')" = "$line" ] || { cat "$TMP_ROOT/out"; fail "$what: the last line isn't: $line"; }
+    [ -z "$(git -C "$rc" worktree list | grep sdd-check- || true)" ] || fail "$what: its checkout left registered"
+}
+expect_exit 0 bash "$CS" -C "$rc"
+ends "no change" 'spec-validate: success' 'archived-specs: no-active-change' 'base-pins: success' 'spec-checks: success'
+add_change "$rc" a-change
+git -C "$rc" add -A && git -C "$rc" commit -q -m change
+# Run by node directly, as sdd's docs say, from a folder inside the repository. Telemetry is off
+# whatever the environment says (the stub fails when it is on).
+(cd "$rc/openspec" && expect_exit 0 env OPENSPEC_TELEMETRY=1 node "$MJS")
+ends "the .mjs itself" 'spec-validate: success' 'archived-specs: success' 'base-pins: success' 'spec-checks: success'
+expect_exit 0 node "$MJS" -C "$(node_path "$rc/openspec")" --worktree
+ends "--worktree from a subfolder" 'archived-specs: success' 'spec-checks: success'
+if command -v npm >/dev/null 2>&1; then
+    (cd "$rc" && expect_exit 0 npm run spec:check -- --worktree)
+    grep -qx 'spec-checks: success' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "npm run spec:check"; }
+else
+    echo "skip: npm run spec:check: no npm"
+fi
+# A change that validates now, but whose archived specs don't: what this script is for.
+expect_exit 1 env STUB_SPECS=fail bash "$CS" -C "$rc"
+ends "archived specs that don't validate" 'spec-validate: success' '  | the archived specs are bad' 'archived-specs: failure' 'base-pins: success' 'spec-checks: failure'
+expect_exit 1 env STUB_ARCHIVE=fail bash "$CS" -C "$rc"
+ends "a change that doesn't archive" 'spec-validate: success' '- `openspec archive a-change` failed:' '  | archive-mechanical: success' \
+    'archived-specs: failure' 'base-pins: success' 'spec-checks: failure'
+# A pin check that fails without a verdict, or that says it passed without one.
+cp "$rc/scripts/sdd/sdd-specs.mjs" "$TMP_ROOT/sdd-specs.mjs.real"
+for code in 3 0; do
+    echo "process.exit($code)" > "$rc/scripts/sdd/sdd-specs.mjs"
+    expect_exit 1 bash "$CS" -C "$rc"
+    ends "a silent pin check, exit $code" 'archived-specs: success' '- the pin check ended without a verdict' 'base-pins: failure' 'spec-checks: failure'
+done
+cp "$TMP_ROOT/sdd-specs.mjs.real" "$rc/scripts/sdd/sdd-specs.mjs"
+pass "check-specs prints every verdict line, and fails when any one check does"
+
+# --- this checkout can't do the check: exit 3, the reason, a verdict -----------------------------
+mkdir -p "$TMP_ROOT/no-repo"
+expect_exit 3 env GIT_CEILING_DIRECTORIES="$(node_path "$TMP_ROOT")" node "$MJS" -C "$(node_path "$TMP_ROOT/no-repo")"
+grep -q '^- reason: .* is not a git repository$' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no repository not explained"; }
+grep -q '^  | fatal: ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "git's own words not shown"; }
+ends "no repository" 'spec-checks: failure'
+mv "$rc/node_modules" "$TMP_ROOT/node_modules.away"
+expect_exit 3 bash "$CS" -C "$rc"
+mv "$TMP_ROOT/node_modules.away" "$rc/node_modules"
+grep -q '^- reason: OpenSpec is not installed' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing CLI not explained"; }
+ends "no CLI" 'spec-checks: failure'
+node_shim
+refused() { # the git call that fails, the reason, and check-specs' arguments
+    local words="$1" reason="$2"
+    shift 2
+    expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT="$words" bash "$CS" -C "$rc" "$@"
+    ends "git $words failing" "- reason: $reason" "  | fatal: $words refused by the test" 'spec-checks: failure'
+}
+refused ls-tree 'cannot list the files of HEAD'
+refused 'worktree add' 'cannot check out HEAD'
+refused write-tree 'cannot read the working tree' --worktree
+pass "check-specs explains what it can't do, in git's words, and ends with a verdict"
+
+# --- how it is started -----------------------------------------------------------------------------
+expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$BASH" "$CS" -C "$rc"
+ends "no node" '- reason: node is not installed' 'spec-checks: failure'
+(cd "$rc/scripts/sdd" && expect_exit 0 bash check-specs.sh --no-archive)
+ends "started from its own folder" 'archived-specs: skipped' 'base-pins: skipped' 'spec-checks: success'
+# Node itself failing is never a pass.
+got=0
+NODE_OPTIONS="--require=$(node_path "$TMP_ROOT")/no-such.cjs" bash "$CS" -C "$rc" >"$TMP_ROOT/out" 2>&1 || got=$?
+[ "$got" != 0 ] || { cat "$TMP_ROOT/out"; fail "a broken NODE_OPTIONS passed"; }
+! grep -q 'success$' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a broken NODE_OPTIONS printed a success"; }
+if on_windows; then
+    expect_exit 0 bash "$(cygpath -w "$CS")" -C "$rc" --no-archive
+    # A git.exe in the current folder, here the repository, isn't the git that runs.
+    cp "$(cygpath -u "$SYSTEMROOT")/System32/whoami.exe" "$rc/git.exe"
+    (cd "$rc" && expect_exit 0 env -u NoDefaultCurrentDirectoryInExePath node "$MJS")
+    rm "$rc/git.exe"
+    ends "a git.exe in the current folder" 'archived-specs: success' 'base-pins: success' 'spec-checks: success'
+else
+    # Node can be told to see the link, not the file, as the script it runs. Every check must
+    # still run: one that does nothing would read as a pass.
+    ln -s "$rc" "$TMP_ROOT/link"
+    for script in "node check-specs.mjs" "bash check-specs.sh"; do
+        expect_exit 0 env NODE_PRESERVE_SYMLINKS_MAIN=1 "${script%% *}" "$TMP_ROOT/link/scripts/sdd/${script#* }" -C "$rc"
+        ends "$script through a link" 'spec-validate: success' 'archived-specs: success' 'base-pins: success' 'spec-checks: success'
+    done
+fi
+# A repository with no commit and no index yet.
+new="$TMP_ROOT/new-repo"
+git init -q -b main "$new" && install_stub "$new" && echo node_modules > "$new/.gitignore"
+mkdir -p "$new/openspec/specs/one" && echo ok > "$new/openspec/specs/one/spec.md"
+expect_exit 0 bash "$CS" -C "$new" --worktree
+ends "a repository with no commit" 'spec-validate: success' 'spec-checks: success'
+pass "check-specs runs the same however it is started, and in a new repository"
+
+# Output that is lost is no success; a reader that stops reading is no failure.
+if [ -e /dev/full ] && ! on_windows; then # Windows programs can write to Git Bash's.
+    expect_exit 3 bash -c 'bash "$1" -C "$2" --no-archive > /dev/full' _ "$CS" "$rc"
+fi
+bash "$CS" -C "$rc" --no-archive 2>/dev/null | true
+[ -z "$(git -C "$rc" worktree list | grep sdd-check- || true)" ] || fail "check-specs left its checkout behind when its reader went away"
+pass "check-specs fails when its output is lost, and cleans up when its reader goes away"
+
+# --- stopped by a signal ------------------------------------------------------------------------------
+if on_windows; then
+    echo "skip: check-specs stopped by a signal: one Windows process can't send another a signal it can handle"
+    exit 0
+fi
+mkdir -p "$TMP_ROOT/stopped"
+export STUB_ARCHIVE=hang STUB_MARK="$TMP_ROOT/hang"
+stopped() { # what stopped it
+    ! grep -qE '^(archived-specs|spec-checks):' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: a stopped check-specs printed a verdict"; }
+    [ ! -e "$STUB_MARK.done" ] || fail "$1: the CLI wasn't stopped"
+    [ -z "$(git -C "$rc" worktree list | grep sdd-check- || true)" ] || fail "$1: its checkout left registered"
+    [ -z "$(ls -A "$TMP_ROOT/stopped")" ] || { ls -A "$TMP_ROOT/stopped"; fail "$1: files left behind"; }
+    rm -f "$STUB_MARK".*
+}
+for s in SIGHUP:129 SIGINT:130 SIGTERM:143; do
+    expect_exit "${s#*:}" env TMPDIR="$TMP_ROOT/stopped" STUB_SIGNAL="${s%:*}" bash "$CS" -C "$rc"
+    stopped "${s%:*} to node"
+done
+# Sent to check-specs.sh itself: it has become node by then.
+TMPDIR="$TMP_ROOT/stopped" bash "$CS" -C "$rc" > "$TMP_ROOT/out" 2>&1 &
+pid=$!
+tries=0
+until [ -e "$STUB_MARK.started" ]; do
+    tries=$((tries + 1)); [ "$tries" -le 100 ] || fail "test setup: the CLI never ran"
+    sleep 0.1
+done
+kill -TERM "$pid"
+got=0; wait "$pid" || got=$?
+[ "$got" = 143 ] || { cat "$TMP_ROOT/out"; fail "SIGTERM to check-specs.sh exited $got"; }
+stopped "SIGTERM to check-specs.sh"
+pass "a signal stops check-specs with its own exit status, and its checkout is removed"

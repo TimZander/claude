@@ -46,9 +46,10 @@
 # package.json before 0.5.1, which ran OpenSpec on every plain `npm install`, is deleted
 # (its exact value only); and plugin files sdd no longer installs here (session-start.sh,
 # renamed setup.sh in 0.5.2, and on Azure DevOps the GitHub-only scripts), only while they
-# still carry sdd's "Installed by the sdd plugin" header. The one rewrite: an npm script still
+# still carry sdd's "Installed by the sdd plugin" header. The two rewrites: an npm script still
 # set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
-# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows.
+# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows, and a `spec:check` still
+# set to a value sdd wrote before 0.5.5 is moved to `node scripts/sdd/check-specs.mjs`.
 #
 # Nothing installs the pinned OpenSpec CLI at session start: a person does, with
 # `npm ci --ignore-scripts --include=dev` then `node scripts/sdd/setup-agent-skills.mjs`, once
@@ -253,7 +254,7 @@ echo "Plugin files:"
 for f in openspec.sh sdd-archive.sh check-specs.sh setup.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
 done
-for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-archive.mjs sdd-azure.mjs; do
+for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-archive.mjs check-specs.mjs sdd-azure.mjs; do
     owned "scripts/sdd/$f"
 done
 # GitHub-only: the commit-status reporter and the CI-log verdict reader never run on Azure DevOps.
