@@ -198,6 +198,12 @@ git -C "$rc" update-index --add --cacheinfo "160000,$(git -C "$rc" rev-parse HEA
 git -C "$rc" commit -q -m submodule
 expect_exit 1 bash "$CS" -C "$rc" --rev submodule-spec
 ends "a submodule" '- symbolic link or submodule: openspec/specs/sub' 'spec-checks: failure'
+# A folder that differs from openspec/ in case only is the same one on a disk that ignores case.
+git -C "$rc" checkout -q -f -b other-case index-check
+git -C "$rc" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/a-change"
+git -C "$rc" commit -q -m other-case
+expect_exit 1 bash "$CS" -C "$rc" --rev other-case
+ends "a link under OpenSpec/" '- symbolic link or submodule: OpenSpec/Specs/a-change' 'spec-checks: failure'
 # A link anywhere else is no reason to refuse.
 git -C "$rc" checkout -q -f -b other-link index-check
 git -C "$rc" update-index --add --cacheinfo "120000,$blob,docs-link"

@@ -42,7 +42,7 @@ import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AT_TOP, cleanEnv, neutralise, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT } from './sdd-archive.mjs'
-import { specialEntries, treeEntries } from './sdd-config.mjs'
+import { openspecLinks } from './sdd-config.mjs'
 
 /**
  * @typedef {{ dir: string, rev: string, worktree: boolean, archive: boolean }} Options
@@ -335,7 +335,7 @@ async function check(opts, scratch) {
   if (await git(root, unlisted, ['ls-tree', '--name-only', '--end-of-options', commit, 'node_modules']) !== '') {
     refusals.push(`- ${oneLine(rev)} tracks node_modules/: refusing to check it`)
   }
-  const special = specialEntries(treeEntries(await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit, '--', 'openspec'])))
+  const special = openspecLinks(await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit]))
   if (special.length > 0) {
     refusals.push(`- ${oneLine(rev)} has symbolic links or submodules under openspec/: refusing to check it`)
     refusals.push(...special.map(x => `- symbolic link or submodule: ${oneLine(text(x))}`))

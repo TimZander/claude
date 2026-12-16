@@ -169,14 +169,20 @@ export function isSpecialMode(mode) {
   return mode === SYMLINK_MODE || mode === SUBMODULE_MODE
 }
 
+// openspec/ as a disk that ignores case finds it (macOS, Windows), `ſ` for `s` included, as a
+// character or as its two bytes.
+const IN_OPENSPEC = /^open(?:s|\u017f|\u00c5\u00bf)pec(?:\/|$)/iu
+
 /**
- * The symbolic links and submodules among a tree's entries. Under openspec/, the checks refuse
- * them: what they hold isn't in the commit, and OpenSpec writes through some links.
- * @param {Map<string, string>} entries path → git file mode
+ * The symbolic links and submodules under openspec/, in any case, from git's list of a whole tree
+ * or index. The checks refuse them: what they hold isn't in the commit, and OpenSpec writes
+ * through some links. An unmerged path has an entry for each side, and each one counts.
+ * @param {string} output of `git ls-tree -r -z --full-tree <commit>`, or `git ls-files -s -z`
  * @returns {string[]}
  */
-export function specialEntries(entries) {
-  return [...entries].filter(([, x]) => isSpecialMode(x)).map(([x]) => x).sort()
+export function openspecLinks(output) {
+  const links = output.split('\0').filter(x => isSpecialMode(x.split(' ')[0])).map(x => x.slice(x.indexOf('\t') + 1))
+  return [...new Set(links.filter(x => IN_OPENSPEC.test(x)))].sort()
 }
 
 const DATE_PREFIX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/

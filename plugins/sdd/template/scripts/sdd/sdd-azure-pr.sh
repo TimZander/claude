@@ -514,7 +514,7 @@ fi
 # and verify's exit status says the same: a success line from a run that exited 1 isn't one.
 verdict="$(printf '%s\n' "$verify_out" | awk 'NF { before = last; last = $0 } END { print before; print last }')"
 if [ $verify_status -ne 0 ] || [ "$verdict" != "$(printf -- '- compared base %s with result %s\narchive-mechanical: success' "$TIP" "$VERIFIED")" ]; then
-    say "verify did not pass: this is not a mechanical archive of $DEFAULT. Report the lines above and leave the PR to its owner"
+    say "verify did not pass: this is not a mechanical archive of $DEFAULT, or $DEFAULT can't be archived as it is. Report the lines above and leave the PR to its owner"
     finish refused
 fi
 

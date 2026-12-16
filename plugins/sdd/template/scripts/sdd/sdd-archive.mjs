@@ -333,6 +333,9 @@ async function nameRules(io) {
   let reason = 'cannot load sdd-config.mjs: re-run /sdd:init'
   try {
     const config = await import('./sdd-config.mjs')
+    if (typeof config.openspecLinks !== 'function') {
+      throw new Error('it is from an older sdd than sdd-archive.mjs')
+    }
     reason = 'invalid sdd settings in package.json'
     return { config, rule: /** @type {NameRules['rule']} */ (config.readConfig().changeNames) }
   } catch (error) {
@@ -428,7 +431,7 @@ function linksOnDisk(root, path) {
  * outside the checkout, and the link itself stays as it was, so comparing trees doesn't show it.
  * @param {NameRules['config']} config
  * @param {string} where
- * @param {string[]} list the git arguments that list openspec/ with its modes
+ * @param {string[]} list the git arguments that list every file with its mode
  * @param {string[]} [onDisk]
  * @returns {string[]}
  */
@@ -437,11 +440,9 @@ function linkProblems(config, where, list, onDisk = []) {
   if (status !== 0) {
     throw new InternalError(`git ${list[2]} failed, so whether ${where} has links under openspec/ is unknown`)
   }
-  // Entry by entry, not by path: an unmerged path has one for each side.
-  const listed = entriesOf(output).filter(x => config.isSpecialMode(x.split(' ')[0])).map(x => x.slice(x.indexOf('\t') + 1))
-  const links = [...new Set([...listed, ...onDisk])].sort()
+  const links = [...new Set([...config.openspecLinks(output), ...onDisk])].sort()
   return links.length === 0 ? [] : [
-    `- ${where} has symbolic links or submodules under openspec/: refusing to archive there`,
+    `- ${where} has symbolic links or submodules under openspec/, so nothing was archived: first replace them there with the files they point to`,
     ...links.map(x => `- symbolic link or submodule: ${shown(x)}`),
   ]
 }
@@ -479,7 +480,7 @@ async function cmdRun(io, dir) {
     return 1
   }
   const { config } = await nameRules(io)
-  const links = linkProblems(config, 'this checkout', ['-C', root, 'ls-files', '-s', '-z', '--', 'openspec'], linksOnDisk(root, 'openspec'))
+  const links = linkProblems(config, 'this checkout', ['-C', root, 'ls-files', '-s', '-z'], linksOnDisk(root, 'openspec'))
   if (links.length > 0) {
     links.forEach(x => io.err(neutralise(x)))
     return 1
@@ -543,7 +544,7 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
     }
   }
   problems.push(...changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
-  problems.push(...linkProblems(config, 'the base', ['-C', root, 'ls-tree', '-r', '-z', '--full-tree', '--end-of-options', base, '--', 'openspec']))
+  problems.push(...linkProblems(config, 'the base', ['-C', root, 'ls-tree', '-r', '-z', '--full-tree', '--end-of-options', base]))
 
   let status = problems.length === 0 ? 0 : 1
   if (status === 0) {

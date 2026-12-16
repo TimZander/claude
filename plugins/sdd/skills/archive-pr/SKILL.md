@@ -108,7 +108,9 @@ If the command fails, the settings are invalid: report its message and don't mer
    `bash scripts/sdd/sdd-archive.sh verify --base '<default>' --result HEAD`. It must end with
    `archive-mechanical: success`. A failure naming a stale pin means two changes edited the same
    requirement: the second one's delta was written against older text. Don't hand-merge it in
-   the archive PR silently; report it, because that PR then needs the owner's review.
+   the archive PR silently; report it, because that PR then needs the owner's review. A failure
+   naming symbolic links or submodules is the default branch's, not this PR's: report that they
+   must be replaced there first.
    Unfinished tasks don't fail it: each change with any gets a `- note: ` line. Never tick them
    in the archive PR, which must hold only `openspec archive` output; the change is archived as
    it merged.

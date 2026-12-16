@@ -6,30 +6,56 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { run, archivedChangeName, specialEntries, treeEntries } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
+const { run, archivedChangeName, openspecLinks } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
 
-test('specialEntries_LinksAndSubmodules_AreTheOnlyOnesListed', () => {
+test('openspecLinks_LinksAndSubmodules_AreTheOnlyOnesListed', () => {
   // Arrange
   const listing = [
     '160000 commit a1\topenspec/specs/sub',
     '100644 blob a2\topenspec/specs/nav/spec.md',
     '100755 blob a3\topenspec/run.sh',
     '120000 blob a4\topenspec/specs/a\tb\nc',
+    '120000 blob a5\tdocs/openspec/link',
+    '120000 blob a6\topenspec-notes',
   ].map(x => `${x}\0`).join('')
 
   // Act
-  const special = specialEntries(treeEntries(listing))
+  const special = openspecLinks(listing)
 
   // Assert
   assert.deepEqual(special, ['openspec/specs/a\tb\nc', 'openspec/specs/sub'])
 })
 
-test('specialEntries_EmptyListing_ListsNothing', () => {
+test('openspecLinks_NamesADiskMayTakeForOpenspec_AreListed', () => {
+  // Arrange
+  const paths = ['OpenSpec/Specs/nav', 'open\u017fpec/specs/nav', 'openspec']
+  const asBytes = Buffer.from('open\u017fpec/specs/nav', 'utf8').toString('latin1')
+  const listing = [...paths, asBytes].map(x => `120000 blob a1\t${x}\0`).join('')
+
+  // Act
+  const special = openspecLinks(listing)
+
+  // Assert
+  assert.deepEqual(special, [...paths, asBytes].sort())
+})
+
+test('openspecLinks_UnmergedPath_CountsEverySide', () => {
+  // Arrange
+  const listing = '120000 a1 2\topenspec/specs/nav\x00100644 a2 3\topenspec/specs/nav\0'
+
+  // Act
+  const special = openspecLinks(listing)
+
+  // Assert
+  assert.deepEqual(special, ['openspec/specs/nav'])
+})
+
+test('openspecLinks_EmptyListing_ListsNothing', () => {
   // Arrange
   const listing = ''
 
   // Act
-  const special = specialEntries(treeEntries(listing))
+  const special = openspecLinks(listing)
 
   // Assert
   assert.deepEqual(special, [])

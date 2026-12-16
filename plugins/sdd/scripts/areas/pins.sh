@@ -104,6 +104,17 @@ cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-sparse.md" || { cat "$TMP_ROOT/diff-s
 git -C "$rp" sparse-checkout disable
 pass "spec-diff reads the whole revision, whatever GIT_DIR or a sparse checkout says"
 
+# A link under a folder that differs from openspec/ in case only: neither check runs the CLI there.
+blob="$(printf '%s' "$(node_path "$TMP_ROOT/elsewhere")" | git -C "$rp" hash-object -w --stdin)"
+git -C "$rp" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/nav"
+git -C "$rp" commit -q -m "other case" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
+for args in "requirements" "spec-diff --out $(node_path "$TMP_ROOT/diff-case.md")"; do
+    # shellcheck disable=SC2086 # the command and its option
+    expect_exit 1 node "$SPECS" $args -C "$rp" --base main --result "$cased"
+    grep -qx -- '- symbolic link or submodule: OpenSpec/Specs/nav' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$args: a link under OpenSpec/ not named"; }
+done
+pass "requirements and spec-diff refuse a link under OpenSpec/"
+
 git -C "$rp" checkout -q -b direct
 sed -i.bak 's/show a footer/show a big footer/' "$rp/openspec/specs/nav/spec.md" && rm "$rp/openspec/specs/nav/spec.md.bak"
 git -C "$rp" commit -q -am direct

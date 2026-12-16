@@ -49,7 +49,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { archivedChangeName, isSpecialMode, isValidChangeName, readConfig, specialEntries, SYMLINK_MODE, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
+import { archivedChangeName, isSpecialMode, isValidChangeName, openspecLinks, readConfig, SYMLINK_MODE, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
@@ -257,7 +257,7 @@ export class Tree {
     /** @type {Map<string, string>} */
     let entries = new Map()
     if (this.ref !== undefined) {
-      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, '--', 'openspec'])
+      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, 'openspec'])
       entries = treeEntries(out)
     } else {
       const root = /** @type {string} */ (this.dir)
@@ -286,11 +286,6 @@ export class Tree {
   /** @param {string} prefix @returns {string[]} */
   files(prefix) {
     return [...this.openspecEntries().keys()].filter(x => x === prefix || x.startsWith(`${prefix}/`)).sort()
-  }
-
-  /** Symbolic links and submodules under openspec/. */
-  specialEntries() {
-    return specialEntries(this.openspecEntries())
   }
 
   /** @param {string} path @returns {string | null} */
@@ -736,7 +731,8 @@ function loadPair(env, baseRev, resultRev) {
   const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', baseSha, resultSha]).split('\0').filter(x => x !== '')
   const baseActive = new Set(base.activeChanges())
   const rule = env.config.changeNames
-  const unsafe = result.specialEntries().map(x => `symbolic link or submodule: ${x}`)
+  const links = openspecLinks(git(env.repo, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', resultSha]))
+  const unsafe = links.map(x => `symbolic link or submodule: ${x}`)
   for (const name of result.activeChanges().filter(x => !isValidChangeName(x, rule))) {
     unsafe.push(`not a valid change name: ${name}`)
   }

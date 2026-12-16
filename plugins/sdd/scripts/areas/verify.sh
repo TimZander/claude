@@ -144,6 +144,19 @@ mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/link
 git -C "$rl" commit -q -m archive
 expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base HEAD~1 --result HEAD
 grep -qx -- '- symbolic link or submodule: openspec/specs/sub' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a submodule not named"; }
+# So is a link in a folder that differs from openspec/ in case only: on a disk that ignores case, it is
+# checked out into openspec/. (On one that doesn't, it is harmless, but the verdict is the same.)
+git -C "$rl" checkout -q -f -b case-base main
+git -C "$rl" rm -q --cached openspec/specs/linked-cap
+git -C "$rl" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/linked-cap"
+git -C "$rl" commit -q -m "other case" && other="$(git -C "$rl" rev-parse HEAD)"
+tree="$(git -C "$rl" rev-parse arc^{tree})"
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base "$other" --result "$(git -C "$rl" commit-tree -p "$other" -m archive "$tree")"
+grep -qx -- '- symbolic link or submodule: OpenSpec/Specs/linked-cap' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a link under OpenSpec/ not named"; }
+! grep -q '^  | ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the CLI ran beside a link under OpenSpec/"; }
+# A PR that archives nothing isn't judged by the base's links.
+expect_exit 0 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base main --result main
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: not-an-archive-pr' ] || { cat "$TMP_ROOT/out"; fail "a linked base judged a PR that archives nothing"; }
 # A listing that fails is never "no links".
 expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='ls-tree -r' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
 grep -q '^- reason: git ls-tree failed, so whether the base has links under openspec/ is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing listing of openspec/ not reported"; }
@@ -408,6 +421,11 @@ grep -qx -- '- reason: node is not installed' "$TMP_ROOT/out" || { cat "$TMP_ROO
 expect_exit 3 bash "$rw/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
 grep -qx -- '- reason: cannot load sdd-config.mjs: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs not explained"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs without a verdict"; }
+# One from an older sdd, without what verify needs, gives the same reason.
+cp -R "$T" "$TMP_ROOT/mixed-sdd"
+sed 's/^export function openspecLinks/function openspecLinks/' "$T/sdd-config.mjs" > "$TMP_ROOT/mixed-sdd/sdd-config.mjs"
+expect_exit 3 env STUB_DATE=2026-09-09 bash "$TMP_ROOT/mixed-sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+grep -qx -- '- reason: cannot load sdd-config.mjs: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an older sdd-config.mjs not explained"; }
 # Node stopping before the script runs is this checkout failing (3), not the PR (1).
 node_stops() { # what is wrong; the command
     local what="$1"

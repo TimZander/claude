@@ -261,10 +261,10 @@ mechanical. Pins catch it:
 
 | Line | Fails when |
 |---|---|
-| `spec-checks` | the specs don't validate now, or once every active change is archived, or an active change isn't pinned |
+| `spec-checks` | the specs don't validate now, or once every active change is archived, or an active change isn't pinned, or `openspec/` has a symbolic link or submodule |
 | `requirements-through-change` | a main spec's requirement is added, edited or removed outside an archive (in an archive PR, in a main spec its archived changes don't touch; the ones they touch are `archive-mechanical`'s; a PR whose base has no `openspec/`, which sets the repository up, may add requirements); an active change on the base is edited (other than ticking its open tasks: `[ ]` to `[x]` in its `tasks.md`, nothing else), or deleted instead of archived; a file in an existing archive folder changes; a main spec has two requirements with one name; a new change's pins are stale |
 | `main-spec-diff` | archiving the PR's active changes fails. Otherwise it keeps the PR comment up to date |
-| `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived. `not-an-archive-pr` otherwise |
+| `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived, or `openspec/` on that branch has a symbolic link or submodule. `not-an-archive-pr` otherwise |
 
 Unfinished tasks never fail a check. A task can be left undone on purpose, and a change is
 archived exactly as it merged. They are made visible instead: on a change PR, `main-spec-diff`
@@ -362,6 +362,9 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
   pass. Replace such a link with the files it points to, in a PR of its own.
   `requirements-through-change` reports their requirements as added without a change, so where that
   check is required, the repository's owner has to let that one PR through.
+- **A link under `OpenSpec/`, or any other spelling that differs in case, counts too,** in
+  `check-specs` and the pull request checks as well: a disk that ignores case checks it out into
+  `openspec/`.
 - **`GIT_DIR` and `GIT_WORK_TREE` no longer mislead the checks.** With both set (by an alias for a
   bare repository, say), `verify` compared your own checkout with itself, so it passed an altered
   archive, and `check-specs` read the active changes of your work tree instead of the revision's.
