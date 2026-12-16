@@ -1,7 +1,7 @@
 ---
 description: Shortcut for /pickup. Resume interrupted work from the newest /handoff (or /hh) note.
-argument-hint: "[optional: a note path in docs/handoffs/; defaults to the newest note]"
-allowed-tools: Bash, Read, Write, Glob
+argument-hint: "[optional: a note path in docs/handoffs/, or a full path to one in another worktree; defaults to this checkout's newest note]"
+allowed-tools: Bash, Read, Write, Glob, ToolSearch, mcp__claude-code-remote__send_message
 ---
 
 # hp: shortcut for /pickup

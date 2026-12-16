@@ -5,8 +5,11 @@
 # the base branch. The commands decide what to write; this script does the file and git
 # work, so it behaves the same on every run.
 #
-# Every subcommand acts on the checkout that holds <dir> (default: the current directory), and
-# on that worktree alone: note paths are relative to its root. `-C` reaches another worktree.
+# Note paths are relative to the root of the checkout they are in: the one around the current
+# directory, or with `-C <dir>` the one whose root is <dir>, such as another worktree. <dir> must
+# be that root. Git looks upwards from any other folder, so a broken worktree inside the main
+# checkout would otherwise stand for the main checkout, and `drop` would delete its notes.
+# `new`, `commit` and `drop` never write or delete another checkout's notes.
 #
 #   bash handoff.sh state  [-C <dir>]
 #       Facts for a note's "Current state", one `key: value` line each: branch, upstream,
@@ -25,10 +28,14 @@
 #
 #   bash handoff.sh elsewhere [-C <dir>]
 #       Notes in the repository's other worktrees on this machine, which `open` doesn't list:
-#       `<worktree>\t<branch>\t<note>\t<next action>` per note, newest first within each
-#       worktree. The branch reads `(detached at <sha>)` on a detached HEAD, and `?` when the
-#       folder is no longer a checkout. Skips a worktree whose folder is gone. Read-only, and
-#       prints nothing when there is none.
+#       `<worktree>\t<branch>\t<note>\t<local|committed>\t<next action>` per note, newest first
+#       within each worktree. A committed note is on the branch, so every branch cut from there
+#       has a copy, which stays when the original is dropped. The branch reads
+#       `(detached at <sha>)` on a detached HEAD. It and `local|committed` read `?` when the
+#       folder is no longer a checkout, which `-C` refuses. Skips a worktree whose folder isn't
+#       there (deleted, or registered by another system's git, such as C:/... seen from WSL).
+#       Read-only, and prints nothing when there is none. Like `open`, it lists only notes with a
+#       date name (<date>.md, <date>-<n>.md).
 #
 #   bash handoff.sh remote [-C <dir>]
 #       Notes on other branches: fetches origin and prints `<branch>\t<note>\t<next action>`
@@ -96,6 +103,9 @@ if [ "${1:-}" = "-C" ]; then
     shift 2
 fi
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || die "$dir is not inside a git repository"
+# -ef (the same folder) is built in: it starts no process, which Git Bash does slowly.
+[ "$dir" = . ] || [ "$dir" -ef "$root" ] \
+    || die "$dir is not the root of a git checkout (git takes it for part of $root)"
 cd "$root"
 
 # Keep docs/handoffs/ out of `git status` and out of commits, without touching any committed
@@ -150,16 +160,31 @@ ahead_behind() {
     git rev-list --left-right --count "$1...HEAD" 2>/dev/null | tr -s '\t ' '  ' || echo "? ?"
 }
 
+# Whether a path `git worktree list` shows is a git directory, not a checkout.
+is_git_dir() {
+    [ ! -e "$1/.git" ] && [ -f "$1/HEAD" ] && [ -d "$1/objects" ]
+}
+
+# The checkout that belongs to the git directory $1, or $1 itself when git doesn't record it.
+main_checkout() {
+    local top
+    top="$(git --git-dir="$1" config --get core.worktree)" || { printf '%s' "$1"; return 0; }
+    case "$top" in /*|[A-Za-z]:*) ;; *) top="$1/$top" ;; esac
+    git -C "$top" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$1"
+}
+
 # The paths of the repository's other worktrees: every one but this checkout, which needn't be
 # the first `git worktree list` shows (relay can run from a linked worktree), and never a bare
-# repository's own entry, which has no checkout.
+# repository's own entry, which has no checkout. For a submodule's main checkout git lists its git
+# directory instead, so that one is looked up; with a separate git directory it can't be, and the
+# git directory is printed.
 other_worktrees() {
     local wt
     git worktree list --porcelain \
         | awk '/^worktree / { p = substr($0, 10) } /^bare$/ { p = "" }
                /^$/ { if (p != "") print p; p = "" } END { if (p != "") print p }' \
         | while IFS= read -r wt; do
-            # -ef (the same folder) is built in: no process per worktree, which Git Bash starts slowly.
+            if is_git_dir "$wt"; then wt="$(main_checkout "$wt")"; fi
             [ "$wt" -ef . ] || printf '%s\n' "$wt"
         done
 }
@@ -181,16 +206,16 @@ branch_of() {
 has_notes() {
     local f
     for f in "$1/$DIR_REL"/[0-9]*.md; do
-        [ ! -e "$f" ] || return 0
+        [ ! -f "$f" ] || return 0
     done
     return 1
 }
 
 # `<note>\t<next action>` per note in the checkout at $1, newest first.
 list_notes() {
-    has_notes "$1" || return 0
     local f
     ls -1 "$1/$DIR_REL" | newest_first | while IFS= read -r f; do
+        [ -f "$1/$DIR_REL/$f" ] || continue
         printf '%s/%s\t%s\n' "$DIR_REL" "$f" "$(next_action < "$1/$DIR_REL/$f")"
     done
 }
@@ -239,18 +264,36 @@ cmd_new() {
 
 cmd_open() {
     [ $# -eq 0 ] || usage
+    has_notes . || return 0
     list_notes .
 }
 
 cmd_elsewhere() {
     [ $# -eq 0 ] || usage
-    local wt branch line
+    local ours wt common branch tracked line note kind
+    ours="$(git rev-parse --git-common-dir)"
     other_worktrees | while IFS= read -r wt; do
+        if is_git_dir "$wt"; then
+            echo "handoff: can't tell where the main checkout of $wt is, so its notes aren't listed" >&2
+            continue
+        fi
         has_notes "$wt" || continue
+        branch="?"
+        tracked=""
         # Without its .git, git would answer for whatever repository encloses the folder.
-        if [ -e "$wt/.git" ]; then branch="$(branch_of "$wt")"; else branch="?"; fi
+        if [ -e "$wt/.git" ] && common="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null)"; then
+            case "$common" in /*|[A-Za-z]:*) ;; *) common="$wt/$common" ;; esac
+            # An unrelated repository has taken over the folder: not this repository's notes.
+            [ "$common" -ef "$ours" ] || continue
+            branch="$(branch_of "$wt")"
+            tracked="$(git -C "$wt" ls-files -- "$DIR_REL")"
+        fi
         list_notes "$wt" | while IFS= read -r line; do
-            printf '%s\t%s\t%s\n' "$wt" "$branch" "$line"
+            note="${line%%$'\t'*}"
+            kind=local
+            case $'\n'"$tracked"$'\n' in *$'\n'"$note"$'\n'*) kind=committed ;; esac
+            [ "$branch" != "?" ] || kind="?"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$wt" "$branch" "$note" "$kind" "${line#*$'\t'}"
         done
     done
 }

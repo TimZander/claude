@@ -2,7 +2,8 @@
 # Smoke test for handoff.sh: usage errors, note naming and the local exclude, open's order
 # and next actions, the state facts, commit's refusals and push, remote, and drop for a local
 # note, a pushed one, an unpushed one, and one on main; relay's refusals (after a fetch), its clone URL
-# and what it reports left behind; elsewhere's notes in other worktrees; allowed's trust in the default branch's allow rules only. Uses real git repos with a bare origin, offline.
+# and what it reports left behind; elsewhere's notes in other
+# worktrees, and -C refusing a folder that isn't a checkout's root; allowed's trust in the default branch's allow rules only. Uses real git repos with a bare origin, offline.
 #
 #   bash plugins/handoff/scripts/test_handoff.sh
 
@@ -232,49 +233,124 @@ rm -rf "$r/wts" && git -C "$r" worktree prune
 pass "relay refuses outside the cloud, on main, and with unsaved work, and reports what stays behind"
 
 # --- elsewhere: notes in the repository's other worktrees ------------------------------------
+# expect_rows <what> <dir> <row>...: elsewhere in <dir> exits 0, says nothing on stderr (unless
+# ERR_OK is set) and prints exactly these rows.
+expect_rows() {
+    local what="$1" dir="$2" got want="" row
+    shift 2
+    for row in "$@"; do want="$want$row"$'\n'; done
+    want="${want%$'\n'}"
+    got="$(bash "$H" elsewhere -C "$dir" 2>"$TMP_ROOT/err")" || { cat "$TMP_ROOT/err" >&2; fail "elsewhere, $what: failed"; }
+    [ -n "${ERR_OK:-}" ] || [ ! -s "$TMP_ROOT/err" ] || { cat "$TMP_ROOT/err" >&2; fail "elsewhere, $what: wrote to stderr"; }
+    [ "$got" = "$want" ] || { printf 'got:\n%s\nwant:\n%s\n' "$got" "$want" >&2; fail "elsewhere, $what"; }
+}
+T=$'\t'
 r="$(fresh_repo)"
 expect_exit 2 bash "$H" elsewhere -C "$r" extra
-[ -z "$(bash "$H" elsewhere -C "$r")" ] || fail "elsewhere with no other worktree"
+expect_exit 0 bash "$H" open -C "$r"
+expect_rows "with no other worktree" "$r"
 lw="$TMP_ROOT/linked tree.$RANDOM"
 git -C "$r" worktree add -q -b side "$lw" 2>/dev/null
-[ -z "$(bash "$H" elsewhere -C "$lw")" ] || fail "elsewhere with no notes anywhere"
-mkdir -p "$r/docs/handoffs" "$lw/docs/handoffs"
+expect_rows "with no notes anywhere" "$lw"
+[ ! -e "$r/docs" ] && [ ! -e "$lw/docs" ] || fail "elsewhere created a folder"
+mkdir -p "$r/docs/handoffs/2026-04-30.md" "$lw/docs/handoffs" "$lw/sub"
 printf '## Next action\nMain old\n' > "$r/docs/handoffs/2026-05-01.md"
-printf '## Next action\nMain new\n' > "$r/docs/handoffs/2026-05-01-2.md"
+printf '## Next action\nOpen C:\\new\n' > "$r/docs/handoffs/2026-05-01-2.md"
 echo x > "$r/docs/handoffs/README.md"
-want="$(printf '%s\tmain\tdocs/handoffs/2026-05-01-2.md\tMain new\n%s\tmain\tdocs/handoffs/2026-05-01.md\tMain old' "$r" "$r")"
-got="$(bash "$H" elsewhere -C "$lw")"
-[ "$got" = "$want" ] || { echo "$got"; fail "elsewhere from a linked worktree did not list the main checkout's notes"; }
+main_new="$r${T}main${T}docs/handoffs/2026-05-01-2.md${T}local${T}Open C:\\new"
+main_old="$r${T}main${T}docs/handoffs/2026-05-01.md${T}local${T}Main old"
+expect_rows "the main checkout's notes from a linked worktree" "$lw" "$main_new" "$main_old"
+[ "$(cd "$lw/sub" && bash "$H" elsewhere)" = "$main_new"$'\n'"$main_old" ] || fail "elsewhere from a subdirectory, without -C"
 [ -z "$(bash "$H" open -C "$lw")" ] || fail "open listed another worktree's note"
-[ -z "$(bash "$H" elsewhere -C "$r")" ] || fail "elsewhere listed this checkout's own notes"
-# The reverse, with a space in the linked worktree's path.
-printf '## Next action\nSide\n' > "$lw/docs/handoffs/2026-05-02.md"
-got="$(bash "$H" elsewhere -C "$r")"
-[ "$got" = "$(printf '%s\tside\tdocs/handoffs/2026-05-02.md\tSide' "$lw")" ] \
-    || { echo "$got"; fail "elsewhere from the main checkout did not list the linked worktree's note"; }
-git -C "$lw" checkout -q --detach
-got="$(bash "$H" elsewhere -C "$r" | cut -f 2)"
-[ "$got" = "(detached at $(git -C "$lw" rev-parse --short HEAD))" ] || fail "elsewhere on a detached HEAD: $got"
-# A worktree that lost its .git file, nested in the main checkout: its note still shows, without
-# the enclosing repository's branch.
-git -C "$r" worktree add -q -b nested "$r/wts/x" 2>/dev/null && rm -f "$r/wts/x/.git"
-mkdir -p "$r/wts/x/docs/handoffs" && cp "$lw/docs/handoffs/2026-05-02.md" "$r/wts/x/docs/handoffs/"
-got="$(bash "$H" elsewhere -C "$r" | grep -F "$r/wts/x" | cut -f 2)"
-[ "$got" = "?" ] || fail "elsewhere gave a broken worktree the branch: $got"
-rm -rf "$r/wts"
+expect_rows "this checkout's own notes" "$r"
+# The reverse, with a space in the linked worktree's path, then from a third worktree: both.
+printf '## Next action\nSide\n' > "$lw/docs/handoffs/2026-05-01.md"
+side="$lw${T}side${T}docs/handoffs/2026-05-01.md${T}local${T}Side"
+expect_rows "a linked worktree's note from the main checkout" "$r" "$side"
+third="$TMP_ROOT/third.$RANDOM"
+git -C "$r" worktree add -q -b third "$third" 2>/dev/null
+expect_rows "notes in two other worktrees" "$third" "$main_new" "$main_old" "$side"
+git -C "$r" worktree remove "$third"
 # drop and new act on the worktree -C names, wherever they run from.
-(cd "$r" && bash "$H" drop -C "$lw" docs/handoffs/2026-05-02.md >/dev/null) || fail "drop in another worktree"
-[ ! -e "$lw/docs/handoffs/2026-05-02.md" ] || fail "drop -C left the other worktree's note"
-[ -e "$r/docs/handoffs/2026-05-01.md" ] || fail "drop -C deleted this checkout's note"
+(cd "$r" && bash "$H" drop -C "$lw" docs/handoffs/2026-05-01.md >/dev/null) || fail "drop in another worktree"
+[ ! -e "$lw/docs/handoffs/2026-05-01.md" ] || fail "drop -C left the other worktree's note"
+[ -e "$r/docs/handoffs/2026-05-01.md" ] || fail "drop -C deleted this checkout's note of the same name"
 rmdir "$lw/docs/handoffs"
-(cd "$r" && bash "$H" new -C "$lw" >/dev/null)
+note="$(cd "$r" && bash "$H" new -C "$lw")"
+[ "$note" = "docs/handoffs/$today.md" ] || fail "new -C printed $note"
 [ -d "$lw/docs/handoffs" ] || fail "new -C did not prepare the other worktree"
-# Worktrees whose folder is gone, still registered with git (wts/x above is one too).
+echo x > "$lw/$note"
+[ -z "$(git -C "$lw" status --porcelain)" ] || fail "a note in a linked worktree shows up in git status"
+rm "$lw/$note"
+# A committed note: every branch cut from it has a copy, so it is marked. Dropped through -C,
+# the deletion lands on that worktree's branch and is pushed.
+cn=docs/handoffs/2026-05-03.md
+printf '## Next action\nShared\n' > "$lw/$cn"
+(cd "$r" && bash "$H" commit -C "$lw" "$cn" >/dev/null 2>&1) || fail "commit -C in a linked worktree"
+[ "$(git -C "$r" rev-parse origin/side)" = "$(git -C "$lw" rev-parse HEAD)" ] || fail "commit -C did not push the other branch"
+cut="$TMP_ROOT/xcut.$RANDOM" # git lists linked worktrees by path: after $lw
+git -C "$lw" worktree add -q -b cut "$cut" 2>/dev/null
+expect_rows "a committed note and its copy" "$r" \
+    "$lw${T}side${T}$cn${T}committed${T}Shared" "$cut${T}cut${T}$cn${T}committed${T}Shared"
+(cd "$r" && bash "$H" drop -C "$lw" "$cn" >/dev/null 2>&1) || fail "drop -C of a committed note"
+[ "$(git -C "$r" rev-parse origin/side)" = "$(git -C "$lw" rev-parse HEAD)" ] || fail "drop -C did not push the other branch"
+expect_rows "the copy of a dropped note" "$r" "$cut${T}cut${T}$cn${T}committed${T}Shared"
+git -C "$r" worktree remove --force "$cut"
+# A detached HEAD, at another commit than the main checkout's.
+git -C "$lw" checkout -q --detach
+mkdir -p "$lw/docs/handoffs" && printf '## Next action\nSide\n' > "$lw/docs/handoffs/2026-05-01.md"
+sha="$(git -C "$lw" rev-parse --short HEAD)"
+[ "$sha" != "$(git -C "$r" rev-parse --short HEAD)" ] || fail "test setup: both checkouts are at the same commit"
+expect_rows "a detached HEAD" "$r" "$lw${T}(detached at $sha)${T}docs/handoffs/2026-05-01.md${T}local${T}Side"
+out="$(bash "$H" state -C "$lw")"
+printf '%s\n' "$out" | grep -qxF "branch: (detached at $sha)" || { echo "$out"; fail "state on a detached HEAD"; }
+rm "$lw/docs/handoffs/2026-05-01.md"
+# A worktree nested in the main checkout that lost its .git file: its note is listed without the
+# enclosing repository's branch, and -C refuses it rather than act on the enclosing checkout.
+git -C "$r" worktree add -q -b nested "$r/wts/x" 2>/dev/null && rm -f "$r/wts/x/.git"
+mkdir -p "$r/wts/x/docs/handoffs" && printf '## Next action\nLost\n' > "$r/wts/x/docs/handoffs/2026-05-01.md"
+lost="$r/wts/x${T}?${T}docs/handoffs/2026-05-01.md${T}?${T}Lost"
+expect_rows "a worktree without .git" "$r" "$lost"
+for c in "drop docs/handoffs/2026-05-01.md" "commit docs/handoffs/2026-05-01.md" new open state elsewhere; do
+    # shellcheck disable=SC2086
+    set -- $c
+    expect_exit 1 bash "$H" "$1" -C "$r/wts/x" ${2:+"$2"}
+    grep -q 'is not the root of a git checkout' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1 -C on a broken worktree"; }
+done
+[ -e "$r/docs/handoffs/2026-05-01.md" ] || fail "drop -C on a broken worktree deleted the enclosing checkout's note"
+echo "gitdir: $TMP_ROOT/nowhere" > "$r/wts/x/.git"
+expect_rows "a .git file that points nowhere" "$r" "$lost"
+# The folder reused by an unrelated repository: its notes are not this repository's.
+rm "$r/wts/x/.git" && git init -q -b foreign "$r/wts/x"
+expect_rows "an unrelated repository's notes" "$r"
+rm -rf "$r/wts"
+# Worktrees whose folder is gone, still registered with git.
 rm -rf "$lw"
 git -C "$r" worktree list | grep -qF "$lw" || fail "test setup: the removed worktree is not registered"
-got="$(bash "$H" elsewhere -C "$r")" || fail "elsewhere failed on a removed worktree folder"
-[ -z "$got" ] || { echo "$got"; fail "elsewhere listed something for a removed worktree folder"; }
-pass "elsewhere lists other worktrees' notes with their branch, both ways, and skips removed ones"
+expect_rows "a removed worktree folder" "$r"
+out="$(bash "$H" state -C "$r")"
+printf '%s\n' "$out" | grep -qxF "  $lw ?" || { echo "$out"; fail "state dropped a removed worktree"; }
+# A bare repository's worktrees see each other.
+bw2="$TMP_ROOT/bw2.$RANDOM"
+git -C "$bare2" worktree add -q -b bw2 "$bw2" work 2>/dev/null
+mkdir -p "$bw1/docs/handoffs" && printf '## Next action\nBare\n' > "$bw1/docs/handoffs/2026-05-04.md"
+bash "$H" elsewhere -C "$bw2" > "$TMP_ROOT/out" || fail "elsewhere failed in a bare repository's worktree"
+grep -qxF "$bw1${T}work${T}docs/handoffs/2026-05-04.md${T}local${T}Bare" "$TMP_ROOT/out" || fail "elsewhere in a bare repository's worktree"
+# A submodule: git lists its git directory where the main checkout should be.
+git -C "$r" -c protocol.file.allow=always submodule add -q -b main "$(git -C "$r" remote get-url origin)" sm >"$TMP_ROOT/out" 2>&1 \
+    || { cat "$TMP_ROOT/out"; fail "test setup: submodule add"; }
+mkdir -p "$r/sm/docs/handoffs" && printf '## Next action\nSub\n' > "$r/sm/docs/handoffs/2026-05-05.md"
+smw="$TMP_ROOT/smw.$RANDOM"
+git -C "$r/sm" worktree add -q -b smw "$smw" 2>/dev/null
+expect_rows "a submodule's main checkout" "$smw" "$r/sm${T}main${T}docs/handoffs/2026-05-05.md${T}local${T}Sub"
+expect_rows "a submodule's own notes" "$r/sm"
+# A separate git directory: nothing records where the main checkout is, so say so.
+git init -q -b main --separate-git-dir "$TMP_ROOT/sep.git" "$TMP_ROOT/sep"
+git -C "$TMP_ROOT/sep" -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m seed
+git -C "$TMP_ROOT/sep" worktree add -q -b sepw "$TMP_ROOT/sepw" 2>/dev/null
+ERR_OK=1 expect_rows "a separate git directory" "$TMP_ROOT/sepw"
+grep -q "can't tell where the main checkout" "$TMP_ROOT/err" || fail "elsewhere missed a main checkout silently"
+pass "elsewhere lists other worktrees' notes, and -C never acts on a checkout it doesn't name"
 
 # --- allowed: only the default branch's allow rules, only plain commands ---------------------
 r="$(fresh_repo)"
