@@ -261,10 +261,17 @@ mechanical. Pins catch it:
 
 | Line | Fails when |
 |---|---|
-| `spec-checks` | the specs don't validate now, or once every active change is archived, or an active change isn't pinned |
-| `requirements-through-change` | a main spec's requirement is added, edited or removed outside an archive (in an archive PR, in a main spec its archived changes don't touch; the ones they touch are `archive-mechanical`'s; a PR whose base has no `openspec/`, which sets the repository up, may add requirements); an active change on the base is edited (other than ticking its open tasks: `[ ]` to `[x]` in its `tasks.md`, nothing else), or deleted instead of archived; a file in an existing archive folder changes; a main spec has two requirements with one name; a new change's pins are stale |
-| `main-spec-diff` | archiving the PR's active changes fails. Otherwise it keeps the PR comment up to date |
-| `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived. `not-an-archive-pr` otherwise |
+| `spec-checks` | the specs don't validate now, or once every active change is archived, or an active change isn't pinned, or the revision has what `openspec/` can't have (below) |
+| `requirements-through-change` | a main spec's requirement is added, edited or removed outside an archive (in an archive PR, in a main spec its archived changes don't touch; the ones they touch are `archive-mechanical`'s; a PR whose base has no `openspec/`, which sets the repository up, may add requirements); an active change on the base is edited (other than ticking its open tasks: `[ ]` to `[x]` in its `tasks.md`, nothing else), or deleted instead of archived; a file in an existing archive folder changes; a main spec has two requirements with one name; a new change's pins are stale; the PR has what `openspec/` can't have (below) |
+| `main-spec-diff` | archiving the PR's active changes fails, or the PR has what `openspec/` can't have (below). Otherwise it keeps the PR comment up to date |
+| `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived, or that branch has what `openspec/` can't have (below). `not-an-archive-pr` otherwise |
+
+What `openspec/` can't have: a symbolic link or a submodule in it; another spelling of it beside
+it, such as `OpenSpec/`, which a disk that ignores case checks out into it, or in it, of a name that
+OpenSpec reads there, such as `openspec/Specs/` or `SPEC.md` (a capability called `Archive` is fine,
+and so is anything in an archived change); or a malformed commit, with two entries of one name, a
+name with a slash, or names out of git's order, which git reads differently from how it checks it
+out; or two names that read the same, because one isn't valid UTF-8.
 
 Unfinished tasks never fail a check. A task can be left undone on purpose, and a change is
 archived exactly as it merged. They are made visible instead: on a change PR, `main-spec-diff`
@@ -296,9 +303,11 @@ code in it or fake its verdict. On GitHub:
 - **The CLI always comes from the trusted checkout.** It is taken from that checkout's
   `node_modules`, never from the PR's tree, and a revision that tracks `node_modules/` fails
   outright.
-- **`check-specs` refuses links.** A revision with a symbolic link or a submodule under
-  `openspec/` fails before the CLI runs, because `openspec archive` writes through a linked
-  capability folder, outside the temporary checkout.
+- **Every check refuses links, other spellings and malformed commits.** A revision (for `verify`,
+  the base) with a symbolic link or a submodule under `openspec/` fails before the CLI runs,
+  because `openspec archive` writes through a linked capability folder, outside the temporary
+  checkout. So does one with an `OpenSpec/`, or two entries named `openspec` (for `verify`, in the
+  base or the PR): the files checked out would not be the ones that were checked.
 - **Text from the PR can't start a log line.** CLI output and repo paths are quoted (`  | `,
   `- `), with `::` and `##[` broken. Change names must match `[A-Za-z0-9][A-Za-z0-9._-]*` as a
   whole (a name with a line break fails), or the stricter `lowercase` rule. In the comment, PR
@@ -349,6 +358,61 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.8
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **The archive gate refuses links under `openspec/`.** When the base has a symbolic link or a
+  submodule there, `sdd-archive verify` fails and lists them, and `sdd-archive run` stops before
+  it archives, for an untracked link too. With a capability folder committed as a link,
+  `openspec archive` wrote where the link points, outside the checkout, and `verify` could still
+  pass. Replace such a link with the files it points to, in a PR of its own.
+  `requirements-through-change` reports their requirements as added without a change, so where that
+  check is required, the repository's owner has to let that one PR through.
+- **Every check refuses another spelling of `openspec/`,** such as `OpenSpec/`, whatever is in it:
+  a disk that ignores case checks it out into `openspec/`, where a PR could add a main spec that no
+  check saw. The same goes for other spellings in it of the names OpenSpec reads, such as
+  `openspec/Specs/nav/spec.md` or `openspec/specs/nav/SPEC.md`. If your repository has one, rename it
+  first, in a PR of its own; as with links, `requirements-through-change` reports its requirements as
+  added without a change.
+- **Every check refuses a malformed commit,** whose top folder has two entries named `openspec`,
+  one named by a whole path (`openspec/specs/nav/spec.md`), or its names out of git's order. Git
+  never writes one, but it can be made by hand, and not every server refuses it. `verify` compared
+  the first of two entries and passed, where a checkout got the files of the last. Out of order, git
+  found no `openspec/` at all: a main spec, a link or an archive in it went unseen. (`verify` still
+  answers `not-an-archive-pr` for one that archives nothing; the other checks refuse it.)
+- **`GIT_DIR` and `GIT_WORK_TREE` no longer mislead the checks.** With `GIT_WORK_TREE` set, alone or
+  with `GIT_DIR` (by an alias for a bare repository, say), `verify` compared your own checkout with
+  itself, so it passed an altered archive, and `check-specs` read the active changes of your work
+  tree instead of the revision's. `verify`, `check-specs`, `sdd-specs.mjs` and `sdd-azure-pr.sh` now
+  always use the repository of the folder they are given. CI sets neither variable. A bare
+  repository reached only through `GIT_DIR` is now an error (exit 3): give them a checkout. So is
+  one that another user owns, which `GIT_DIR` let git open: add it to git's `safe.directory`.
+- **These local git settings no longer change a verdict.** `verify` passed an altered archive when a
+  `refs/replace/` entry showed another commit in its place. It passed one that applied nothing with
+  `core.ignoreStat` on, and one that a clean filter in your own clone (bound in
+  `.git/info/attributes`, say) made look the same. An fsmonitor hook could fail a faithful one. All
+  four are now ignored, and `check-specs` ignores them too: also a filter that git's config includes
+  only for linked worktrees, and one that `GIT_CONFIG` hides from `git config`. No hook from
+  git's hooks folder runs while they check files out or stage them. With `core.worktree` set and
+  `extensions.worktreeConfig` on, git in the temporary checkout would read yours, so both stop with
+  that reason (exit 3). Settings for line endings and file modes (`core.autocrlf`, `core.fileMode`)
+  still apply: they can make `verify` refuse a faithful archive in your clone that passes in CI.
+  With `core.autocrlf` on and specs that were committed with CRLF, it can also pass one that differs
+  from a faithful archive in line endings only; CI refuses that one.
+- **`check-specs --worktree` sees the edits it missed:** to files that git was told to take as
+  unchanged, by `core.ignoreStat` or `git update-index --assume-unchanged`, deleted ones included;
+  to files marked `--skip-worktree` that are on disk; and of the same size, made within a second of
+  `git add`.
+- **A very large PR gets its verdict.** With well over 100,000 files changed, `verify` stopped with
+  an internal error (exit 3). It now lists them and fails (exit 1).
+- **Scripts of different versions are this checkout's problem, not the PR's.** When the pin gate
+  can't start, `verify` now says so and exits 3. It used to exit 1, as for an altered archive.
+- **A sparse checkout is checked whole.** From one without `openspec/specs/`, `check-specs` passed
+  an invalid spec, `verify` refused a faithful archive, and `sdd-specs.mjs spec-diff` couldn't
+  archive a change that modifies a requirement.
 
 ## Upgrading to 0.5.7
 

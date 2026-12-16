@@ -94,8 +94,10 @@ If the command fails, the settings are invalid: report its message and don't mer
    one already there (an editor's swap file, `.DS_Store`, local notes) would be committed and
    fail verify. If it prints anything, report it and stop; never delete it yourself.
 4. Run `bash scripts/sdd/sdd-archive.sh run`. It archives every active change in name order and
-   stops at the first failure. On failure, report its output and stop: an archive that fails is
-   a spec problem for its change, not something to fix in the archive PR.
+   stops at the first failure. On failure, report its output and stop. When it says that this
+   checkout can't be archived as it is (a symbolic link, a submodule, an `OpenSpec/` folder), the
+   default branch has to be fixed first, in a PR of its own. Any other archive that fails is a
+   spec problem for its change. Neither is something to fix in the archive PR.
 5. Check that the archive is all that changed, right before staging:
    `git status --porcelain -uall` must list only paths under `openspec/`, and
    `git status --porcelain --ignored -uall -- openspec` only what the archive wrote: the
@@ -108,7 +110,9 @@ If the command fails, the settings are invalid: report its message and don't mer
    `bash scripts/sdd/sdd-archive.sh verify --base '<default>' --result HEAD`. It must end with
    `archive-mechanical: success`. A failure naming a stale pin means two changes edited the same
    requirement: the second one's delta was written against older text. Don't hand-merge it in
-   the archive PR silently; report it, because that PR then needs the owner's review.
+   the archive PR silently; report it, because that PR then needs the owner's review. A failure
+   saying that the base can't be archived as it is is the default branch's, not this PR's: report
+   what it names, which must be fixed there first.
    Unfinished tasks don't fail it: each change with any gets a `- note: ` line. Never tick them
    in the archive PR, which must hold only `openspec archive` output; the change is archived as
    it merged.
@@ -218,7 +222,8 @@ Act on its last line, `archive-pr: <state>`:
   so anything that changes in the seconds after its last read is bypassed too; say in the report
   that it was used. It needs the "Bypass policies when completing pull requests" permission.
 - `refused`: report the `- ` lines above it. A failed verify means the PR isn't a mechanical
-  archive of the default branch: the owner reviews it. A failed or expired `sdd-checks` build,
+  archive of the default branch, or, when it says that the base can't be archived as it is, that
+  the default branch must be fixed first: the owner reviews it. A failed or expired `sdd-checks` build,
   a vote against, or another unmet policy (a linked work item, comments, a status) is the
   owner's to resolve; it is refused at once, since waiting won't meet it. A push
   to the PR's branch after it was verified is refused too: someone is still working on it, so

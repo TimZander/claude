@@ -97,6 +97,11 @@
 
 set -euo pipefail
 
+# git here must read this script's own repository, and its commits as they are: not what these
+# name, nor what a refs/replace/ entry shows. The same as cleanEnv() in sdd-archive.mjs.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CONFIG
+export GIT_NO_REPLACE_OBJECTS=1
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AZURE="$SCRIPT_DIR/sdd-azure.mjs"
 PAGE=1000
@@ -514,7 +519,7 @@ fi
 # and verify's exit status says the same: a success line from a run that exited 1 isn't one.
 verdict="$(printf '%s\n' "$verify_out" | awk 'NF { before = last; last = $0 } END { print before; print last }')"
 if [ $verify_status -ne 0 ] || [ "$verdict" != "$(printf -- '- compared base %s with result %s\narchive-mechanical: success' "$TIP" "$VERIFIED")" ]; then
-    say "verify did not pass: this is not a mechanical archive of $DEFAULT. Report the lines above and leave the PR to its owner"
+    say "verify did not pass: this is not a mechanical archive of $DEFAULT, or $DEFAULT can't be archived as it is. Report the lines above and leave the PR to its owner"
     finish refused
 fi
 

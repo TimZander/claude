@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { captured, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { gateProblems, linesOf, neutralise, rename, run, shown } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
+const { cleanEnv, gateProblems, linesOf, neutralise, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
 
 /** Text as sdd-archive.mjs handles it: one character per byte. @param {string} s */
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
@@ -31,6 +31,76 @@ function failing(code, failures) {
     wait: () => { calls.waits++ },
   }
 }
+
+test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
+  // Arrange
+  const onWindows = process.platform === 'win32'
+  const unwanted = ['GIT_CONFIG', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']
+  const before = { ...process.env }
+  t.after(() => {
+    Object.keys(process.env).filter(x => !(x in before)).forEach(x => { delete process.env[x] })
+    Object.assign(process.env, before)
+  })
+  // Windows keeps the case a name was first set with, and git finds it in any case.
+  for (const name of unwanted) {
+    delete process.env[name]
+    process.env[onWindows ? name.toLowerCase() : name] = 'elsewhere'
+  }
+  process.env.SDD_TEST_KEPT = 'kept'
+
+  // Act
+  const env = cleanEnv()
+
+  // Assert
+  assert.deepEqual(Object.keys(env).filter(x => unwanted.includes(x.toUpperCase())), [])
+  assert.equal(env.SDD_TEST_KEPT, 'kept')
+  assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1')
+  assert.equal(env.GIT_LFS_SKIP_SMUDGE, '1')
+})
+
+test('withoutFilters_DottedName_TurnsOffEveryCommandOfIt', () => {
+  // Arrange
+  const settings = 'filter.a.b.clean\0filter.a.b.required\0'
+
+  // Act
+  const args = withoutFilters(settings)
+
+  // Assert
+  assert.deepEqual(args, ['-c', 'filter.a.b.clean=', '-c', 'filter.a.b.smudge=', '-c', 'filter.a.b.process=', '-c', 'filter.a.b.required=false'])
+})
+
+test('withoutFilters_NoFilters_AddsNothing', () => {
+  // Arrange
+  const settings = ''
+
+  // Act
+  const args = withoutFilters(settings)
+
+  // Assert
+  assert.deepEqual(args, [])
+})
+
+test('withoutFilters_NameOutsideAscii_IsPassedAsText', () => {
+  // Arrange
+  const settings = bytes('filter.caf\u00e9.clean\0')
+
+  // Act
+  const [, first] = withoutFilters(settings)
+
+  // Assert
+  assert.equal(first, 'filter.caf\u00e9.clean=')
+})
+
+test('withoutFilters_NameGitCannotBeGiven_Throws', () => {
+  // Arrange
+  const names = ['a=b', 'caf\u00e9']
+
+  // Act
+  const acts = names.map(x => () => withoutFilters(`filter.${x}.clean\0`))
+
+  // Assert
+  acts.forEach(x => assert.throws(x, /can't be turned off/))
+})
 
 test('run_BadCommandLine_PrintsUsageAndNoVerdict', async () => {
   // Arrange
@@ -219,21 +289,19 @@ test('gateProblems_MixedOutput_QuotesWhatIsNotAProblemLine', () => {
   const output = '- x: stale pin\n\n  \nsdd-specs: no parser\narchive-mechanical: success\n'
 
   // Act
-  const lines = gateProblems('x', output)
+  const lines = gateProblems(output)
 
   // Assert
   assert.deepEqual(lines, ['- x: stale pin', '- no parser', '  | archive-mechanical: success'])
 })
 
-test('gateProblems_NoProblemLine_StillGivesAReason', () => {
+test('gateProblems_NoProblemLine_IsNoVerdict', () => {
   // Arrange
-  const trace = 'TypeError: boom\n'
+  const outputs = ['', 'TypeError: boom\n', '- note: x: 1 of 2 tasks not done\n']
 
   // Act
-  const silent = gateProblems('x', '')
-  const crashed = gateProblems('x', trace)
+  const problems = outputs.map(x => gateProblems(x))
 
   // Assert
-  assert.deepEqual(silent, ['- the base-pin gate failed for x'])
-  assert.deepEqual(crashed, ['- the base-pin gate failed for x', '  | TypeError: boom'])
+  assert.deepEqual(problems, outputs.map(() => null))
 })

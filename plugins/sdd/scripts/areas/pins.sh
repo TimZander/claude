@@ -96,11 +96,96 @@ grep -qF -- '+The site SHALL show a top menu.' "$TMP_ROOT/diff.md" || { cat "$TM
 grep -qF -- '+++ b/openspec/specs/nav/spec.md' "$TMP_ROOT/diff.md" || fail "diff paths not labelled openspec/specs"
 pass "a change PR passes requirements-through-change and gets a main-spec diff"
 
+# The same diff from a sparse checkout without the main specs, with GIT_DIR naming no repository.
+sparse_checkout "$rp" openspec/specs/nav
+expect_exit 0 env GIT_DIR="$(node_path "$TMP_ROOT/no-such-repo")" node "$SPECS" spec-diff -C "$rp" --base main --result HEAD --out "$TMP_ROOT/diff-sparse.md"
+cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-sparse.md" || { cat "$TMP_ROOT/diff-sparse.md"; fail "spec-diff differs from a sparse checkout"; }
+whole_checkout "$rp"
+pass "spec-diff reads the whole revision, whatever GIT_DIR or a sparse checkout says"
+
+# A link under a folder that differs from openspec/ in case only: neither check runs the CLI there.
+rp_branch="$(git -C "$rp" symbolic-ref --short HEAD)"
+blob="$(printf '%s' "$(node_path "$TMP_ROOT/elsewhere")" | git -C "$rp" hash-object -w --stdin)"
+git -C "$rp" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/nav"
+git -C "$rp" commit -q -m "other case" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
+for args in "requirements" "spec-diff --out $(node_path "$TMP_ROOT/diff-case.md")"; do
+    # shellcheck disable=SC2086 # the command and its option
+    expect_exit 1 node "$SPECS" $args -C "$rp" --base main --result "$cased"
+    grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$args: a link under OpenSpec/ not refused"; }
+done
+# A plain file there is refused too: on a disk that ignores case it is a main spec, added without a change.
+git -C "$rp" update-index --add --cacheinfo "100644,$blob,OpenSpec/specs/sneaky/spec.md"
+git -C "$rp" commit -q -m "plain" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$cased"
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a file under OpenSpec/ not refused"; }
+# Also in a repository with no active change, where nothing else in the PR is under openspec/.
+git -C "$rp" checkout -q -f --detach main
+git -C "$rp" update-index --add --cacheinfo "100644,$blob,OpenSpec/specs/sneaky/spec.md"
+git -C "$rp" commit -q -m "only the other spelling"
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a PR with only OpenSpec/ not refused"; }
+# Below openspec/ too: no check reads a main spec there.
+for path in openspec/Specs/evil/spec.md openspec/specs/nav/SPEC.md; do
+    git -C "$rp" checkout -q -f --detach main
+    git -C "$rp" update-index --add --cacheinfo "100644,$blob,$path"
+    git -C "$rp" commit -q -m "other case below"
+    expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
+    grep -q '^- another spelling of ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$path not refused"; }
+done
+# Two names that differ in bytes only read as one, and the second's text hid what the first adds.
+# Made as objects: not every disk takes such names.
+same_text="$(node -e '
+  const [repo] = process.argv.slice(1)
+  const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input })
+  const blob = x => git(["hash-object", "-w", "--stdin"], x).toString().trim()
+  const spec = x => git(["mktree"], `100644 blob ${blob(x)}\tspec.md\n`).toString().trim()
+  const put = (tree, name, id) => git(["mktree", "-z"], Buffer.concat([
+    ...git(["ls-tree", "-z", tree]).toString("latin1").split("\0").filter(x => x !== "" && !x.endsWith(`\t${name}`)).map(x => Buffer.from(`${x}\0`, "latin1")),
+    Buffer.from(`040000 tree ${id}\t`), Buffer.from(name, "latin1"), Buffer.from("\0")])).toString().trim()
+  let specs = put("main:openspec/specs", "nav\xef\xbf\xbd", spec("### Requirement: EVIL\nThe site SHALL x.\n"))
+  specs = put(specs, "nav\xff", spec("nothing here\n"))
+  const top = put("main", "openspec", put("main:openspec", "specs", specs))
+  console.log(git(["commit-tree", "-p", "main", "-m", "same text", top]).toString().trim())
+' "$(node_path "$rp")")"
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$same_text"
+grep -q '^- two names that read the same: ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "two names that read the same not refused"; }
+# What the base already has is no reason to refuse a PR that touches nothing there.
+git -C "$rp" checkout -q -f --detach main
+git -C "$rp" update-index --add --cacheinfo "120000,$blob,openspec/specs/old-link"
+git -C "$rp" commit -q -m "a link from before" && linked_base="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard
+echo code > "$rp/code.txt" && git -C "$rp" add code.txt && git -C "$rp" commit -q -m "only code"
+expect_exit 0 node "$SPECS" requirements -C "$rp" --base "$linked_base" --result HEAD
+git -C "$rp" checkout -q -f "$rp_branch"
+# A main spec added in a top folder that is out of git's order, and a change there without pins.
+mkdir -p "$rp/openspec/changes/unpinned/specs/nav" && echo x > "$rp/openspec/changes/unpinned/proposal.md"
+cp "$rp/openspec/changes/a-menu/specs/nav/spec.md" "$rp/openspec/changes/unpinned/specs/nav/spec.md"
+git -C "$rp" add -A && git -C "$rp" commit -q -m unpinned
+forged="$(malformed_commit "$rp" HEAD unsorted x x)"
+git -C "$rp" reset -q --hard HEAD~1
+expect_exit 1 node "$SPECS" check -C "$rp" --rev "$forged"
+grep -q '^- unpinned: no base-pins.json' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "missing pins not seen in an unsorted commit"; }
+for how in twice slash unsorted; do
+    expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$(malformed_commit "$rp" HEAD "$how" nav other)"
+    grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not refused"; }
+done
+pass "requirements and spec-diff refuse other spellings of openspec/, and malformed commits"
+
 git -C "$rp" checkout -q -b direct
 sed -i.bak 's/show a footer/show a big footer/' "$rp/openspec/specs/nav/spec.md" && rm "$rp/openspec/specs/nav/spec.md.bak"
 git -C "$rp" commit -q -am direct
 expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
 grep -qx -- '- nav / NAV-2 Footer: edited without a change' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "direct edit not reported"; }
+# Nor do a refs/replace/ entry, GIT_WORK_TREE or a hook's index change what it reads or writes.
+git -C "$rp" replace direct change-a
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result direct
+git -C "$rp" replace -d direct >/dev/null
+git -C "$rp" ls-files -s > "$TMP_ROOT/rp-index"
+cp "$rp/.git/index" "$TMP_ROOT/hook-index" && cp "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before"
+expect_exit 0 env GIT_WORK_TREE="$(node_path "$TMP_ROOT")" GIT_INDEX_FILE="$(node_path "$TMP_ROOT/hook-index")" \
+    node "$SPECS" spec-diff -C "$rp" --base main --result change-a --out "$TMP_ROOT/diff-env.md"
+cmp -s "$TMP_ROOT/diff.md" "$TMP_ROOT/diff-env.md" || { cat "$TMP_ROOT/diff-env.md"; fail "spec-diff differs with GIT_WORK_TREE and GIT_INDEX_FILE set"; }
+cmp -s "$TMP_ROOT/hook-index" "$TMP_ROOT/hook-index.before" || fail "spec-diff wrote to the index GIT_INDEX_FILE names"
+git -C "$rp" ls-files -s | cmp -s - "$TMP_ROOT/rp-index" || fail "spec-diff changed the user's index"
 git -C "$rp" checkout -q change-a && git -C "$rp" branch -qD direct
 pass "requirements-through-change fails a direct edit of a main spec"
 
