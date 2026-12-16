@@ -2,7 +2,7 @@
 # Smoke test for handoff.sh: usage errors, note naming and the local exclude, open's order
 # and next actions, the state facts, commit's refusals and push, remote, and drop for a local
 # note, a pushed one, an unpushed one, and one on main; relay's refusals (after a fetch), its clone URL
-# and what it reports left behind; allowed's trust in the default branch's allow rules only. Uses real git repos with a bare origin, offline.
+# and what it reports left behind; elsewhere's notes in other worktrees; allowed's trust in the default branch's allow rules only. Uses real git repos with a bare origin, offline.
 #
 #   bash plugins/handoff/scripts/test_handoff.sh
 
@@ -230,6 +230,51 @@ out="$(CLAUDE_CODE_REMOTE= bash "$H" state -C "$r")"
 printf '%s\n' "$out" | grep -qx "  $r/wts/x ?" || { echo "$out"; fail "state gave a broken worktree the enclosing repository's sha"; }
 rm -rf "$r/wts" && git -C "$r" worktree prune
 pass "relay refuses outside the cloud, on main, and with unsaved work, and reports what stays behind"
+
+# --- elsewhere: notes in the repository's other worktrees ------------------------------------
+r="$(fresh_repo)"
+expect_exit 2 bash "$H" elsewhere -C "$r" extra
+[ -z "$(bash "$H" elsewhere -C "$r")" ] || fail "elsewhere with no other worktree"
+lw="$TMP_ROOT/linked tree.$RANDOM"
+git -C "$r" worktree add -q -b side "$lw" 2>/dev/null
+[ -z "$(bash "$H" elsewhere -C "$lw")" ] || fail "elsewhere with no notes anywhere"
+mkdir -p "$r/docs/handoffs" "$lw/docs/handoffs"
+printf '## Next action\nMain old\n' > "$r/docs/handoffs/2026-05-01.md"
+printf '## Next action\nMain new\n' > "$r/docs/handoffs/2026-05-01-2.md"
+echo x > "$r/docs/handoffs/README.md"
+want="$(printf '%s\tmain\tdocs/handoffs/2026-05-01-2.md\tMain new\n%s\tmain\tdocs/handoffs/2026-05-01.md\tMain old' "$r" "$r")"
+got="$(bash "$H" elsewhere -C "$lw")"
+[ "$got" = "$want" ] || { echo "$got"; fail "elsewhere from a linked worktree did not list the main checkout's notes"; }
+[ -z "$(bash "$H" open -C "$lw")" ] || fail "open listed another worktree's note"
+[ -z "$(bash "$H" elsewhere -C "$r")" ] || fail "elsewhere listed this checkout's own notes"
+# The reverse, with a space in the linked worktree's path.
+printf '## Next action\nSide\n' > "$lw/docs/handoffs/2026-05-02.md"
+got="$(bash "$H" elsewhere -C "$r")"
+[ "$got" = "$(printf '%s\tside\tdocs/handoffs/2026-05-02.md\tSide' "$lw")" ] \
+    || { echo "$got"; fail "elsewhere from the main checkout did not list the linked worktree's note"; }
+git -C "$lw" checkout -q --detach
+got="$(bash "$H" elsewhere -C "$r" | cut -f 2)"
+[ "$got" = "(detached at $(git -C "$lw" rev-parse --short HEAD))" ] || fail "elsewhere on a detached HEAD: $got"
+# A worktree that lost its .git file, nested in the main checkout: its note still shows, without
+# the enclosing repository's branch.
+git -C "$r" worktree add -q -b nested "$r/wts/x" 2>/dev/null && rm -f "$r/wts/x/.git"
+mkdir -p "$r/wts/x/docs/handoffs" && cp "$lw/docs/handoffs/2026-05-02.md" "$r/wts/x/docs/handoffs/"
+got="$(bash "$H" elsewhere -C "$r" | grep -F "$r/wts/x" | cut -f 2)"
+[ "$got" = "?" ] || fail "elsewhere gave a broken worktree the branch: $got"
+rm -rf "$r/wts"
+# drop and new act on the worktree -C names, wherever they run from.
+(cd "$r" && bash "$H" drop -C "$lw" docs/handoffs/2026-05-02.md >/dev/null) || fail "drop in another worktree"
+[ ! -e "$lw/docs/handoffs/2026-05-02.md" ] || fail "drop -C left the other worktree's note"
+[ -e "$r/docs/handoffs/2026-05-01.md" ] || fail "drop -C deleted this checkout's note"
+rmdir "$lw/docs/handoffs"
+(cd "$r" && bash "$H" new -C "$lw" >/dev/null)
+[ -d "$lw/docs/handoffs" ] || fail "new -C did not prepare the other worktree"
+# Worktrees whose folder is gone, still registered with git (wts/x above is one too).
+rm -rf "$lw"
+git -C "$r" worktree list | grep -qF "$lw" || fail "test setup: the removed worktree is not registered"
+got="$(bash "$H" elsewhere -C "$r")" || fail "elsewhere failed on a removed worktree folder"
+[ -z "$got" ] || { echo "$got"; fail "elsewhere listed something for a removed worktree folder"; }
+pass "elsewhere lists other worktrees' notes with their branch, both ways, and skips removed ones"
 
 # --- allowed: only the default branch's allow rules, only plain commands ---------------------
 r="$(fresh_repo)"

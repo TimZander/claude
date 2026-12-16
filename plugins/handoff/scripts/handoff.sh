@@ -5,6 +5,9 @@
 # the base branch. The commands decide what to write; this script does the file and git
 # work, so it behaves the same on every run.
 #
+# Every subcommand acts on the checkout that holds <dir> (default: the current directory), and
+# on that worktree alone: note paths are relative to its root. `-C` reaches another worktree.
+#
 #   bash handoff.sh state  [-C <dir>]
 #       Facts for a note's "Current state", one `key: value` line each: branch, upstream,
 #       ahead/behind, uncommitted files, stashes, other worktrees, and `cloud: yes|no`
@@ -19,6 +22,13 @@
 #       Lists the notes waiting to be picked up, newest first: `<note>\t<next action>` per
 #       line, the next action being the first line under the note's "## Next action".
 #       A note is open as long as its file exists. Prints nothing when there is none.
+#
+#   bash handoff.sh elsewhere [-C <dir>]
+#       Notes in the repository's other worktrees on this machine, which `open` doesn't list:
+#       `<worktree>\t<branch>\t<note>\t<next action>` per note, newest first within each
+#       worktree. The branch reads `(detached at <sha>)` on a detached HEAD, and `?` when the
+#       folder is no longer a checkout. Skips a worktree whose folder is gone. Read-only, and
+#       prints nothing when there is none.
 #
 #   bash handoff.sh remote [-C <dir>]
 #       Notes on other branches: fetches origin and prints `<branch>\t<note>\t<next action>`
@@ -144,13 +154,13 @@ ahead_behind() {
 # the first `git worktree list` shows (relay can run from a linked worktree), and never a bare
 # repository's own entry, which has no checkout.
 other_worktrees() {
-    local here wt
-    here="$(pwd -P)"
+    local wt
     git worktree list --porcelain \
         | awk '/^worktree / { p = substr($0, 10) } /^bare$/ { p = "" }
                /^$/ { if (p != "") print p; p = "" } END { if (p != "") print p }' \
         | while IFS= read -r wt; do
-            [ "$(cd "$wt" 2>/dev/null && pwd -P)" = "$here" ] || printf '%s\n' "$wt"
+            # -ef (the same folder) is built in: no process per worktree, which Git Bash starts slowly.
+            [ "$wt" -ef . ] || printf '%s\n' "$wt"
         done
 }
 
@@ -160,15 +170,39 @@ wt_sha() {
     if [ -e "$1/.git" ]; then git -C "$1" rev-parse --short HEAD 2>/dev/null || echo "?"; else echo "?"; fi
 }
 
+# A checkout's branch, or `(detached at <sha>)`.
+branch_of() {
+    git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null \
+        || echo "(detached at $(git -C "$1" rev-parse --short HEAD 2>/dev/null || echo none))"
+}
+
+# Whether the checkout at $1 may have notes. Starts no process, so it can be asked of every
+# worktree.
+has_notes() {
+    local f
+    for f in "$1/$DIR_REL"/[0-9]*.md; do
+        [ ! -e "$f" ] || return 0
+    done
+    return 1
+}
+
+# `<note>\t<next action>` per note in the checkout at $1, newest first.
+list_notes() {
+    has_notes "$1" || return 0
+    local f
+    ls -1 "$1/$DIR_REL" | newest_first | while IFS= read -r f; do
+        printf '%s/%s\t%s\n' "$DIR_REL" "$f" "$(next_action < "$1/$DIR_REL/$f")"
+    done
+}
+
 # Copies stdin with a prefix on each line, up to 20 lines, then says how many more there were.
 capped() {
     awk -v p="$1" 'NR <= 20 { print p $0 } END { if (NR > 20) printf "%s... and %d more\n", p, NR - 20 }'
 }
 
 cmd_state() {
-    local branch upstream counts status worktrees wt
-    branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "(detached at $(git rev-parse --short HEAD 2>/dev/null || echo none))")"
-    echo "branch: $branch"
+    local upstream counts status worktrees wt
+    echo "branch: $(branch_of .)"
     if upstream="$(upstream_of HEAD)"; then
         counts="$(ahead_behind "$upstream")"
         echo "upstream: $upstream"
@@ -205,10 +239,19 @@ cmd_new() {
 
 cmd_open() {
     [ $# -eq 0 ] || usage
-    [ -d "$DIR_REL" ] || return 0
-    local f
-    ls -1 "$DIR_REL" | newest_first | while IFS= read -r f; do
-        printf '%s/%s\t%s\n' "$DIR_REL" "$f" "$(next_action < "$DIR_REL/$f")"
+    list_notes .
+}
+
+cmd_elsewhere() {
+    [ $# -eq 0 ] || usage
+    local wt branch line
+    other_worktrees | while IFS= read -r wt; do
+        has_notes "$wt" || continue
+        # Without its .git, git would answer for whatever repository encloses the folder.
+        if [ -e "$wt/.git" ]; then branch="$(branch_of "$wt")"; else branch="?"; fi
+        list_notes "$wt" | while IFS= read -r line; do
+            printf '%s\t%s\t%s\n' "$wt" "$branch" "$line"
+        done
     done
 }
 
@@ -408,6 +451,7 @@ case "$cmd" in
     state) [ $# -eq 0 ] || usage; cmd_state ;;
     new) cmd_new "$@" ;;
     open) cmd_open "$@" ;;
+    elsewhere) cmd_elsewhere "$@" ;;
     remote) cmd_remote "$@" ;;
     commit) cmd_commit "$@" ;;
     relay) cmd_relay "$@" ;;

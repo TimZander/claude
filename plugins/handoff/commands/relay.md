@@ -32,7 +32,9 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
    still running, list them and stop: the user waits for them, or tells you to stop them. A dev
    server or watcher you started counts too: say it will die, and name it in the note.
 3. **Write the note.** Follow steps 1–5 of `handoff.md` (next to this file, in `commands/`),
-   with **$ARGUMENTS** as its arguments. Add a fifth section after **Decisions & gotchas**,
+   with **$ARGUMENTS** as its arguments, but always in this checkout, even when some of the work
+   is in another worktree: the new session clones this branch, and the note has to be on it.
+   Add a fifth section after **Decisions & gotchas**,
    because the new session starts from a fresh clone, on a new container:
 
    ```markdown

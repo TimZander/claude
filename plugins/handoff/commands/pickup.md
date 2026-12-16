@@ -20,16 +20,31 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
 
 ## Steps
 
-1. **Choose the note.** If **$ARGUMENTS** names one, use it. Otherwise run `<handoff> open`: one
-   `<note>\t<next action>` line per note in `docs/handoffs/`, newest first. Every note there is
-   waiting to be picked up. Take the first.
-   - Nothing printed: nothing to resume on this branch. A handoff committed in another session
-     lives on its work branch, so run `<handoff> remote`: one `<branch>\t<note>\t<next action>`
-     line per note on a remote branch. If it finds any, list them and ask which to resume;
-     check that branch out (keeping any local work safe) before going on. If it finds none,
-     there's nothing to resume: say so and stop.
-   - More than one note: name them all with their next actions, resume the newest, and say that
-     the others are still waiting (the user can delete one with `<handoff> drop <note>`).
+1. **Choose the note.** Run both of these:
+   - `<handoff> open`: one `<note>\t<next action>` line per note in this checkout's
+     `docs/handoffs/`, newest first. Every note there is waiting to be picked up.
+   - `<handoff> elsewhere`: one `<worktree>\t<branch>\t<note>\t<next action>` line per note in
+     the repository's other worktrees on this machine.
+
+   Then take the first case that fits:
+   - **$ARGUMENTS names a note**: use it if this checkout has it. If only another worktree has
+     it, treat it as a note elsewhere, below.
+   - **This checkout has a note**: take the first `open` printed. If there are more, name them
+     all with their next actions, and say that the others are still waiting (the user can delete
+     one with `<handoff> drop <note>`). Mention any notes elsewhere in one line, with their
+     worktrees.
+   - **Only other worktrees have notes**: never resume one from here silently, because its work,
+     its branch and its uncommitted files are in that worktree. List each with its worktree,
+     branch and next action, and stop: the user runs `/pickup` in a session opened in that
+     folder, or tells you to resume it from here. In that case work in that worktree: give every
+     `<handoff>` command below `-C "<worktree>"` right after its subcommand, read the note
+     under that folder, and make every edit and run every command there. If the user wants none
+     of them, go on to the next case.
+   - **No note on this machine**: a handoff committed in another session lives on its work
+     branch, so run `<handoff> remote`: one `<branch>\t<note>\t<next action>` line per note on a
+     remote branch. If it finds any, list them and ask which to resume; check that branch out
+     (keeping any local work safe) before going on. If it finds none, there's nothing to resume:
+     say so and stop.
 2. **Read the note's four sections**: Current state, Next action, Remaining work, Decisions &
    gotchas, and **Recreate the environment** when it has one (a `/handoff:relay` note, written
    for a new cloud session).

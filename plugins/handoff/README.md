@@ -24,6 +24,15 @@ It works the same in a terminal, the desktop app and a cloud session. In a cloud
 | `/handoff:relay [note]` | Cloud sessions only: writes and pushes a note, starts a new cloud session on the same branch that runs `/pickup` on it, and archives this one once the new session reports its pickup |
 | `/hh [note]`, `/hp [note]`, `/hr [note]` | Shortcuts for `/handoff`, `/pickup` and `/handoff:relay` |
 
+### Several worktrees
+
+A note belongs to the checkout that holds its work: `/handoff` writes it there, and `/pickup`
+resumes the notes of the checkout it runs in, so run `/pickup` from the same folder. `/pickup`
+also looks in the repository's other worktrees on this machine (`handoff.sh elsewhere`). It tells
+you where those notes are, with their branches and next actions, but doesn't resume one from
+the wrong folder unless you tell it to, because the branch and the uncommitted files are over
+there.
+
 ### Cloud sessions: relay instead of `/clear`
 
 In a cloud session, `/clear` starts a new transcript but keeps the old one, and a worker restart
@@ -86,9 +95,9 @@ A note is disposable task state, so it should never merge into `main` with the w
   needs nothing more: the file is still there. A cloud session's container is reclaimed after a
   period of inactivity, so there `/handoff` commits and pushes the note without asking. That commit
   holds only the note, goes on the current branch (never `main` or `master`), and is never
-  forced. A later session finds it with `/pickup`, which looks on remote branches when the
-  current one has none, and whose deletion is a commit of its own, pushed, so the branch stops
-  adding the note. On `main` (a PR that merged before pickup) the deletion is staged for the
+  forced. A later session finds it with `/pickup`, which looks on remote branches when no
+  checkout on the machine has one, and whose deletion is a commit of its own, pushed, so the
+  branch stops adding the note. On `main` (a PR that merged before pickup) the deletion is staged for the
   next work branch's first commit, since the script never commits there.
 - **Guarded at PR time.** `/craft-pr` stops if the branch still adds a note under
   `docs/handoffs/`, so one that was never picked up can't slip into a PR.
@@ -100,8 +109,8 @@ Outside a cloud session nothing is committed unless you ask. An older version ke
 
 - `commands/handoff.md`, `commands/pickup.md`, `commands/relay.md`: the commands;
   `commands/hh.md`, `commands/hp.md` and `commands/hr.md` are shortcuts that follow them.
-- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `open`, `remote`, `commit`,
-  `relay`, `drop` (see its header).
+- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `open`, `elsewhere`,
+  `remote`, `commit`, `relay`, `allowed`, `drop` (see its header).
 
 ## Tests
 

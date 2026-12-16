@@ -30,6 +30,12 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
 
 ## Steps
 
+The note belongs in the checkout that holds the work, because `/pickup` resumes the notes of the
+checkout it runs in. If this session's work is in another worktree than the current directory,
+give every `<handoff>` command below `-C "<worktree>"` right after its subcommand
+(`<handoff> new -C "<worktree>"`). Note paths are relative to that worktree's root, so write the
+note at `<worktree>/docs/handoffs/…`, not under the current directory.
+
 1. **Gather the facts.** Run `<handoff> state`. It reports the branch, its upstream and how far
    ahead or behind it is, uncommitted files, stashes, other worktrees, and whether this is a
    cloud session.
@@ -66,7 +72,12 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
    you created, and work that exists only on this machine (uncommitted changes, unpushed commits,
    a branch with no upstream, stashes).
 5. **Clear out what it replaces.** Run `<handoff> open`. If an older note there is for the same
-   work, this note replaces it: delete it with `<handoff> drop <old note>`.
+   work, this note replaces it: delete it with `<handoff> drop <old note>`. Run
+   `<handoff> elsewhere` too: it lists the notes in the repository's other worktrees, as
+   `<worktree>\t<branch>\t<note>\t<next action>` lines. Those usually belong to other work, so
+   read one before deciding it is an older note for this work. If it is, delete it with
+   `<handoff> drop -C "<its worktree>" <old note>`; if you aren't sure, leave it and tell the
+   user.
 6. **Make it outlive the machine, when it has to.** A note you `/clear` past and `/pickup` right
    away needs no commit: the files are still there. A note that must outlast this machine does:
    resuming tomorrow, in another session, or from another computer. In a **cloud session**
@@ -80,7 +91,8 @@ It is `${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh`. If that path still reads liter
    up is still on the branch: `/craft-pr` refuses to describe a branch that adds one, and
    `<handoff> drop <note>` removes it.
 7. **Tell the user** the note's path, whether it was committed, and how to resume: `/clear`, then
-   `/pickup` or `/hp` (in a new session: check out the branch first). In a cloud session
+   `/pickup` or `/hp` (in a new session: check out the branch first). If the note is in another
+   worktree, give its full path and say to run `/pickup` from that folder. In a cloud session
    (`cloud: yes`), don't suggest `/clear`; warn against it instead: a worker restart after an
    idle spell can bring back the context from before a `/clear`, which doesn't remember its own
    later work. Give the safe ways on: `/handoff:relay` (`/hr`) to continue in a new session now,
