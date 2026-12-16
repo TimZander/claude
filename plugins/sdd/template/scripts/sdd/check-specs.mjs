@@ -22,7 +22,9 @@
 //
 // <rev> is read as data. The OpenSpec CLI always comes from <dir>'s own node_modules, never from
 // the checkout of <rev>, and a <rev> that tracks node_modules/ fails outright. CI relies on this
-// to check a PR without running its code.
+// to check a PR without running its code. A <rev> with symbolic links or submodules under
+// openspec/ fails too, before the CLI runs: `openspec archive` writes through a linked capability
+// folder, outside the checkout.
 //
 // Prints `spec-validate: <state>`, `archived-specs: <state>` and `base-pins: <state>`, then as
 // its last line `spec-checks: success|failure`. Pins are checked only when they are on
@@ -40,6 +42,7 @@ import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { neutralise, run as sddArchive, scratchFolder } from './sdd-archive.mjs'
+import { specialEntries, treeEntries } from './sdd-config.mjs'
 
 /**
  * @typedef {{ dir: string, rev: string, worktree: boolean, archive: boolean }} Options
@@ -342,8 +345,18 @@ async function check(opts, scratch) {
   if (!existsSync(cliFile)) {
     throw new InternalError(NOT_INSTALLED)
   }
-  if (await git(root, `cannot list the files of ${rev}`, ['ls-tree', '--name-only', '--end-of-options', commit, 'node_modules']) !== '') {
-    say(`- ${oneLine(rev)} tracks node_modules/: refusing to check it`)
+  const unlisted = `cannot list the files of ${rev}`
+  const refusals = []
+  if (await git(root, unlisted, ['ls-tree', '--name-only', '--end-of-options', commit, 'node_modules']) !== '') {
+    refusals.push(`- ${oneLine(rev)} tracks node_modules/: refusing to check it`)
+  }
+  const special = specialEntries(treeEntries(await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit, '--', 'openspec'])))
+  if (special.length > 0) {
+    refusals.push(`- ${oneLine(rev)} has symbolic links or submodules under openspec/: refusing to check it`)
+    refusals.push(...special.map(x => `- symbolic link or submodule: ${oneLine(text(x))}`))
+  }
+  if (refusals.length > 0) {
+    refusals.forEach(x => say(x))
     for (const name of ['spec-validate', 'archived-specs', 'base-pins']) {
       verdict(name, false)
     }

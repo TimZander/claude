@@ -6,7 +6,34 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { run, archivedChangeName } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
+const { run, archivedChangeName, specialEntries, treeEntries } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
+
+test('specialEntries_LinksAndSubmodules_AreTheOnlyOnesListed', () => {
+  // Arrange
+  const listing = [
+    '160000 commit a1\topenspec/specs/sub',
+    '100644 blob a2\topenspec/specs/nav/spec.md',
+    '100755 blob a3\topenspec/run.sh',
+    '120000 blob a4\topenspec/specs/a\tb\nc',
+  ].map(x => `${x}\0`).join('')
+
+  // Act
+  const special = specialEntries(treeEntries(listing))
+
+  // Assert
+  assert.deepEqual(special, ['openspec/specs/a\tb\nc', 'openspec/specs/sub'])
+})
+
+test('specialEntries_EmptyListing_ListsNothing', () => {
+  // Arrange
+  const listing = ''
+
+  // Act
+  const special = specialEntries(treeEntries(listing))
+
+  // Assert
+  assert.deepEqual(special, [])
+})
 
 test('run_unknownCommand_exitsUsage', () => {
   // Arrange

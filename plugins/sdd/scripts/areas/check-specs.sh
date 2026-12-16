@@ -174,6 +174,39 @@ done
 cp "$TMP_ROOT/sdd-specs.mjs.real" "$rc/scripts/sdd/sdd-specs.mjs"
 pass "check-specs prints every verdict line, and fails when any one check does"
 
+# --- links under openspec/ ------------------------------------------------------------------------
+# `openspec archive` follows a capability folder that is a link, and writes spec.md where it points.
+# The link is made in the index, so this runs on Windows too, where git checks it out as a text file.
+linked="$TMP_ROOT/linked-capability"
+mkdir -p "$linked" && echo 'not in the checkout' > "$linked/spec.md"
+git -C "$rc" checkout -q -b linked-spec
+git -C "$rc" rm -rq openspec/specs/a-change 2>/dev/null || true
+blob="$(printf '%s' "$(node_path "$linked")" | git -C "$rc" hash-object -w --stdin)"
+git -C "$rc" update-index --add --cacheinfo "120000,$blob,openspec/specs/a-change"
+git -C "$rc" commit -q -m linked && git -C "$rc" reset -q --hard
+git -C "$rc" show HEAD:openspec/changes/a-change/specs/a-change/spec.md >/dev/null || fail "test setup: a-change doesn't write to the linked folder"
+for args in "" "--worktree" "--no-archive"; do
+    # shellcheck disable=SC2086 # no argument, or one
+    expect_exit 1 bash "$CS" -C "$rc" $args
+    [ "$(cat "$linked/spec.md")" = 'not in the checkout' ] || { cat "$TMP_ROOT/out"; fail "a linked capability folder: check-specs $args wrote outside its checkout"; }
+    ends "a linked capability folder, $args" '- symbolic link or submodule: openspec/specs/a-change' \
+        'spec-validate: failure' 'archived-specs: failure' 'base-pins: failure' 'spec-checks: failure'
+    ! grep -q '^  | ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a linked capability folder, $args: the CLI ran"; }
+done
+git -C "$rc" checkout -q -b submodule-spec index-check
+git -C "$rc" update-index --add --cacheinfo "160000,$(git -C "$rc" rev-parse HEAD),openspec/specs/sub"
+git -C "$rc" commit -q -m submodule
+expect_exit 1 bash "$CS" -C "$rc" --rev submodule-spec
+ends "a submodule" '- symbolic link or submodule: openspec/specs/sub' 'spec-checks: failure'
+# A link anywhere else is no reason to refuse.
+git -C "$rc" checkout -q -f -b other-link index-check
+git -C "$rc" update-index --add --cacheinfo "120000,$blob,docs-link"
+git -C "$rc" commit -q -m other-link
+expect_exit 0 bash "$CS" -C "$rc" --rev other-link
+ends "a link outside openspec/" 'spec-checks: success'
+git -C "$rc" checkout -q -f index-check
+pass "check-specs refuses links and submodules under openspec/, and writes nothing through them"
+
 # --- this checkout can't do the check: exit 3, the reason, a verdict -----------------------------
 mkdir -p "$TMP_ROOT/no-repo"
 expect_exit 3 env GIT_CEILING_DIRECTORIES="$(node_path "$TMP_ROOT")" node "$MJS" -C "$(node_path "$TMP_ROOT/no-repo")"
