@@ -16,10 +16,11 @@
 #     install-state.mjs, the one parser, reads at most 16 MiB a file and is stopped after 8
 #     seconds, so a branch can't stall a session start (Claude Code's own limit is 15 seconds);
 #   - change folder names are printed only when they are plain names, marked as names.
-# Besides its own scripts (this one, install-state.mjs under node) it runs only text tools
-# (head, tr, sed, grep, mktemp, sleep) and `git ls-files`, to tell whether node_modules is
-# committed. Installing is a person's decision (README, "Installing the pinned OpenSpec
-# CLI"); the lines below say how, as facts.
+# Besides its own scripts (this one, install-state.mjs under node) it runs only head, grep and
+# `git ls-files`, to tell whether node_modules is committed. Everything else is done in bash
+# itself: Git Bash on Windows can take a quarter of a second or more to start a process, or to
+# fork for a $(...) or a pipe, and this runs at every session start. Installing is a person's
+# decision (README, "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
 #
 # What it reports, for a spec-driven repository (.claude/sdd-workflow.md at the top of the git
 # checkout that holds the folder; for anything else it prints nothing):
@@ -42,10 +43,13 @@ case "$root" in
     /* | [A-Za-z]:[\\/]*) ;;
     *) root="$start/$root" ;;
 esac
-root="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd)" || exit 0
-here="$(CDPATH='' cd -- "$here" 2>/dev/null && pwd)" || exit 0
+CDPATH=''
+cd -- "$root" 2>/dev/null || exit 0
+root="$PWD"
+# $here may be relative too, to the caller's folder.
+cd -- "$start" 2>/dev/null && cd -- "$here" 2>/dev/null || exit 0
+here="$PWD"
 plugin="${here%/*}"
-cd "$here" || exit 0
 
 # A session opened in a subfolder: the repository is the nearest folder up with .git (a folder,
 # or a file in a linked worktree).
@@ -56,11 +60,9 @@ while [ ! -e "$root/.git" ]; do
 done
 [ -f "$root/.claude/sdd-workflow.md" ] || exit 0
 
-# The first <max> bytes of a regular file that isn't a symlink, NUL bytes dropped; nothing
-# (status 1) otherwise.
-read_small() {
-    [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    head -c "$2" -- "$1" 2>/dev/null | tr -d '\000'
+# A regular file that isn't a symlink: the only kind this reads from the checkout.
+regular() {
+    [ -f "$1" ] && [ ! -L "$1" ]
 }
 
 # Change names as sdd-archive.sh accepts them, at most 64 characters; others aren't echoed.
@@ -68,61 +70,67 @@ NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 # At most 9 digits a part, so the comparison below stays within the shell's integers.
 VERSION_RE='^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$'
 
-# Compares two x.y.z versions: prints -1, 0 or 1.
+# Compares two x.y.z versions: sets order to -1, 0 or 1.
 version_cmp() {
     local IFS=.
     # shellcheck disable=SC2206
     local a=($1) b=($2) i
     for i in 0 1 2; do
-        if [ "${a[$i]}" -lt "${b[$i]}" ]; then echo -1; return; fi
-        if [ "${a[$i]}" -gt "${b[$i]}" ]; then echo 1; return; fi
+        if [ "${a[$i]}" -lt "${b[$i]}" ]; then order=-1; return; fi
+        if [ "${a[$i]}" -gt "${b[$i]}" ]; then order=1; return; fi
     done
-    echo 0
+    order=0
 }
 
 echo "sdd: this repository uses spec-driven development (.claude/sdd-workflow.md)."
 
 # The version of sdd's files here, when it isn't the plugin's.
-have="$(read_small "$root/.claude/sdd-version" 64 | tr -d '\r\n')"
-want="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$plugin/.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
+# At most its first 64 characters, up to a NUL.
+have="" want=""
+if regular "$root/.claude/sdd-version"; then
+    IFS= read -r -d '' -n 64 have 2>/dev/null < "$root/.claude/sdd-version"
+    have="${have//[$'\r\n']/}"
+fi
+MANIFEST_RE='^ *"version": *"([^"]*)"'
+if [ -f "$plugin/.claude-plugin/plugin.json" ]; then
+    while IFS= read -r line; do
+        if [[ "$line" =~ $MANIFEST_RE ]]; then want="${BASH_REMATCH[1]}"; break; fi
+    done 2>/dev/null < "$plugin/.claude-plugin/plugin.json"
+fi
 if [[ "$want" =~ $VERSION_RE ]]; then
     if ! [[ "$have" =~ $VERSION_RE ]]; then
         echo "sdd: this repository's .claude/sdd-version is missing or unreadable; the plugin is $want. The owner re-runs /sdd:init on a branch to record it."
     else
-        case "$(version_cmp "$have" "$want")" in
+        version_cmp "$have" "$want"
+        case "$order" in
             -1) echo "sdd: this repository's sdd files are version $have and the plugin is $want; the owner updates them by re-running /sdd:init on a branch." ;;
             1)  echo "sdd: this repository's sdd files are version $have, newer than the plugin's $want; the plugin needs updating (/plugin update sdd). Re-running /sdd:init with this plugin would install older files." ;;
         esac
     fi
 fi
 
-# The pinned OpenSpec CLI: is it installed here, from this lock file? install-state.mjs writes
-# its one line to a file, not a pipe, so nothing it leaves behind can hold this hook open, and
-# is stopped after LIMIT seconds; the sleeper left behind holds no output and ends on its own.
+# The pinned OpenSpec CLI: is it installed here, from this lock file? install-state.mjs prints
+# its one line last, so a whole line means it succeeded. It is waited for LIMIT seconds, then
+# stopped. It writes to a pipe of its own, so even where it can't be stopped (macOS's bash 3.2
+# may not give its process id) it never holds this hook's output open; it ends on its own,
+# since it reads a bounded amount.
 LIMIT=8
 how="A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`."
 if ! command -v node >/dev/null 2>&1; then
     state=nonode
-elif ! result="$(mktemp 2>/dev/null)"; then
-    state="error"
 else
     began=$SECONDS
-    node "$here/install-state.mjs" "$root" >"$result" 2>/dev/null </dev/null &
-    pid=$!
-    (sleep "$LIMIT"; kill "$pid") >/dev/null 2>&1 </dev/null &
-    dog=$!
-    # Some shells (macOS's bash 3.2) report a killed job on stderr: the watchdog is disowned,
-    # and a stopped check's report goes nowhere.
-    disown 2>/dev/null
-    if { wait "$pid"; } 2>/dev/null; then
-        state="$(head -c 200 "$result" | head -n 1)"
-        [ -n "$state" ] || state="error"
-    else
+    exec 3< <(exec node "$here/install-state.mjs" "$root" 2>/dev/null </dev/null)
+    pid="${!:-}"
+    if ! IFS= read -r -t "$LIMIT" state <&3 || [ -z "$state" ]; then
         state="error"
+        # Bash 3.2's read gives the same status for a timeout as for no output.
+        if [ $((SECONDS - began)) -ge "$LIMIT" ]; then
+            state="slow"
+            [ -z "$pid" ] || kill "$pid" 2>/dev/null
+        fi
     fi
-    kill "$dog" 2>/dev/null
-    rm -f "$result"
-    [ $((SECONDS - began)) -lt "$LIMIT" ] || state="slow"
+    exec 3<&-
 fi
 file="${state#* }"
 case "$file" in
@@ -149,7 +157,7 @@ case "$state" in
         echo "sdd: the sdd plugin's install check (node $here/install-state.mjs) failed, so it isn't known whether the pinned OpenSpec CLI is installed; rerun that command with this repository's path to see why." ;;
 esac
 # node_modules committed to the branch: what is in it wasn't installed by npm at all.
-if [ -n "$(git -c core.fsmonitor=false -C "$root" ls-files -- node_modules 2>/dev/null | head -n 1)" ]; then
+if IFS= read -r -n 1 _ < <(exec git -c core.fsmonitor=false -C "$root" ls-files -- node_modules 2>/dev/null); then
     echo "sdd: node_modules is committed to this branch, so the OpenSpec in it is whatever the branch holds, not one npm installed; nothing in it should run until someone has read it."
 fi
 
@@ -180,7 +188,7 @@ elif [ $hidden -gt 0 ]; then
     echo "sdd: openspec/changes/ holds $hidden active change folder(s) whose names aren't shown (not valid change names)."
 fi
 
-if read_small "$root/CLAUDE.md" 1048576 | tr -d '\r' | grep -qiE '^[^a-z]*ADR detail: *learning'; then
+if regular "$root/CLAUDE.md" && head -c 1048576 -- "$root/CLAUDE.md" 2>/dev/null | grep -aqiE '^[^a-z]*ADR detail: *learning'; then
     echo "sdd: learning mode is on (ADR detail: learning): record decisions in full and add lessons."
 fi
 exit 0

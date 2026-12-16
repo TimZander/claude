@@ -67,7 +67,8 @@ with npm's install record, as `sdd-azure.mjs installed` does), with the install 
 from the folder and marked as folder names; and learning mode.
 
 It reads files and runs nothing from the checkout: no npm, nothing in `node_modules`, no script in
-`scripts/sdd/`, no OpenSpec; besides its own scripts it runs only text tools and `git ls-files`.
+`scripts/sdd/`, no OpenSpec; besides its own scripts it runs only `head`, `grep` and
+`git ls-files`.
 It reads only regular files, never through a symlink, and at most a fixed size (16 MiB for the
 JSON it parses), and its parser is stopped after 8 seconds, so a branch can't stall a session
 start; Claude Code's own limit is 15 seconds. It runs in bash (Git Bash on Windows), starting from
@@ -348,6 +349,18 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.7
+
+Update the plugin (`/plugin update sdd`). Only the session hook changes, and it ships with the
+plugin, so nothing in a repository does; `/sdd:init` only records the version. What changes:
+
+- **Sessions start faster on Windows.** Git Bash starts each process slowly, and the session hook
+  started 28 of them. It now starts 4: Node for the install check, `git ls-files`, `head` and
+  `grep`. On one busy Windows laptop with endpoint security it went from 10-18 seconds, at times
+  past the hook's 15-second limit, to 3-4. The report is the same, except that learning mode is
+  no longer seen in a `CLAUDE.md` saved as UTF-16, and text after a NUL byte in
+  `.claude/sdd-version` is ignored.
 
 ## Upgrading to 0.5.6
 
@@ -748,5 +761,5 @@ you changed rather than all of them; the `symlinks` area prints `skip:` there un
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
-there), `pins`, `usage`, `init`, `azure-init`, `settings`, `texts`, `installed`, `archive` and
-`verify`.
+there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
+`installed`, `archive` and `verify`.

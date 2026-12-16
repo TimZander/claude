@@ -10,8 +10,8 @@ name: test-sdd-scripts
 # scripts through bash.mjs there), check-specs, pins and usage (check-specs.mjs starts git and the
 # CLI natively there, and git gives C:/ index paths), init and azure-init (the
 # installer, its lock check and the per-host workflow doc), settings (the CI and TF_BUILD skip),
-# texts, and installed, archive and verify (sdd-archive.mjs starts git and the CLI natively
-# there). The other areas are too slow under Git Bash to run on every PR.
+# session-report (the hook runs in Git Bash there), texts, and installed, archive and verify
+# (sdd-archive.mjs starts git and the CLI natively there). The other areas are too slow under Git Bash to run on every PR.
 on:
   pull_request:
     paths:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, texts, installed, archive, verify]
+        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify]
     name: ${{ matrix.area }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15
