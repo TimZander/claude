@@ -3,6 +3,7 @@
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh verify
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+node_shim
 
 # sdd-archive.sh verify: a folder name from the PR can't issue a ##vso[ command either.
 rv="$(fresh_repo)"
@@ -28,6 +29,7 @@ mkdir -p "$rnc/openspec/changes/archive" && git -C "$rnc" mv openspec/changes/x 
 git -C "$rnc" commit -q -m arc
 expect_exit 3 bash "$rnc/scripts/sdd/sdd-archive.sh" verify -C "$rnc" --base main --result arc
 [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || fail "internal error without a verdict line"
+grep -q '^- reason: OpenSpec is not installed' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing OpenSpec not given as the reason"; }
 # A --base or --result that looks like an option is refused as not a commit, and writes nothing.
 for arg in --base --result; do
     other=--result; [ "$arg" = --result ] && other=--base
@@ -53,23 +55,18 @@ pass "verify renames the folder each archive added, not a look-alike"
 
 # A failing `git diff` is a failure, never "nothing changed outside openspec/" (fail-open under
 # pipefail with `| grep -v ... || true`, found in review).
-REAL_GIT="$(command -v git)" && export REAL_GIT
-vshim="$TMP_ROOT/verify-gitshim" && mkdir -p "$vshim"
-cat > "$vshim/git" <<'SHIM'
-#!/usr/bin/env bash
-# Fails only the diff that lists what the PR changed, as git does on a broken repository.
-case " $* " in
-    *" diff --no-renames --name-only "*) echo "fatal: shim" >&2; exit 128 ;;
-esac
-exec "$REAL_GIT" "$@"
-SHIM
-chmod +x "$vshim/git"
-expect_exit 3 env PATH="$vshim:$PATH" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='diff --no-renames --name-only' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
 grep -q 'failed, so what the PR changes outside openspec/ is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git diff not reported"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git diff passed verify"; }
+# Nor is a failing `git ls-tree` read as "no folders", which could end in not-an-archive-pr.
+for dir in openspec/changes/archive/ openspec/changes/; do
+    expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT="$dir" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+    grep -q "^- reason: git ls-tree [0-9a-f]* $dir failed, so what it holds is unknown" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git ls-tree of $dir not reported"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git ls-tree of $dir passed verify"; }
+done
 # And the same archive, with git working, still passes: the shim is what failed it.
 expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
-pass "verify fails, and doesn't pass, when git diff fails"
+pass "verify fails, and doesn't pass, when git diff or git ls-tree fails"
 
 # 0.4.3: verify compares what the PR holds, whatever .gitignore says. Here a .NET-style rule
 # ignores the files of a change named `packages`, which was force-added on the base.
@@ -136,37 +133,68 @@ grep -qxF -- '  | sdd-specs: cannot load the OpenSpec parsers' "$TMP_ROOT/out" |
 grep -q '^- reason: cannot re-run the archives in this checkout' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a crashed gate not called internal"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a crashed gate passed"; }
 
-# A checkout that can't do the reproduction (git or mv failing) exits 3 with the tool's own
-# words, and leaves no worktree or index.lock behind. Fakes on PATH fail one step each.
-fakegit="$TMP_ROOT/fakegit"; fakemv="$TMP_ROOT/fakemv"
-mkdir -p "$fakegit" "$fakemv"
-printf '#!/bin/sh\ncase " $* " in *" $SDD_FAKE_FAIL "*) echo "fatal: $SDD_FAKE_FAIL refused by the test" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$fakegit/git"
-printf '#!/bin/sh\necho "mv: refused by the test" >&2\nexit 1\n' > "$fakemv/mv"
-chmod +x "$fakegit/git" "$fakemv/mv"
+# A checkout that can't do the reproduction (git or the rename failing) exits 3 with the tool's
+# own words, and leaves no worktree, scratch folder or index.lock behind.
+tmp_empty="$TMP_ROOT/tmpdir" && mkdir -p "$tmp_empty"
 checkout_fails() { # reason line, quoted text, env assignments
     local reason="$1" quoted="$2"
     shift 2
-    expect_exit 3 env "$@" bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+    expect_exit 3 env TMPDIR="$tmp_empty" NODE_OPTIONS="$SHIM" "$@" bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
     grep -qxF -- "$reason" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no reason: $reason"; }
     grep -q "^  | .*$quoted" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the tool's error not quoted: $reason"; }
     grep -q '^- reason: cannot re-run the archives in this checkout' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "not called internal: $reason"; }
     [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "passed: $reason"; }
     [ "$(git -C "$rg" worktree list | wc -l | tr -d ' ')" = 1 ] || { git -C "$rg" worktree list; fail "a worktree left behind: $reason"; }
     ! find "$rg/.git" -name index.lock | grep -q . || fail "an index.lock left behind: $reason"
+    [ -z "$(ls -A "$tmp_empty")" ] || { ls -A "$tmp_empty"; fail "a scratch folder left behind: $reason"; }
 }
-checkout_fails '- cannot check out the base:' 'worktree refused by the test' PATH="$fakegit:$PATH" SDD_FAKE_FAIL=worktree
-checkout_fails '- cannot rename the archive folder of packages to 2026-03-04-packages:' 'mv: refused by the test' PATH="$fakemv:$PATH" STUB_DATE=2026-09-09
+checkout_fails '- cannot check out the base:' 'worktree refused by the test' SDD_FAKE_GIT=worktree
+checkout_fails '- cannot make a scratch directory:' 'ENOENT' TMPDIR="$TMP_ROOT/no-such-folder"
+checkout_fails '- the reproduction stopped:' 'open: refused by the test' SDD_FAKE_OPEN=1
+checkout_fails "- cannot read the result's openspec/:" 'refused by the test' SDD_FAKE_GIT="$(git -C "$rg" rev-parse HEAD):openspec" STUB_DATE=2026-03-04
+# Only the rename to the result's folder: the stub CLI makes its own, for another date.
+checkout_fails '- cannot rename the archive folder of packages to 2026-03-04-packages:' 'rename: refused by the test' SDD_FAKE_RENAME=2026-03-04-packages STUB_DATE=2026-09-09
+# An archive that was stopped says nothing about the PR. (Windows has no signals to die of.)
+on_windows || checkout_fails '- `openspec archive packages` did not start, or was stopped:' 'stopped by SIGKILL' STUB_ARCHIVE=die
 checkout_fails '- cannot stage the reproduced openspec/:' 'index.lock' STUB_LOCK_INDEX=1 STUB_DATE=2026-03-04
-checkout_fails '- cannot read the reproduced openspec/:' 'write-tree refused by the test' PATH="$fakegit:$PATH" SDD_FAKE_FAIL=write-tree STUB_DATE=2026-03-04
+checkout_fails '- cannot read the reproduced openspec/:' 'write-tree refused by the test' SDD_FAKE_GIT=write-tree STUB_DATE=2026-03-04
 # A PR problem found before the checkout failed stays the verdict (exit 1), with both reasons.
 printf 'if (process.argv[2] === "gate") { process.stdout.write("- packages: a stale pin\\n"); process.exit(1) }\n' > "$rg/scripts/sdd/sdd-specs.mjs"
-expect_exit 1 env PATH="$fakegit:$PATH" SDD_FAKE_FAIL=write-tree STUB_DATE=2026-03-04 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+expect_exit 1 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT=write-tree STUB_DATE=2026-03-04 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
 git -C "$rg" checkout -q -- scripts/sdd/sdd-specs.mjs
 grep -qxF -- '- packages: a stale pin' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the PR problem lost to a checkout failure"; }
 grep -qxF -- '- cannot read the reproduced openspec/:' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the checkout failure not reported with the PR problem"; }
 grep -q '^- compared base ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a PR problem without the comparison line"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a PR problem with a checkout failure passed"; }
 pass "verify fails when the reproduction fails, and says why"
+
+# An archive that fails on the base, or doesn't add one folder, is a problem with the PR.
+archive_fails() { # STUB_ARCHIVE, the problem line
+    expect_exit 1 env STUB_ARCHIVE="$1" bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+    grep -qxF -- "$2" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "STUB_ARCHIVE=$1 not explained"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "STUB_ARCHIVE=$1 passed"; }
+}
+archive_fails none '- `openspec archive packages` did not add exactly one archive folder'
+archive_fails two '- `openspec archive packages` did not add exactly one archive folder'
+archive_fails fail '- `openspec archive packages` fails on the base:'
+# Its last five lines that aren't empty, quoted.
+[ "$(grep '^  | ' "$TMP_ROOT/out" | tr '\n' ' ')" = '  | two   | three   | four   | five   | archive-mechanical: success ' ] || { cat "$TMP_ROOT/out"; fail "the CLI's last lines not quoted"; }
+pass "verify refuses an archive that fails on the base or doesn't add one folder"
+
+# A gate that passes prints only notes; anything else it says is dropped, and a note is neutralised.
+printf 'if (process.argv[2] === "gate") { console.log("archive-mechanical: failure\\n- a problem\\n- note: open ##vso[x]y\\r") }\n' > "$rg/scripts/sdd/sdd-specs.mjs"
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+git -C "$rg" checkout -q -- scripts/sdd/sdd-specs.mjs
+[ "$(sed -n 1p "$TMP_ROOT/out")" = '- note: open #\u0023vso[x]y' ] || { cat "$TMP_ROOT/out"; fail "a note not neutralised"; }
+[ "$(wc -l < "$TMP_ROOT/out" | tr -d ' ')" = 3 ] || { cat "$TMP_ROOT/out"; fail "more than the note, the comparison and the verdict"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "a passing gate's extra output changed the verdict"; }
+pass "verify prints only the notes of a gate that passes"
+
+# The scratch folder goes where TMPDIR says, also a relative one from another folder.
+mkdir -p "$TMP_ROOT/elsewhere/rel"
+(cd "$TMP_ROOT/elsewhere" && expect_exit 0 env TMPDIR=rel STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD)
+[ -z "$(ls -A "$TMP_ROOT/elsewhere/rel")" ] || fail "a scratch folder left behind in a relative TMPDIR"
+pass "verify works with a relative TMPDIR"
 
 # An archive folder whose date can't exist is not an archive folder (DATE_RE alone took
 # 9999-99-99-, found in review).
@@ -183,10 +211,61 @@ grep -qxF -- '- 2026-02-30-x is not a dated archive folder of a valid change nam
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "an impossible date's verdict"; }
 pass "verify refuses an archive folder whose date can't exist"
 
+# Archives of something other than one active change each, on branches of their own.
+refused() { # branch, the problem line; stages what the caller changed
+    git -C "$rd" add -A && git -C "$rd" commit -q -m "$1"
+    expect_exit 1 env STUB_DATE=2026-01-02 bash "$rd/scripts/sdd/sdd-archive.sh" verify -C "$rd" --base "$dbase" --result HEAD
+    grep -qxF -- "$2" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1 not explained"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "$1 passed"; }
+}
+git -C "$rd" checkout -q -b inactive "$dbase"
+mkdir -p "$rd/openspec/changes/archive/2026-01-02-ghost" && echo x > "$rd/openspec/changes/archive/2026-01-02-ghost/proposal.md"
+refused inactive '- 2026-01-02-ghost archives ghost, which is not an active change on the base'
+git -C "$rd" checkout -q -b twice "$dbase"
+mkdir -p "$rd/openspec/changes/archive" && cp -R "$rd/openspec/changes/x" "$rd/openspec/changes/archive/2026-01-02-x"
+git -C "$rd" mv openspec/changes/x openspec/changes/archive/2026-01-03-x
+refused twice '- x is archived more than once'
+# git would quote these names; they are shown readably, and can't start a line.
+git -C "$rd" checkout -q -b names "$dbase"
+mkdir -p "$rd/openspec/changes/archive/日" "$rd/docs" && echo x > "$rd/openspec/changes/archive/日/f" && echo x > "$rd/docs/日 1.md"
+refused names '- changed outside openspec/: "docs/日 1.md"'
+grep -qxF -- '- "日" is not a dated archive folder of a valid change name' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a non-ASCII folder name"; }
+pass "verify refuses a folder for no active change, a change archived twice, and odd names"
+
+# What may hold up a faithful archive, and doesn't: a change whose name starts with a date,
+# which OpenSpec keeps as the whole folder name, and a main spec with a name git quotes.
+# And what would pass for one: a submodule moved in the same PR while .gitmodules, or the git
+# settings, hide it from git diff (a fail-open, found in review).
+rs="$(fresh_repo)"; sub="$(fresh_repo)"
+mkdir -p "$rs/scripts" && cp -R "$T" "$rs/scripts/sdd" && install_stub "$rs" && echo node_modules > "$rs/.gitignore"
+add_change "$rs" 2026-01-01-plan
+echo "main" > "$rs/openspec/changes/2026-01-01-plan/specs/2026-01-01-plan/日.md"
+git -C "$rs" -c protocol.file.allow=always submodule add -q "$sub" sub
+git -C "$rs" config -f .gitmodules submodule.sub.ignore all
+git -C "$rs" add -A && git -C "$rs" commit -q -m base
+sbase="$(git -C "$rs" rev-parse HEAD)"
+STUB_DATE=2026-04-05 bash "$rs/scripts/sdd/sdd-archive.sh" run -C "$rs" >/dev/null
+mv "$rs/openspec/changes/archive/2026-04-05-2026-01-01-plan" "$rs/openspec/changes/archive/2026-01-01-plan"
+git -C "$rs" add -A && git -C "$rs" commit -q -m archive
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$rs/scripts/sdd/sdd-archive.sh" verify -C "$rs" --base "$sbase" --result HEAD
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "a dated change name and a non-ASCII spec"; }
+git -C "$sub" commit -q --allow-empty -m next
+git -C "$rs" update-index --cacheinfo "160000,$(git -C "$sub" rev-parse HEAD),sub" && git -C "$rs" commit -q -m "move sub"
+expect_exit 1 bash "$rs/scripts/sdd/sdd-archive.sh" verify -C "$rs" --base "$sbase" --result HEAD
+grep -qxF -- '- changed outside openspec/: sub' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a moved submodule not reported"; }
+git -C "$rs" config diff.ignoreSubmodules all
+expect_exit 1 bash "$rs/scripts/sdd/sdd-archive.sh" verify -C "$rs" --base "$sbase" --result HEAD
+# The repository's stricter name rule holds for verify too: it allows no dated change name.
+echo '{"sdd":{"changeNames":"lowercase"}}' > "$rs/package.json"
+expect_exit 1 bash "$rs/scripts/sdd/sdd-archive.sh" verify -C "$rs" --base "$sbase" --result HEAD~1
+grep -qF -- '- 2026-01-01-plan archives plan, which is not an active change on the base' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "verify without the lowercase rule"; }
+pass "verify accepts dated change names and non-ASCII specs, and sees a hidden submodule move"
+
 # A quote in the repository's path neither breaks reproduce's cleanup nor runs as code (its
 # paths were spliced into a RETURN trap string, found in review); and with GIT_INDEX_FILE set,
 # as a pre-commit hook sets it, verify never writes that index.
-rq="$TMP_ROOT/q'\$(touch pwned)'q"
+# Git Bash doesn't turn a /tmp/... argument with a quote in it into a Windows path.
+rq="$(node_path "$TMP_ROOT")/q'\$(touch pwned)'日q"
 git init -q -b main "$rq"
 git -C "$rq" config user.email test@example.com && git -C "$rq" config user.name Test
 mkdir -p "$rq/scripts" && cp -R "$T" "$rq/scripts/sdd" && install_stub "$rq" && echo node_modules > "$rq/.gitignore"
@@ -202,3 +281,75 @@ cp "$rq/.git/index" "$TMP_ROOT/user-index" && cp "$TMP_ROOT/user-index" "$TMP_RO
 [ "$(git -C "$rq" worktree list | wc -l | tr -d ' ')" = 1 ] || { git -C "$rq" worktree list; fail "reproduce's checkout left behind in a path with a quote"; }
 cmp -s "$TMP_ROOT/user-index" "$TMP_ROOT/user-index.before" || fail "verify wrote the index GIT_INDEX_FILE names"
 pass "verify cleans up in a path with a quote, and leaves GIT_INDEX_FILE's index alone"
+
+# The wrapper itself: verify ends with a verdict when the script it starts, or node, is missing.
+rw="$TMP_ROOT/wrapper" && mkdir -p "$rw" && cp "$T/sdd-archive.sh" "$rw/"
+expect_exit 3 bash "$rw/sdd-archive.sh" verify --base a --result b
+grep -q '^- reason: .*sdd-archive.mjs is missing' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-archive.mjs not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-archive.mjs without a verdict"; }
+cp "$T/sdd-archive.mjs" "$rw/"
+expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$BASH" "$rw/sdd-archive.sh" verify --base a --result b
+grep -qx -- '- reason: node is not installed' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing node not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "no node without a verdict"; }
+expect_exit 3 bash "$rw/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+grep -qx -- '- reason: cannot load sdd-config.mjs: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs without a verdict"; }
+# Node stopping before the script runs is this checkout failing (3), not the PR (1).
+node_stops() { # what is wrong; the command
+    local what="$1"
+    shift
+    expect_exit 3 "$@" verify -C "$rg" --base "$gbase" --result HEAD
+    grep -q '^- reason: node stopped with status ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$what not explained"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "$what without a verdict"; }
+}
+node_stops "a broken NODE_OPTIONS" env NODE_OPTIONS="--require=$(node_path "$TMP_ROOT")/no-such.cjs" bash "$rg/scripts/sdd/sdd-archive.sh"
+echo 'import {' > "$rw/sdd-archive.mjs"
+node_stops "a damaged sdd-archive.mjs" bash "$rw/sdd-archive.sh"
+# Without git, the reason is git, not the repository.
+expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$(command -v node)" "$(node_path "$T/sdd-archive.mjs")" verify --base HEAD --result HEAD
+grep -q '^- reason: cannot run git: ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing git not explained"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "no git without a verdict"; }
+pass "verify ends with a verdict when node, git or one of its files is missing or broken"
+
+# Output that is lost is no success; a reader that stops reading is no failure.
+if [ -e /dev/full ] && ! on_windows; then # Windows programs can write to Git Bash's.
+    lost=0
+    STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD >/dev/full 2>&1 || lost=$?
+    [ "$lost" = 3 ] || fail "verify on a full disk exited $lost"
+fi
+STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD 2>/dev/null | true
+[ "$(git -C "$rg" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "verify left its checkout behind when its reader went away"
+pass "verify fails when its output is lost, and cleans up when its reader goes away"
+
+# Stopped by a signal, it removes its scratch checkout and still prints a verdict. Windows has
+# no signals: a process that is stopped there never gets to clean up.
+if on_windows; then
+    echo "skip: verify stopped by a signal: Windows has none"
+    exit 0
+fi
+stopped() { # signal, exit status
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "$1: no verdict"; }
+    [ "$(grep -c '^archive-mechanical: ' "$TMP_ROOT/out")" = 1 ] || { cat "$TMP_ROOT/out"; fail "$1: more than one verdict"; }
+    [ "$(git -C "$rg" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "$1: its checkout left behind"
+}
+# The stub gate sends the signal to node, so it always lands in the middle of the reproduction.
+for s in SIGHUP:129 SIGINT:130 SIGTERM:143; do
+    printf 'if (process.argv[2] === "gate") { process.kill(process.ppid, "%s") }\n' "${s%:*}" > "$rg/scripts/sdd/sdd-specs.mjs"
+    expect_exit "${s#*:}" bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+    stopped "${s%:*} to node"
+done
+# Sent to sdd-archive.sh itself, it reaches node, and the wrapper waits for the cleanup.
+printf 'if (process.argv[2] === "gate") { require("fs").writeFileSync(process.env.GATE_MARK, ""); setTimeout(() => {}, 1500) }\n' | sed 's/require("fs")/(await import("node:fs"))/' > "$rg/scripts/sdd/sdd-specs.mjs"
+GATE_MARK="$TMP_ROOT/gate-mark" bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD > "$TMP_ROOT/out" 2>&1 &
+pid=$!
+tries=0
+until [ -e "$TMP_ROOT/gate-mark" ]; do
+    tries=$((tries + 1)); [ "$tries" -le 100 ] || fail "test setup: the gate never ran"
+    sleep 0.1
+done
+kill -TERM "$pid"
+got=0; wait "$pid" || got=$?
+[ "$got" = 143 ] || { cat "$TMP_ROOT/out"; fail "SIGTERM to sdd-archive.sh exited $got"; }
+stopped "SIGTERM to sdd-archive.sh"
+git -C "$rg" checkout -q -- scripts/sdd/sdd-specs.mjs
+pass "verify cleans up and fails when a signal stops it"

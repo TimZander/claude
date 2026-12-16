@@ -177,7 +177,7 @@ printf '%s\n' "$(hook_out "$r")" | grep -q '^sdd: learning mode is on' || fail "
 cp "$TMP_ROOT/claude-md" "$r/CLAUDE.md"
 
 # How many processes the hook starts: Git Bash on Windows starts them slowly, and this runs at
-# every session start (28 until sdd 0.5.4). Every fork shows up in the kernel's count of them, so
+# every session start (28 until sdd 0.5.7). Every fork shows up in the kernel's count of them, so
 # the lowest of a few runs is the hook's own, plus the bash and the one fork that start it.
 if [ -r /proc/sys/kernel/ns_last_pid ]; then
     MAX_PROCESSES=8

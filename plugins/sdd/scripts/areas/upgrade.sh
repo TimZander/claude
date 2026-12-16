@@ -24,7 +24,8 @@ else
       s.hooks = { SessionStart: [{ hooks: [{ type: "command", command: "bash \"$CLAUDE_PROJECT_DIR/scripts/sdd/session-start.sh\"" }] }] }
       fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n")
       const pf = process.argv[1] + "/package.json", p = JSON.parse(fs.readFileSync(pf, "utf8"))
-      for (const k of ["openspec", "spec:validate", "spec:check"]) { p.scripts[k] = p.scripts[k].replace("node scripts/sdd/bash.mjs ", "bash ") }
+      for (const k of ["openspec", "spec:validate"]) { p.scripts[k] = p.scripts[k].replace("node scripts/sdd/bash.mjs ", "bash ") }
+      p.scripts["spec:check"] = "bash scripts/sdd/check-specs.sh"
       p.scripts.prepare = "node scripts/sdd/setup-agent-skills.mjs"
       delete p.engines; delete p.overrides
       fs.writeFileSync(pf, JSON.stringify(p, null, 2) + "\n")
@@ -40,18 +41,20 @@ printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
 # Only plugin-owned files change: CLAUDE.md, .gitignore and the GitHub workflow don't (the
 # workflow doc is plugin-owned, and 0.5.1 filters it per host), and package.json only where
-# 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.1 removes the prepare script sdd wrote,
+# 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.5 moves spec:check to check-specs.mjs, 0.5.1 removes the prepare script sdd wrote,
 # and engines.node and the cross-spawn override under OpenSpec are added. 0.5.1 always changes
 # package.json, so the check always runs.
 git -C "$ru" diff --quiet -- package.json && fail "the upgrade left package.json as it was: 0.5.1 adds engines.node"
 git -C "$ru" show HEAD:package.json > "$TMP_ROOT/ru-before.json"
 node -e '
   const [before, after] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8")))
-  const moved = { openspec: "scripts/sdd/openspec.sh", "spec:validate": "scripts/sdd/openspec.sh validate --all --strict", "spec:check": "scripts/sdd/check-specs.sh" }
+  const moved = { openspec: "scripts/sdd/openspec.sh", "spec:validate": "scripts/sdd/openspec.sh validate --all --strict" }
   for (const [key, value] of Object.entries(moved)) {
     if (before.scripts[key] !== `bash ${value}` || after.scripts[key] !== `node scripts/sdd/bash.mjs ${value}`) { throw new Error(`scripts["${key}"]: ${before.scripts[key]} -> ${after.scripts[key]}`) }
     delete before.scripts[key]; delete after.scripts[key]
   }
+  if (before.scripts["spec:check"] !== "bash scripts/sdd/check-specs.sh" || after.scripts["spec:check"] !== "node scripts/sdd/check-specs.mjs") { throw new Error("spec:check: " + before.scripts["spec:check"] + " -> " + after.scripts["spec:check"]) }
+  delete before.scripts["spec:check"]; delete after.scripts["spec:check"]
   if (before.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs" || "prepare" in after.scripts) { throw new Error("prepare: " + before.scripts.prepare + " -> " + after.scripts.prepare) }
   delete before.scripts.prepare
   if (after.engines?.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") { throw new Error("engines.node: " + JSON.stringify(after.engines)) }

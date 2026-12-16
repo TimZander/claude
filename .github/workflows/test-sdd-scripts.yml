@@ -7,10 +7,11 @@ name: test-sdd-scripts
 # job per area (test_sdd.sh --list), so the areas run side by side.
 # macOS is in the matrix because it ships bash 3.2, the floor these scripts target.
 # Windows runs the unit tests and the areas where Windows differs: npm-scripts (npm runs the
-# scripts through bash.mjs there), check-specs (C:/ index paths), init and azure-init (the
+# scripts through bash.mjs there), check-specs, pins and usage (check-specs.mjs starts git and the
+# CLI natively there, and git gives C:/ index paths), init and azure-init (the
 # installer, its lock check and the per-host workflow doc), settings (the CI and TF_BUILD skip),
-# session-report (the hook runs in Git Bash there) and texts. The other areas are too slow under
-# Git Bash to run on every PR.
+# session-report (the hook runs in Git Bash there), texts, and installed, archive and verify
+# (sdd-archive.mjs starts git and the CLI natively there). The other areas are too slow under Git Bash to run on every PR.
 on:
   pull_request:
     paths:
@@ -46,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [npm-scripts, check-specs, init, azure-init, settings, session-report, texts]
+        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify]
     name: ${{ matrix.area }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15

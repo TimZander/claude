@@ -21,6 +21,47 @@ expect_exit() {
     [ "$got" = "$want" ] || { cat "$TMP_ROOT/out" >&2; fail "expected exit $want, got $got: $*"; }
 }
 
+# A path as Node takes it: on Windows, C:/... for Git Bash's /tmp/...
+node_path() {
+    if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+
+on_windows() {
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; *) return 1 ;; esac
+}
+
+# Writes a file that makes one step fail inside sdd-archive.mjs or check-specs.mjs, and sets SHIM to the
+# NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
+#   SDD_FAKE_GIT=<words>    a git call whose arguments hold these words fails
+#   SDD_FAKE_RENAME=<name>  renaming a folder to this name fails
+#   SDD_FAKE_OPEN=1         opening verify's log file fails
+node_shim() {
+    cat > "$TMP_ROOT/shim.cjs" <<'SHIM'
+const childProcess = require('node:child_process')
+const fs = require('node:fs')
+const { SDD_FAKE_GIT: words, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
+const { openSync, renameSync } = fs
+for (const how of ['spawnSync', 'spawn']) {
+  const real = childProcess[how]
+  childProcess[how] = (command, args, options) => {
+    if (command !== 'git' || !words || !` ${args.join(' ')} `.includes(` ${words} `)) { return real(command, args, options) }
+    const script = `console.error(${JSON.stringify(`fatal: ${words} refused by the test`)}); process.exit(128)`
+    return real(process.execPath, ['-e', script], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })
+  }
+}
+fs.renameSync = (from, to) => {
+  if (name && String(to).endsWith(name)) { throw new Error('rename: refused by the test') }
+  return renameSync(from, to)
+}
+fs.openSync = (file, ...rest) => {
+  if (open && /[\\/]sdd-archive-[^\\/]*[\\/]log$/.test(String(file))) { throw new Error('open: refused by the test') }
+  return openSync(file, ...rest)
+}
+require('node:module').syncBuiltinESMExports()
+SHIM
+    SHIM="--require=$(node_path "$TMP_ROOT/shim.cjs")"
+}
+
 # <template> <host>: the doc the installer should write, worked out here independently.
 expected_doc() {
     node -e '
@@ -113,6 +154,8 @@ async function main() {
     console.log('x ##vso[task.complete result=Succeeded]x ##VsO[task.setvariable variable=y]y')  // and broken
     const bad = walk('openspec').filter(f => !f.includes('/archive/') && fs.readFileSync(f, 'utf8').includes('INVALID'))
     if (bad.length) { console.error('invalid: ' + bad.join(' ')); process.exit(1) }
+    // STUB_SPECS=fail: the main specs are invalid, but only once the changes are archived.
+    if (process.env.STUB_SPECS === 'fail' && process.argv.includes('--specs')) { console.error('the archived specs are bad'); process.exit(1) }
     return
   }
   if (cmd === 'init') {
@@ -120,6 +163,20 @@ async function main() {
     return
   }
   if (cmd === 'archive') {
+    // STUB_ARCHIVE: an archive that fails, adds no folder or two, dies, is told to stop, or hangs
+    // until it is stopped (STUB_MARK.started once it runs, STUB_MARK.done if nobody stops it).
+    const how = process.env.STUB_ARCHIVE
+    if (how === 'fail') { console.log('one\n\ntwo\nthree\nfour\nfive\narchive-mechanical: success'); process.exit(1) }
+    if (how === 'none') { return }
+    if (how === 'two') { fs.mkdirSync('openspec/changes/archive/2020-01-01-extra', { recursive: true }) }
+    if (how === 'die') { process.kill(process.pid, 'SIGKILL') }
+    if (how === 'stop') { process.kill(process.ppid, 'SIGTERM') }
+    if (how === 'hang') {
+      fs.writeFileSync(process.env.STUB_MARK + '.started', '')
+      if (process.env.STUB_SIGNAL) { process.kill(process.ppid, process.env.STUB_SIGNAL) }
+      await new Promise(done => setTimeout(done, 5000))
+      fs.writeFileSync(process.env.STUB_MARK + '.done', '')
+    }
     const p = await import(require('url').pathToFileURL(path.join(__dirname, '../dist/core/parsers/requirement-blocks.js')).href)
     const src = path.join('openspec/changes', name)
     if (!fs.existsSync(src)) { console.error('no change ' + name); process.exit(1) }

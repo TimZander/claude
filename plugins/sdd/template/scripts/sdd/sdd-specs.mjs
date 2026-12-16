@@ -48,7 +48,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { archivedChangeName, isValidChangeName, readConfig, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
@@ -1193,14 +1193,26 @@ function usage() {
   return 2
 }
 
+/**
+ * Is this file being run, not imported? Both sides are resolved, so it is also true when node
+ * is told to keep links (--preserve-symlinks-main); when in doubt it runs, since a gate that
+ * silently does nothing would pass.
+ */
 function isMain() {
-  try {
-    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
-  } catch {
+  if (process.argv[1] === undefined) {
     return false
+  }
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return true
   }
 }
 
 if (isMain()) {
+  if (process.platform === 'win32') {
+    // Without it, git.exe is looked for in the current folder before PATH.
+    process.env.NoDefaultCurrentDirectoryInExePath = '1'
+  }
   process.exitCode = await main(process.argv.slice(2))
 }

@@ -56,11 +56,12 @@ The installer script does the work; you run it, then report.
      every session start, including in checkouts of unreviewed branches. The plugin's own hook
      only reports now, so installing is a person's decision (below).
    - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
-     already in the repository (sdd's own pre-0.4.7 `bash scripts/sdd/...`, now run through
-     `scripts/sdd/bash.mjs` so it works from cmd.exe on Windows);
+     already in the repository, and only one sdd wrote itself: `openspec` and `spec:validate` from
+     before 0.4.7 now run through `scripts/sdd/bash.mjs`, so they work from cmd.exe on Windows,
+     and `spec:check` from before 0.5.5 now runs `scripts/sdd/check-specs.mjs` with no bash;
    - a different `openspec`, `spec:validate` or `spec:check` script: kept as is, but say that a
      value calling `bash` directly fails from cmd.exe (how npm runs scripts on Windows) or runs
-     WSL's bash, so the owner may want sdd's `node scripts/sdd/bash.mjs ...` value.
+     WSL's bash, so the owner may want sdd's value, which the warning gives.
    - the other host's `sdd-checks` file: it no longer runs; offer to delete it in the same PR.
    - `removed scripts/sdd/session-start.sh (renamed scripts/sdd/setup.sh)` or `removed
      scripts/sdd/sdd-github.mjs (GitHub only)`: not a warning, but name it; anything of the

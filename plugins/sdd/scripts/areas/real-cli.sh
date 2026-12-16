@@ -29,6 +29,14 @@ if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
     expect_exit 1 bash "$rr/scripts/sdd/sdd-archive.sh" verify -C "$rr" --base "$rbase" --result HEAD
     grep -q '^- b-real: nav / NAV-1 Menu changed since the delta was written' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "real: stale pin"; }
     out="$(node "$rr/scripts/sdd/sdd-specs.mjs" requirements -C "$rr" --base "$rbase" --result HEAD)" || { echo "$out"; fail "real: requirements"; }
+    # With one change, no archive makes another's pins stale, so the same steps verify.
+    git -C "$rr" checkout -q -b single "$rbase"
+    git -C "$rr" rm -rq openspec/changes/b-real && git -C "$rr" commit -q -m single
+    single="$(git -C "$rr" rev-parse HEAD)"
+    bash "$rr/scripts/sdd/sdd-archive.sh" run -C "$rr" >/dev/null 2>&1 || fail "real: archive run, one change"
+    git -C "$rr" add -A && git -C "$rr" commit -q -m archive
+    expect_exit 0 bash "$rr/scripts/sdd/sdd-archive.sh" verify -C "$rr" --base "$single" --result HEAD
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "real: a faithful archive"; }
     # Every open form the real parser counts can be ticked, so none is left stuck.
     git -C "$rr" checkout -q -b odd "$rbase"
     printf -- '- [ ] 1.1 a\n- [] 1.2 b\n- [~] 1.3 c\n-[ ] 1.4 d\n- [  ] 1.5 e\r\n' > "$rr/openspec/changes/a-real/tasks.md"
@@ -41,7 +49,7 @@ if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
     git -C "$rr" commit -q -am odd-text
     expect_exit 1 node "$rr/scripts/sdd/sdd-specs.mjs" requirements -C "$rr" --base "$obase" --result HEAD
     grep -qx -- '- a-real: an active change on the base was edited' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "real: a tick with text not refused"; }
-    pass "real OpenSpec CLI: pins, check-specs, a stale pin at archive time, and ticking every open form"
+    pass "real OpenSpec CLI: pins, check-specs, a stale pin at archive time, a faithful archive, and ticking every open form"
 else
     echo "skip: real OpenSpec CLI: set SDD_TEST_OPENSPEC to a directory whose node_modules holds @fission-ai/openspec"
 fi

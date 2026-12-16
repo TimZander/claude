@@ -156,8 +156,8 @@ session:
 | Path | Owner | Purpose |
 |---|---|---|
 | `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
-| `scripts/sdd/check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy |
-| `scripts/sdd/sdd-archive.sh` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?) |
+| `scripts/sdd/check-specs.mjs`, `check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy. The `.sh` only starts the `.mjs`, for CI and older callers |
+| `scripts/sdd/sdd-archive.sh`, `sdd-archive.mjs` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?). Call the `.sh`: it only starts the `.mjs`, which does the work |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
 | `scripts/sdd/sdd-config.mjs` | plugin | Reads the repo's `sdd` settings from `package.json` (below) |
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
@@ -165,7 +165,7 @@ session:
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
 | `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
-| `scripts/sdd/bash.mjs` | plugin | Runs the bash scripts behind the `openspec`, `spec:validate` and `spec:check` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
+| `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
@@ -184,7 +184,8 @@ the other files:
   (`^7.1.1`, past the Windows command- and argument-injection advisories in the 7.0.6 OpenSpec
   pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
-  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, and the `prepare` script
+  wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, a `spec:check` still set to
+  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
@@ -346,7 +347,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.4
+## Upgrading to 0.5.7
 
 Update the plugin (`/plugin update sdd`). Only the session hook changes, and it ships with the
 plugin, so nothing in a repository does; `/sdd:init` only records the version. What changes:
@@ -355,6 +356,56 @@ plugin, so nothing in a repository does; `/sdd:init` only records the version. W
   started 28 of them. It now starts 4: Node for the install check, `git ls-files`, `head` and
   `grep`. On one busy Windows laptop with endpoint security it went from 10-18 seconds, at times
   past the hook's 15-second limit, to 3-4. The report is the same.
+
+## Upgrading to 0.5.5
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+What changes:
+
+- **`check-specs` is about four times faster on Windows.** The work is now in
+  `scripts/sdd/check-specs.mjs`, which `/sdd:init` adds: on one Windows laptop with endpoint
+  security, checking a valid change went from 13.5 seconds to 3.2. Run it as `node
+  scripts/sdd/check-specs.mjs`. `check-specs.sh` takes the same arguments and only starts it, so
+  CI and anything else that calls it needs no change. The checks and their verdict lines are the
+  same; the next points are what differs.
+- **The `spec:check` npm script** runs `check-specs.mjs` directly. `/sdd:init` updates the values
+  sdd wrote; a value of your own is kept, with a warning.
+- **It explains more, and passes less.** When git fails, the reason is followed by git's own
+  words. A commit whose files git can't list is exit 3; it used to read as one without
+  `node_modules/`. A pin check that ends without a verdict is a failure.
+- **A signal** exits with 128 plus its number once the temporary checkout is removed, and prints
+  no verdict. Not on Windows, where only Ctrl+C reaches it.
+- **Its child processes** don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't download LFS files.
+- **A permission rule** that names `bash scripts/sdd/check-specs.sh` doesn't cover `node
+  scripts/sdd/check-specs.mjs`, which the workflow doc and `/sdd:spec-fix` now use.
+
+## Upgrading to 0.5.3
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **`sdd-archive.sh` is much faster on Windows.** Git Bash starts each process slowly, and
+  `verify` started over 70. The work is now in `scripts/sdd/sdd-archive.mjs`, which `/sdd:init`
+  adds, and `sdd-archive.sh` only starts it: on one Windows laptop with endpoint security,
+  `verify` went from 17-20 seconds to 3-4. `/sdd:archive-pr`, `check-specs.sh` and
+  `sdd-azure-pr.sh merge` use it, so they gain too. The commands and verdict lines are the same,
+  so CI and anything else that calls `sdd-archive.sh` needs no change.
+- **`verify` refuses two things it let through.** A submodule moved in the archive PR counts as a
+  change outside `openspec/` even when `.gitmodules` or the git settings hide it from `git diff`.
+  And when git can't list a commit's folders, `verify` fails with that reason; it used to read the
+  failure as no folders, which could end in `not-an-archive-pr`.
+- **`verify` accepts a faithful archive with a non-ASCII file name under `openspec/`.** It used to
+  report that file as changed outside `openspec/`.
+- **Exit 3 (this checkout failed) instead of 1 (the PR failed)** when the OpenSpec CLI can't start
+  or is stopped during `verify`, or takes over 10 minutes. `verify` also needs Node for a PR that
+  isn't an archive PR.
+- **A signal** takes effect once the process running at that moment ends, so that `verify` always
+  removes its scratch checkout.
+- **Smaller differences.** A usage error prints a short usage text, and an empty `-C ''` is one. An
+  invalid change name with characters beyond printable ASCII is shown as JSON (`"日"`, `"a\nb"`).
+  The git and OpenSpec processes it starts don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't
+  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` never run
+  a `git.exe` from the current folder.
 
 ## Upgrading to 0.5.2
 
@@ -682,7 +733,8 @@ bash plugins/sdd/scripts/test_sdd.sh init optout
 The unit tests (Node 22, for `--test` with a glob) run the scripts' pure rules in-process, in
 seconds: the Azure DevOps remote, PR, policy, completion, archive-PR and install checks
 (`sdd-azure.mjs`), the settings (`sdd-config.mjs`), which bash npm scripts run through
-(`bash.mjs`), the GitHub reporter (`sdd-github.mjs`) and the log-text cleaning (`sdd-specs.mjs`).
+(`bash.mjs`), the GitHub reporter (`sdd-github.mjs`), the log-text cleaning (`sdd-specs.mjs`), and
+the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`.
 
 The smoke test runs the installer and the installed scripts against real git repos and a stub
 OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharing `lib.sh`):
@@ -692,4 +744,5 @@ you changed rather than all of them; the `symlinks` area prints `skip:` there un
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
-there), `init`, `azure-init`, `settings` and `texts`.
+there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
+`installed`, `archive` and `verify`.
