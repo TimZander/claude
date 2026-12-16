@@ -95,7 +95,7 @@ MANIFEST_RE='^ *"version": *"([^"]*)"'
 if [ -f "$plugin/.claude-plugin/plugin.json" ]; then
     while IFS= read -r line; do
         if [[ "$line" =~ $MANIFEST_RE ]]; then want="${BASH_REMATCH[1]}"; break; fi
-    done < "$plugin/.claude-plugin/plugin.json"
+    done 2>/dev/null < "$plugin/.claude-plugin/plugin.json"
 fi
 if [[ "$want" =~ $VERSION_RE ]]; then
     if ! [[ "$have" =~ $VERSION_RE ]]; then

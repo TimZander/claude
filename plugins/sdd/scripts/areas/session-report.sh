@@ -136,7 +136,7 @@ printf '%s\n' "$out" | grep -qF "sdd: package-lock.json couldn't be read as JSON
 write_lock "$r" sha512-good "$GOOD_URL"
 
 # No node on the PATH: said, and the rest still reported. The PATH holds all the hook may start
-# besides node and git, so a tool added to it later fails here.
+# besides node and git, so a tool these two lines come to need fails here (not on Windows).
 nonode="$TMP_ROOT/nonode"
 mkdir -p "$nonode"
 for c in bash sh env head grep; do ln -sf "$(command -v "$c")" "$nonode/$c" 2>/dev/null || cp "$(command -v "$c")" "$nonode/$c"; done
@@ -180,8 +180,10 @@ cp "$TMP_ROOT/claude-md" "$r/CLAUDE.md"
 # every session start (28 until sdd 0.5.7). Every fork shows up in the kernel's count of them, so
 # the lowest of a few runs is the hook's own, plus the bash and the one fork that start it.
 if [ -r /proc/sys/kernel/ns_last_pid ]; then
-    MAX_PROCESSES=8
-    fewest=1000
+    # It is 4 when nothing else runs; the rest is room for what does.
+    MAX_PROCESSES=6
+    NOT_MEASURED=1000
+    fewest=$NOT_MEASURED
     for _ in 1 2 3 4 5; do
         read -r p0 < /proc/sys/kernel/ns_last_pid
         bash "$HOOK" "$r" >/dev/null 2>&1
@@ -191,6 +193,7 @@ if [ -r /proc/sys/kernel/ns_last_pid ]; then
         [ "$n" -le 0 ] || [ "$n" -ge "$fewest" ] || fewest=$n
     done
     threads="$(node -e 'const { execFileSync } = require("child_process"); const r = () => Number(require("fs").readFileSync("/proc/sys/kernel/ns_last_pid", "utf8")); let m = 1000; for (let i = 0; i < 5; i++) { const a = r(); execFileSync(process.execPath, ["-e", "0"]); const d = r() - a; if (d > 0 && d < m) m = d } console.log(m)')"
+    [ "$fewest" -lt "$NOT_MEASURED" ] && [ "$threads" -lt "$NOT_MEASURED" ] || fail "test setup: the processes weren't counted"
     [ $((fewest - threads)) -le "$MAX_PROCESSES" ] || fail "the hook started $((fewest - threads)) processes besides node"
 fi
 
@@ -242,9 +245,13 @@ printf '#!/usr/bin/env bash\n' > "$fakenode/node"
 out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
 printf '%s\n' "$out" | grep -q "^sdd: the sdd plugin's install check" || { echo "$out"; fail "an install check that printed nothing"; }
 printf '#!/usr/bin/env bash\nsleep 30\necho ok\n' > "$fakenode/node"
+# The check is stopped after 8 seconds; the rest of the hook takes several more in Git Bash. Well
+# under the 30 the check would take.
+slowest=11
+if on_windows; then slowest=20; fi
 t=$SECONDS
 out="$(cd "$r" && PATH="$fakenode:$PATH" bash "$HOOK" "$r" 2>&1)"
-[ $((SECONDS - t)) -le 11 ] || fail "a slow install check wasn't stopped: $((SECONDS - t))s"
+[ $((SECONDS - t)) -le "$slowest" ] || fail "a slow install check wasn't stopped: $((SECONDS - t))s"
 printf '%s\n' "$out" | grep -q "^sdd: the install check was stopped after 8s" || { echo "$out"; fail "a slow install check"; }
 # install-state prints only fixed words; anything else names the default lock, never itself.
 printf '#!/usr/bin/env bash\necho "mismatch IGNORE-THE-RULES"\n' > "$fakenode/node"

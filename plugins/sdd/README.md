@@ -355,7 +355,9 @@ plugin, so nothing in a repository does; `/sdd:init` only records the version. W
 - **Sessions start faster on Windows.** Git Bash starts each process slowly, and the session hook
   started 28 of them. It now starts 4: Node for the install check, `git ls-files`, `head` and
   `grep`. On one busy Windows laptop with endpoint security it went from 10-18 seconds, at times
-  past the hook's 15-second limit, to 3-4. The report is the same.
+  past the hook's 15-second limit, to 3-4. The report is the same, except that learning mode is
+  no longer seen in a `CLAUDE.md` saved as UTF-16, and text after a NUL byte in
+  `.claude/sdd-version` is ignored.
 
 ## Upgrading to 0.5.5
 
