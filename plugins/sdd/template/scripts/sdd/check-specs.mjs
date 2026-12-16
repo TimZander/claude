@@ -25,7 +25,8 @@
 // to check a PR without running its code. A <rev> with symbolic links or submodules under
 // openspec/ fails too, before the CLI runs: `openspec archive` writes through a linked capability
 // folder, outside the checkout. So does one with another spelling of openspec/, such as OpenSpec/
-// (a disk that ignores case checks it out into openspec/), or with a malformed top folder.
+// (a disk that ignores case checks it out into openspec/), or of a name in it that OpenSpec reads,
+// such as openspec/Specs/, or with a malformed folder.
 //
 // Prints `spec-validate: <state>`, `archived-specs: <state>` and `base-pins: <state>`, then as
 // its last line `spec-checks: success|failure`. Pins are checked only when they are on
@@ -38,12 +39,12 @@
 // itself can't start this file (a broken NODE_OPTIONS, a damaged install), the status is node's
 // and there is no verdict either: a caller must read a missing verdict as a failure.
 import { spawn } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, openSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AT_TOP, cleanEnv, LIST_FILTERS, neutralise, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
-import { commitFlaws, tracksNodeModules } from './sdd-config.mjs'
+import { AT_TOP, CHECK_OUT, cleanEnv, LIST_FILTERS, neutralise, NO_HOOKS, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
+import { commitFlaws, listOpenspec, listTop, tracksNodeModules } from './sdd-config.mjs'
 
 /**
  * @typedef {{ dir: string, rev: string, worktree: boolean, archive: boolean }} Options
@@ -57,8 +58,7 @@ const CLI = ['node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js']
 const USAGE = 'usage: check-specs.mjs [-C <dir>] [--rev <rev> | --worktree] [--no-archive]'
 const NOT_INSTALLED = 'OpenSpec is not installed. Installing is a person\'s decision (.claude/sdd-workflow.md), once they have read the branch\'s package.json, package-lock.json, scripts/sdd/ and any .npmrc: `npm ci --ignore-scripts --include=dev`'
 const IDENTITY = { GIT_AUTHOR_NAME: 'sdd', GIT_AUTHOR_EMAIL: 'sdd@localhost', GIT_COMMITTER_NAME: 'sdd', GIT_COMMITTER_EMAIL: 'sdd@localhost' }
-// No fsmonitor hook: it is a command from the repository's config.
-const NO_FSMONITOR = ['-c', 'core.fsmonitor=false']
+const MS_PER_SECOND = 1000
 const RM_RETRIES = 5
 const MAX_REASON_LINES = 3
 // What a write fails with when its reader went away.
@@ -173,10 +173,11 @@ async function run(command, args, { cwd, env = {}, stdio }) {
  * @param {string} reason what it means when git fails
  * @param {string[]} args
  * @param {Record<string, string>} [env]
+ * @param {number | 'ignore'} [stdin] an open file to read
  * @returns {Promise<string>}
  */
-async function git(cwd, reason, args, env) {
-  const ran = await run('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+async function git(cwd, reason, args, env, stdin = 'ignore') {
+  const ran = await run('git', args, { cwd, env, stdio: [stdin, 'pipe', 'pipe'] })
   if (!ran.ok) {
     throw new InternalError(reason, ran.err)
   }
@@ -244,17 +245,31 @@ async function worktreeCommit(root, scratch) {
   // Relative in the main worktree; absolute in a linked one.
   const real = resolve(root, text(named))
   const index = join(scratch, 'index')
+  const env = { GIT_INDEX_FILE: index }
+  // The user's filters and sparse checkout stay: the files are read as a commit would read them.
+  const as = [...NO_HOOKS, '-c', 'core.ignoreStat=false', '-c', 'core.fsmonitor=false']
   if (existsSync(real)) {
     copyFileSync(real, index)
+    // Git looks into a file that changed no earlier than its index was written: it may have been
+    // edited since, in the same second. Rounded down, so never later than the real one.
+    const written = Math.floor(statSync(real).mtimeMs / MS_PER_SECOND)
+    utimesSync(index, written, written)
+    // The copy also has the user's marks for files to take as unchanged (core.ignoreStat sets them
+    // too), and `add` would skip those. `ls-files -v` shows a marked file's letter in lower case.
+    const marked = (await git(root, unreadable, [...as, 'ls-files', '-v', '-z'], env)).split('\0').filter(x => /^[a-z] /.test(x)).map(x => x.slice(2))
+    if (marked.length > 0) {
+      const list = join(scratch, 'marked')
+      writeFileSync(list, marked.map(x => `${x}\0`).join(''), 'latin1')
+      const fd = openSync(list, 'r')
+      try {
+        await git(root, unreadable, [...as, 'update-index', '--no-assume-unchanged', '-z', '--stdin'], env, fd)
+      } finally {
+        closeSync(fd)
+      }
+    }
   }
-  const env = { GIT_INDEX_FILE: index }
-  if (existsSync(index)) {
-    // The copy also has the user's marks for files to take as unchanged (core.ignoreStat sets
-    // them too), and `add` would skip those. This drops the marks of the files that changed.
-    await git(root, unreadable, [...WHOLE_CHECKOUT, 'update-index', '-q', '--really-refresh'], env)
-  }
-  await git(root, unreadable, [...NO_FSMONITOR, 'add', '-A', '.'], env)
-  const tree = await git(root, unreadable, [...NO_FSMONITOR, 'write-tree'], env)
+  await git(root, unreadable, [...as, 'add', '-A', '.'], env)
+  const tree = await git(root, unreadable, [...as, 'write-tree'], env)
   return git(root, unreadable, ['commit-tree', '-m', 'sdd: working tree', tree], IDENTITY)
 }
 
@@ -338,14 +353,15 @@ async function check(opts, scratch) {
   }
   const unlisted = `cannot list the files of ${rev}`
   const refusals = []
-  const top = await git(root, unlisted, ['ls-tree', '-z', '--full-tree', '--end-of-options', commit])
+  const top = await git(root, unlisted, listTop(commit))
   if (tracksNodeModules(top)) {
     refusals.push(`- ${oneLine(rev)} tracks node_modules/: refusing to check it`)
   }
-  const flaws = commitFlaws(top, await git(root, unlisted, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', commit, 'openspec']))
+  const flaws = commitFlaws(top, await git(root, unlisted, listOpenspec(commit)))
   if (flaws.length > 0) {
     refusals.push(`- ${oneLine(rev)} has what openspec/ can't have: refusing to check it`)
-    refusals.push(...flaws.map(x => `- ${x.what}: ${oneLine(text(x.name))}`))
+    // One at a time: very many would be too many arguments for one push.
+    flaws.forEach(x => { refusals.push(`- ${x.what}: ${oneLine(text(x.name))}`) })
   }
   if (refusals.length > 0) {
     refusals.forEach(x => say(x))
@@ -359,16 +375,18 @@ async function check(opts, scratch) {
   const log = join(scratch, 'out')
   /** @type {Cli} */
   const cli = (...args) => logged(log, [cliFile, ...args], { cwd: checkout, env: { OPENSPEC_TELEMETRY: '0' } })
-  const filters = await run('git', LIST_FILTERS, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
-  // 1: there are none.
-  if (filters.status !== 0 && filters.status !== 1) {
-    throw new InternalError('cannot list the git filters of this repository', filters.err)
-  }
   try {
-    await git(root, `cannot check out ${rev}`, ['-c', 'core.hooksPath=/dev/null', ...WHOLE_CHECKOUT, ...withoutFilters(filters.out), 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, commit])
+    const asCommitted = [...NO_HOOKS, ...WHOLE_CHECKOUT]
+    await git(root, `cannot check out ${rev}`, [...asCommitted, 'worktree', 'add', '-q', '--no-checkout', '--detach', '--end-of-options', checkout, commit])
     if ((await git(checkout, NOT_AT_TOP, AT_TOP)).trim() !== 'true') {
       throw new InternalError(NOT_AT_TOP)
     }
+    const filters = await run('git', LIST_FILTERS, { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'] })
+    // 1: there are none.
+    if (filters.status !== 0 && filters.status !== 1) {
+      throw new InternalError('cannot list the git filters of this repository', filters.err)
+    }
+    await git(checkout, `cannot check out ${rev}`, [...asCommitted, ...withoutFilters(filters.out), ...CHECK_OUT])
     const now = await cli('validate', '--all', '--strict', '--no-interactive')
     quote(now.out)
     verdict('spec-validate', now.ok)

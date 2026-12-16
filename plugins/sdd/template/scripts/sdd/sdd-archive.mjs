@@ -31,7 +31,7 @@
 //       a failure, never a match; so is a <base> with symbolic links or submodules
 //       under openspec/, where the CLI could write outside the checkout, and a <base> or
 //       <result> with another spelling of openspec/ or a malformed top folder, which a
-//       checkout and git read differently.
+//       checkout and git read differently, and a <base> with either inside openspec/.
 //       Right before each archive, in that order, the change's base pins must
 //       match the main specs as they are at that moment (unless pins are off in
 //       package.json). Unfinished tasks don't fail it: the change is archived as
@@ -157,6 +157,13 @@ const entriesOf = output => output.split('\0').filter(x => x !== '')
 const idIn = output => linesOf(output).find(x => /^[0-9a-f]{40,64}$/.test(x)) ?? ''
 /** Output's lines that aren't blank. @param {string} output */
 const filledLines = output => linesOf(output).filter(x => !/^[ \t\r\v\f]*$/.test(x))
+/**
+ * Adds items to a list. `push(...items)` passes each as an argument, and fails on very many: a PR
+ * can change that many files.
+ * @param {string[]} list
+ * @param {string[]} items
+ */
+const addAll = (list, items) => items.forEach(x => { list.push(x) })
 /** @param {string} line */
 const quoted = line => `  | ${line}`
 /** The first lines of a failed step's output, quoted. @param {string} output */
@@ -184,7 +191,19 @@ export function gateProblems(output) {
  */
 export const WHOLE_CHECKOUT = ['-c', 'core.sparseCheckout=false', '-c', 'core.ignoreStat=false', '-c', 'core.fsmonitor=false']
 
-/** git arguments that list the settings of every filter; git exits 1 when there are none. */
+/** For git where it checks or stages files: no hook, which could write files or change the index. */
+export const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null']
+
+/**
+ * For git in a new worktree made with --no-checkout: checks its commit out, as `worktree add` does.
+ * Only once AT_TOP has shown that git there works on that folder.
+ */
+export const CHECK_OUT = ['reset', '-q', '--hard', '--no-recurse-submodules']
+
+/**
+ * git arguments that list the settings of every filter; git exits 1 when there are none. Run it in
+ * the temporary checkout itself: an includeIf in the config can give that one filters of its own.
+ */
 export const LIST_FILTERS = ['config', '-z', '--name-only', '--get-regexp', '^filter\\.']
 
 /**
@@ -217,12 +236,13 @@ export const NOT_AT_TOP = 'git reads another folder than the temporary checkout.
  * they are, not as a refs/replace/ entry shows them. Nor any name that points git at another
  * repository, work tree or index than the folder it runs in: a git hook sets some (pre-commit,
  * GIT_INDEX_FILE), and so does an alias for a bare repository. With GIT_WORK_TREE set, `verify`
- * compared the user's checkout with itself, and passed.
+ * compared the user's checkout with itself, and passed. Nor GIT_CONFIG, which changes what `git
+ * config` reads and nothing else does: LIST_FILTERS wouldn't see the filters that `git add` runs.
  * @returns {NodeJS.ProcessEnv}
  */
 export function cleanEnv() {
   const unwanted = [
-    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG',
     'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE',
   ]
   // Windows ignores the case of these names, but a copy of process.env doesn't.
@@ -357,7 +377,7 @@ async function nameRules(io) {
   let reason = 'cannot load sdd-config.mjs: re-run /sdd:init'
   try {
     const config = await import('./sdd-config.mjs')
-    if (typeof config.commitFlaws !== 'function') {
+    if (typeof config.commitFlaws !== 'function' || typeof config.listOpenspec !== 'function') {
       throw new Error('it is from an older sdd than sdd-archive.mjs')
     }
     reason = 'invalid sdd settings in package.json'
@@ -391,18 +411,20 @@ async function activeIn(io, root) {
 }
 
 /**
- * Folders directly under dir at a commit. A failing git is never read as "no folders".
- * @param {string} root
+ * Every folder of a commit. Not only those under a path: git finds nothing there when a malformed
+ * commit lists its names out of order, and the PR would read as one that archives nothing.
  * @param {string} commit
+ */
+const foldersOf = commit => ['ls-tree', '-r', '-d', '-z', '--name-only', '--full-tree', '--end-of-options', commit]
+
+/**
+ * The names of the folders directly under dir.
+ * @param {string[]} folders
  * @param {string} dir
  * @returns {string[]}
  */
-function foldersAt(root, commit, dir) {
-  const { status, output } = git(['-C', root, 'ls-tree', '-d', '-z', '--name-only', '--end-of-options', commit, `${dir}/`])
-  if (status !== 0) {
-    throw new InternalError(`git ls-tree ${commit} ${dir}/ failed, so what it holds is unknown`)
-  }
-  return entriesOf(output).map(x => x.slice(dir.length + 1)).sort()
+function directlyIn(folders, dir) {
+  return folders.filter(x => x.startsWith(`${dir}/`)).map(x => x.slice(dir.length + 1)).filter(x => !x.includes('/')).sort()
 }
 
 /**
@@ -479,9 +501,6 @@ function flawProblems(where, flaws) {
   ]
 }
 
-/** @param {string} commit */
-const topOf = commit => ['ls-tree', '-z', '--full-tree', '--end-of-options', commit]
-
 // --- commands ----------------------------------------------------------------------------------
 
 /**
@@ -553,8 +572,9 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
   const result = commitOf(root, resultRev, 'result')
   const compared = `- compared base ${base} with result ${result}`
 
-  const before = new Set(foldersAt(root, base, ARCHIVE))
-  const added = foldersAt(root, result, ARCHIVE).filter(x => !before.has(x))
+  const baseFolders = entriesOf(listing(root, 'the base', foldersOf(base)))
+  const before = new Set(directlyIn(baseFolders, ARCHIVE))
+  const added = directlyIn(entriesOf(listing(root, 'the result', foldersOf(result))), ARCHIVE).filter(x => !before.has(x))
   if (added.length === 0) {
     await checkSignal(io)
     io.out(compared)
@@ -562,7 +582,7 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
   }
 
   const { config, rule } = await nameRules(io)
-  const active = new Set(foldersAt(root, base, CHANGES).filter(x => x !== 'archive' && config.isValidChangeName(x, rule)))
+  const active = new Set(directlyIn(baseFolders, CHANGES).filter(x => x !== 'archive' && config.isValidChangeName(x, rule)))
   /** @type {string[]} */
   const problems = []
   /** @type {Map<string, string>} change → its archive folder */
@@ -579,11 +599,10 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
       archived.set(change, folder)
     }
   }
-  problems.push(...changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
-  const under = ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', base, 'openspec']
-  problems.push(...flawProblems('the base', config.commitFlaws(listing(root, 'the base', topOf(base)), listing(root, 'the base', under))))
+  addAll(problems, changedOutside(root, base, result).map(x => `- changed outside openspec/: ${shown(x)}`))
+  addAll(problems, flawProblems('the base', config.commitFlaws(listing(root, 'the base', config.listTop(base)), listing(root, 'the base', config.listOpenspec(base)))))
   // Under openspec/, the comparison below sees any difference. It reads one entry named openspec.
-  problems.push(...flawProblems('the result', config.commitFlaws(listing(root, 'the result', topOf(result)))))
+  addAll(problems, flawProblems('the result', config.commitFlaws(listing(root, 'the result', config.listTop(result)))))
 
   let status = problems.length === 0 ? 0 : 1
   if (status === 0) {
@@ -597,7 +616,7 @@ async function cmdVerify(io, dir, baseRev, resultRev) {
     const reproduced = await reproduce(io, root, base, result, changes)
     await checkSignal(io)
     status = reproduced.status
-    problems.push(...reproduced.lines)
+    addAll(problems, reproduced.lines)
     reproduced.notes.filter(x => x.startsWith('- note: ')).forEach(x => io.out(neutralise(x)))
   }
 
@@ -649,18 +668,21 @@ async function reproduce(io, root, base, result, changes) {
     return ran
   }
   try {
-    const filters = git(['-C', root, ...LIST_FILTERS])
-    if (filters.status > 1 || filters.status < 0) {
-      return failedHere('- cannot list the git filters of this repository:', '')
-    }
-    const asCommitted = [...WHOLE_CHECKOUT, ...withoutFilters(filters.output)]
-    // No hooks: a post-checkout hook could write files (ignored ones too) into the reproduction.
-    const add = await step('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', ...asCommitted, 'worktree', 'add', '-q', '--detach', '--end-of-options', checkout, base])
+    const add = await step('git', ['-C', root, ...NO_HOOKS, ...WHOLE_CHECKOUT, 'worktree', 'add', '-q', '--no-checkout', '--detach', '--end-of-options', checkout, base])
     if (add.status !== 0) {
       return failedHere('- cannot check out the base:', add.output)
     }
     if (git(['-C', checkout, ...AT_TOP]).output.trim() !== 'true') {
       return failedHere(`- ${NOT_AT_TOP}`, '')
+    }
+    const filters = git(['-C', checkout, ...LIST_FILTERS])
+    if (filters.status > 1 || filters.status < 0) {
+      return failedHere('- cannot list the git filters of this repository:', '')
+    }
+    const asCommitted = [...NO_HOOKS, ...WHOLE_CHECKOUT, ...withoutFilters(filters.output)]
+    const files = await step('git', ['-C', checkout, ...asCommitted, ...CHECK_OUT])
+    if (files.status !== 0) {
+      return failedHere('- cannot check out the base:', files.output)
     }
 
     for (const { change, folder } of changes) {
@@ -670,9 +692,9 @@ async function reproduce(io, root, base, result, changes) {
         { timeout: STEP_TIMEOUT_MS })
       const stale = gate.status === 1 ? gateProblems(gate.output) : null
       if (gate.status === 0) {
-        notes.push(...linesOf(gate.output))
+        addAll(notes, linesOf(gate.output))
       } else if (stale !== null) {
-        lines.push(...stale)
+        addAll(lines, stale)
       } else {
         // 2 (usage), 3 (internal), killed, or 1 without a verdict: the gate couldn't run here.
         return failedHere(`- the base-pin gate could not run for ${change}:`, gate.output)

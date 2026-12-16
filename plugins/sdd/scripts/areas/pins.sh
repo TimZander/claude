@@ -104,6 +104,7 @@ whole_checkout "$rp"
 pass "spec-diff reads the whole revision, whatever GIT_DIR or a sparse checkout says"
 
 # A link under a folder that differs from openspec/ in case only: neither check runs the CLI there.
+rp_branch="$(git -C "$rp" symbolic-ref --short HEAD)"
 blob="$(printf '%s' "$(node_path "$TMP_ROOT/elsewhere")" | git -C "$rp" hash-object -w --stdin)"
 git -C "$rp" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/nav"
 git -C "$rp" commit -q -m "other case" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
@@ -117,7 +118,30 @@ git -C "$rp" update-index --add --cacheinfo "100644,$blob,OpenSpec/specs/sneaky/
 git -C "$rp" commit -q -m "plain" && cased="$(git -C "$rp" rev-parse HEAD)" && git -C "$rp" reset -q --hard HEAD~1
 expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$cased"
 grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a file under OpenSpec/ not refused"; }
-for how in twice slash; do
+# Also in a repository with no active change, where nothing else in the PR is under openspec/.
+git -C "$rp" checkout -q -f --detach main
+git -C "$rp" update-index --add --cacheinfo "100644,$blob,OpenSpec/specs/sneaky/spec.md"
+git -C "$rp" commit -q -m "only the other spelling"
+expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a PR with only OpenSpec/ not refused"; }
+# Below openspec/ too: no check reads a main spec there.
+for path in openspec/Specs/evil/spec.md openspec/specs/nav/SPEC.md; do
+    git -C "$rp" checkout -q -f --detach main
+    git -C "$rp" update-index --add --cacheinfo "100644,$blob,$path"
+    git -C "$rp" commit -q -m "other case below"
+    expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result HEAD
+    grep -q '^- another spelling of ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$path not refused"; }
+done
+git -C "$rp" checkout -q -f "$rp_branch"
+# A main spec added in a top folder that is out of git's order, and a change there without pins.
+mkdir -p "$rp/openspec/changes/unpinned/specs/nav" && echo x > "$rp/openspec/changes/unpinned/proposal.md"
+cp "$rp/openspec/changes/a-menu/specs/nav/spec.md" "$rp/openspec/changes/unpinned/specs/nav/spec.md"
+git -C "$rp" add -A && git -C "$rp" commit -q -m unpinned
+forged="$(malformed_commit "$rp" HEAD unsorted x x)"
+git -C "$rp" reset -q --hard HEAD~1
+expect_exit 1 node "$SPECS" check -C "$rp" --rev "$forged"
+grep -q '^- unpinned: no base-pins.json' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "missing pins not seen in an unsorted commit"; }
+for how in twice slash unsorted; do
     expect_exit 1 node "$SPECS" requirements -C "$rp" --base main --result "$(malformed_commit "$rp" HEAD "$how" nav other)"
     grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not refused"; }
 done

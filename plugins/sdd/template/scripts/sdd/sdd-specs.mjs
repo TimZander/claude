@@ -49,8 +49,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cleanEnv, WHOLE_CHECKOUT } from './sdd-archive.mjs'
-import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
+import { cleanEnv, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
@@ -245,6 +245,8 @@ export class Tree {
     this.dir = options.dir
     /** @type {Map<string, string> | null} path → mode */
     this.entries = null
+    /** @type {Map<string, string>} path → blob id, for a commit */
+    this.ids = new Map()
   }
 
   /** @returns {Map<string, string>} */
@@ -255,8 +257,11 @@ export class Tree {
     /** @type {Map<string, string>} */
     let entries = new Map()
     if (this.ref !== undefined) {
-      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, 'openspec'])
-      entries = treeEntries(out)
+      // All of it, with ids: in a malformed commit, git may not find openspec/ by its name.
+      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref])
+      const under = out.split('\0').filter(x => /^[^\t]*\topenspec(\/|$)/.test(x))
+      entries = treeEntries(under.join('\0'))
+      this.ids = new Map(under.map(x => [x.slice(x.indexOf('\t') + 1), x.slice(0, x.indexOf('\t')).split(' ')[2]]))
     } else {
       const root = /** @type {string} */ (this.dir)
       const walk = (/** @type {string} */ d) => {
@@ -293,7 +298,7 @@ export class Tree {
       return null
     }
     if (this.ref !== undefined) {
-      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', '--end-of-options', `${this.ref}:${path}`]).toString('utf8')
+      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', '--end-of-options', /** @type {string} */ (this.ids.get(path))]).toString('utf8')
     }
     return readFileSync(join(/** @type {string} */ (this.dir), path), 'utf8')
   }
@@ -599,7 +604,7 @@ function withWorktree(repo, ref, fn) {
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, ['-c', 'core.hooksPath=/dev/null', ...WHOLE_CHECKOUT, 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
+    git(repo, [...NO_HOOKS, ...WHOLE_CHECKOUT, 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
     let removed = true
@@ -730,9 +735,9 @@ function loadPair(env, baseRev, resultRev) {
   const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', baseSha, resultSha]).split('\0').filter(x => x !== '')
   const baseActive = new Set(base.activeChanges())
   const rule = env.config.changeNames
-  const top = git(env.repo, ['ls-tree', '-z', '--full-tree', '--end-of-options', resultSha])
-  const flaws = commitFlaws(top, git(env.repo, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', resultSha, 'openspec']))
-  const unsafe = flaws.map(x => `${x.what}: ${x.name}`)
+  const top = runGit(env.repo, listTop(resultSha)).toString('latin1')
+  const flaws = commitFlaws(top, runGit(env.repo, listOpenspec(resultSha)).toString('latin1'))
+  const unsafe = flaws.map(x => `${x.what}: ${Buffer.from(x.name, 'latin1').toString('utf8')}`)
   for (const name of result.activeChanges().filter(x => !isValidChangeName(x, rule))) {
     unsafe.push(`not a valid change name: ${name}`)
   }
@@ -806,11 +811,12 @@ async function cmdRequirements(env, baseRev, resultRev) {
     return items.length === 0 ? 0 : 1
   }
   const p = loadPair(env, baseRev, resultRev)
-  if (!p.files.some(x => x.startsWith('openspec/')) && p.baseActive.size === 0) {
-    return verdict([])
-  }
+  // First: a file that a disk would put in openspec/ doesn't count as one in it below.
   if (p.unsafe.length > 0) {
     return verdict(p.unsafe)
+  }
+  if (!p.files.some(x => x.startsWith('openspec/')) && p.baseActive.size === 0) {
+    return verdict([])
   }
   const parser = await env.parser()
   const items = []

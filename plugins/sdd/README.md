@@ -267,9 +267,11 @@ mechanical. Pins catch it:
 | `archive-mechanical` | an archive PR isn't exactly `openspec archive` output on the default branch's tip, or a pin is stale when its change is archived, or that branch has what `openspec/` can't have (below). `not-an-archive-pr` otherwise |
 
 What `openspec/` can't have: a symbolic link or a submodule in it; another spelling of it beside
-it, such as `OpenSpec/`, which a disk that ignores case checks out into it; or a malformed commit,
-with two entries of one name or a name with a slash, which git reads differently from how it
-checks it out.
+it, such as `OpenSpec/`, which a disk that ignores case checks out into it, or in it, of a name that
+OpenSpec reads there, such as `openspec/Specs/` or `SPEC.md` (a capability called `Archive` is fine,
+and so is anything in an archived change); or a malformed commit, with two entries of one name, a
+name with a slash, or names out of git's order, which git reads differently from how it checks it
+out.
 
 Unfinished tasks never fail a check. A task can be left undone on purpose, and a change is
 archived exactly as it merged. They are made visible instead: on a change PR, `main-spec-diff`
@@ -371,11 +373,15 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
   check is required, the repository's owner has to let that one PR through.
 - **Every check refuses another spelling of `openspec/`,** such as `OpenSpec/`, whatever is in it:
   a disk that ignores case checks it out into `openspec/`, where a PR could add a main spec that no
-  check saw. If your repository has one, move its files into `openspec/` first.
-- **Every check refuses a malformed commit,** whose top folder has two entries named `openspec`, or
-  one named by a whole path (`openspec/specs/nav/spec.md`). Git never writes one, but it can be
-  made by hand, and not every server refuses it. `verify` compared the first entry and passed; a
-  checkout got the files of the last.
+  check saw. The same goes for other spellings in it of the names OpenSpec reads, such as
+  `openspec/Specs/nav/spec.md` or `openspec/specs/nav/SPEC.md`. If your repository has one, rename it
+  first, in a PR of its own; as with links, `requirements-through-change` reports its requirements as
+  added without a change.
+- **Every check refuses a malformed commit,** whose top folder has two entries named `openspec`,
+  one named by a whole path (`openspec/specs/nav/spec.md`), or its names out of git's order. Git
+  never writes one, but it can be made by hand, and not every server refuses it. `verify` compared
+  the first of two entries and passed, where a checkout got the files of the last. Out of order, git
+  found no `openspec/` at all: a main spec, a link or an archive in it went unseen.
 - **`GIT_DIR` and `GIT_WORK_TREE` no longer mislead the checks.** With `GIT_WORK_TREE` set, alone or
   with `GIT_DIR` (by an alias for a bare repository, say), `verify` compared your own checkout with
   itself, so it passed an altered archive, and `check-specs` read the active changes of your work
@@ -387,12 +393,19 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
   `refs/replace/` entry showed another commit in its place. It passed one that applied nothing with
   `core.ignoreStat` on, and one that a clean filter in your own clone (bound in
   `.git/info/attributes`, say) made look the same. An fsmonitor hook could fail a faithful one. All
-  four are now ignored, and `check-specs` ignores them too. With `core.worktree` set and
+  four are now ignored, and `check-specs` ignores them too: also a filter that git's config includes
+  only for linked worktrees, and one that `GIT_CONFIG` hides from `git config`. No hook runs while
+  they check files out or stage them. With `core.worktree` set and
   `extensions.worktreeConfig` on, git in the temporary checkout would read yours, so both stop with
   that reason (exit 3). Settings for line endings and file modes (`core.autocrlf`, `core.fileMode`)
   still apply: they can make `verify` refuse a faithful archive in your clone that passes in CI.
-- **`check-specs --worktree` sees every edit.** It missed edits to files that git was told to take
-  as unchanged, by `core.ignoreStat` or `git update-index --assume-unchanged`.
+  With `core.autocrlf` on and specs that were committed with CRLF, it can also pass one that differs
+  from a faithful archive in line endings only; CI refuses that one.
+- **`check-specs --worktree` sees the edits it missed:** to files that git was told to take as
+  unchanged, by `core.ignoreStat` or `git update-index --assume-unchanged`, deleted ones included,
+  and an edit of the same size made within a second of `git add`.
+- **A very large PR gets its verdict.** With well over 100,000 files changed outside `openspec/`,
+  `verify` stopped with an internal error (exit 3). It now lists them and fails (exit 1).
 - **Scripts of different versions are this checkout's problem, not the PR's.** When the pin gate
   can't start, `verify` now says so and exits 3. It used to exit 1, as for an altered archive.
 - **A sparse checkout is checked whole.** From one without `openspec/specs/`, `check-specs` passed

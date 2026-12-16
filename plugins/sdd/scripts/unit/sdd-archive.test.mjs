@@ -35,7 +35,7 @@ function failing(code, failures) {
 test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
   // Arrange
   const onWindows = process.platform === 'win32'
-  const unwanted = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']
+  const unwanted = ['GIT_CONFIG', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE']
   const before = { ...process.env }
   t.after(() => {
     Object.keys(process.env).filter(x => !(x in before)).forEach(x => { delete process.env[x] })

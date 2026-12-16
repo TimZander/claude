@@ -213,11 +213,28 @@ for path in OpenSpec/specs/a-change/spec.md Node_Modules/x/index.js; do
     expect_exit 1 bash "$CS" -C "$rc" --rev "plain-${path%%/*}"
     ends "a file in ${path%%/*}/" 'spec-validate: failure' 'archived-specs: failure' 'base-pins: failure' 'spec-checks: failure'
 done
-for how in twice slash; do
+# The same below openspec/: a disk that ignores case shows each of these to OpenSpec.
+for path in openspec/Specs/evil/spec.md openspec/specs/evil/SPEC.md openspec/changes/a-change/Specs/evil/spec.md; do
+    git -C "$rc" checkout -q -f -B low-case index-check
+    git -C "$rc" update-index --add --cacheinfo "100644,$blob,$path"
+    git -C "$rc" commit -q -m "other case below"
+    expect_exit 1 bash "$CS" -C "$rc" --rev low-case
+    grep -q '^- another spelling of ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$path not refused"; }
+    ends "$path" 'spec-checks: failure'
+done
+# Where nothing is hidden, a name may look like one of OpenSpec's: a capability called Archive.
+git -C "$rc" checkout -q -f -B low-case index-check
+git -C "$rc" update-index --add --cacheinfo "100644,$(echo fine | git -C "$rc" hash-object -w --stdin),openspec/specs/Archive/spec.md"
+git -C "$rc" commit -q -m "a capability called Archive"
+expect_exit 0 bash "$CS" -C "$rc" --rev low-case
+for how in twice slash unsorted; do
     expect_exit 1 bash "$CS" -C "$rc" --rev "$(malformed_commit "$rc" index-check "$how" a-change other)"
     grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not refused"; }
     ends "a malformed commit ($how)" 'spec-checks: failure'
 done
+# In a top folder that is out of git's order, the link isn't seen; a checkout still has it.
+expect_exit 1 bash "$CS" -C "$rc" --rev "$(malformed_commit "$rc" linked-spec unsorted x x)"
+[ "$(cat "$linked/spec.md")" = 'not in the checkout' ] || { cat "$TMP_ROOT/out"; fail "an unsorted commit: check-specs wrote through a link"; }
 # A link anywhere else is no reason to refuse.
 git -C "$rc" checkout -q -f -b other-link index-check
 git -C "$rc" update-index --add --cacheinfo "120000,$blob,docs-link"
@@ -276,7 +293,18 @@ grep -q '^- reason: the git filter "a=b" ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/o
 ends "a filter that can't be turned off" 'spec-checks: failure'
 git -C "$rc" config --remove-section 'filter.a=b'
 rm "$rc/.git/info/attributes"
+# GIT_CONFIG hides it from `git config` only.
+echo 'openspec/** filter=mend' > "$rc/.git/info/attributes"
+: > "$TMP_ROOT/empty-config"
+expect_exit 1 env GIT_CONFIG="$(node_path "$TMP_ROOT/empty-config")" bash "$CS" -C "$rc" --rev bad-spec
+ends "a smudge filter, with GIT_CONFIG" 'spec-validate: failure' 'spec-checks: failure'
+rm "$rc/.git/info/attributes"
 git -C "$rc" config --remove-section filter.mend
+# One that applies only in the temporary checkout.
+worktree_filter "$rc" smudge 'sed s/INVALID/fine/'
+expect_exit 1 bash "$CS" -C "$rc" --rev bad-spec
+ends "a smudge filter for worktrees" 'spec-validate: failure' 'spec-checks: failure'
+no_worktree_filter "$rc"
 # With no filters at all, what git traces isn't taken for an error.
 expect_exit 0 env GIT_TRACE=1 bash "$CS" -C "$rc" --rev index-check
 ends "GIT_TRACE" 'spec-checks: success'
@@ -304,8 +332,45 @@ for how in core.ignoreStat assume-unchanged; do
     git -C "$rc" update-index --no-assume-unchanged openspec/specs/good/spec.md
     git -C "$rc" checkout -q -f good-spec
 done
+# A deleted one is gone, whatever its mark says: here the only invalid spec.
+git -C "$rc" checkout -q -f bad-spec
+git -C "$rc" update-index --assume-unchanged openspec/specs/bad/spec.md
+rm "$rc/openspec/specs/bad/spec.md"
+[ -z "$(git -C "$rc" status --porcelain)" ] || fail "test setup: git sees the deletion"
+expect_exit 0 bash "$CS" -C "$rc" --worktree
+ends "--worktree, a deleted file" 'spec-validate: success' 'spec-checks: success'
+git -C "$rc" update-index --no-assume-unchanged openspec/specs/bad/spec.md
 git -C "$rc" checkout -q -f index-check
 pass "check-specs --worktree sees edits that git was told to ignore"
+
+# An edit in the same second as `git add`, of the same size: git knows to look again by the time of
+# the index file, which a copy of it must keep.
+git -C "$rc" checkout -q -b same-second index-check
+git -C "$rc" config core.trustctime false
+mkdir -p "$rc/openspec/specs/quick" && echo correct > "$rc/openspec/specs/quick/spec.md"
+touch -d '2026-01-01 00:00:00' "$rc/openspec/specs/quick/spec.md"
+git -C "$rc" add -A
+echo INVALID > "$rc/openspec/specs/quick/spec.md"
+touch -d '2026-01-01 00:00:00' "$rc/openspec/specs/quick/spec.md" "$rc/.git/index"
+[ -n "$(git -C "$rc" diff-files --name-only)" ] || fail "test setup: git itself misses the edit"
+expect_exit 1 bash "$CS" -C "$rc" --worktree
+ends "--worktree, an edit in the same second" 'spec-validate: failure' 'spec-checks: failure'
+git -C "$rc" config --unset core.trustctime
+git -C "$rc" reset -q --hard index-check
+pass "check-specs --worktree sees an edit made right after git add"
+
+# In a merge that isn't resolved, the files are checked as they are on disk.
+git -C "$rc" checkout -q -b ours index-check && echo ours > "$rc/code.txt"
+git -C "$rc" add -A && git -C "$rc" commit -q -m ours
+git -C "$rc" checkout -q -b theirs index-check && echo theirs > "$rc/code.txt"
+git -C "$rc" add -A && git -C "$rc" commit -q -m theirs
+! git -C "$rc" merge -q ours >/dev/null 2>&1 || fail "test setup: the merge has no conflict"
+expect_exit 0 bash "$CS" -C "$rc" --worktree
+ends "--worktree in a merge" 'spec-validate: success' 'spec-checks: success'
+[ -n "$(git -C "$rc" ls-files -u)" ] || fail "--worktree resolved the user's merge"
+git -C "$rc" merge --abort
+git -C "$rc" checkout -q -f index-check
+pass "check-specs --worktree works in a merge that isn't resolved"
 
 # --- this checkout can't do the check: exit 3, the reason, a verdict -----------------------------
 mkdir -p "$TMP_ROOT/no-repo"

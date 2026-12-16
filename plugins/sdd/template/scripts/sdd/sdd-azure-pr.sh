@@ -99,7 +99,7 @@ set -euo pipefail
 
 # git here must read this script's own repository, and its commits as they are: not what these
 # name, nor what a refs/replace/ entry shows. The same as cleanEnv() in sdd-archive.mjs.
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CONFIG
 export GIT_NO_REPLACE_OBJECTS=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
