@@ -34,6 +34,16 @@ grep -qF -- "where nothing runs it (an Azure DevOps repository whose \`sdd-check
 grep -qF -- "CI lists a change PR's open tasks" "$WF" && fail "sdd-workflow.md says CI always lists open tasks"
 pass "sdd-workflow.md covers open tasks where no CI runs sdd-checks"
 
+# 0.5.8: GitHub's default policy blocks pull_request_target in public repositories. The README,
+# /sdd:init and /sdd:archive-pr name the fix, with GitHub's link.
+link='https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target'
+for f in "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../commands/init.md" "$SCRIPT_DIR/../skills/archive-pr/SKILL.md"; do
+    grep -qF -- "$link" "$f" || fail "${f##*/} doesn't link GitHub's pull_request_target policy"
+    grep -qF -- 'Settings → Actions →' "$f" || fail "${f##*/} doesn't say where the owner allows pull_request_target"
+done
+grep -qF -- '`startup_failure`' "$SCRIPT_DIR/../skills/archive-pr/SKILL.md" || fail "/sdd:archive-pr lost the startup_failure case"
+pass "the README, /sdd:init and /sdd:archive-pr name the pull_request_target policy for public repositories"
+
 # Every plugin.json version has its README upgrade note.
 V=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../.claude-plugin/plugin.json")
 grep -qF -- "## Upgrading to $V" "$SCRIPT_DIR/../README.md" || fail "README has no '## Upgrading to $V' section"
