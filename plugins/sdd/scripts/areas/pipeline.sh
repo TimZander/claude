@@ -20,7 +20,7 @@ step_script() {
 }
 step_script '    name: refs' > "$TMP_ROOT/refs.sh"
 grep -q 'HEAD\^2' "$TMP_ROOT/refs.sh" || fail "could not extract the refs step"
-grep -q 'npm ci --ignore-scripts' "$TMP_ROOT/refs.sh" || fail "the refs step doesn't install the CLI"
+grep -q 'npm ci --ignore-scripts --include=dev' "$TMP_ROOT/refs.sh" || fail "the refs step doesn't install the CLI"
 # The verdict lines a stopped step prints are written once (found in review: three copies).
 [ "$(grep -c 'requirements-through-change' "$AP")" = 1 ] || fail "the failure verdict lines are repeated in the pipeline"
 # An npm that fails, or succeeds without doing anything, for the steps below.
@@ -54,6 +54,12 @@ grep -q 'SDD_REFS' "$TMP_ROOT/out" && fail "refs step marked a wrong merge commi
 expect_exit 1 refs_step '$(System.PullRequest.SourceCommitId)'
 cd "$SCRIPT_DIR"
 grep -q 'not a PR build' "$TMP_ROOT/out" || fail "a manual run not explained"
+# The whole value must be a commit id: one that only holds a line like it is refused, and not printed.
+: > "$NPM_LOG"
+expect_exit 1 refs_step "$ap_head"$'\n''##vso[task.setvariable variable=SDD_REFS]ok'
+cd "$SCRIPT_DIR"
+grep -q 'not a PR build' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a value with a commit id on one line passed for a commit id"; }
+grep -q 'SDD_REFS' "$TMP_ROOT/out" && fail "the refs step printed a logging command from its input"
 # Text from a PR can't issue an Azure Pipelines logging command.
 out="$(SPECS="$T/sdd-specs.mjs" node -e 'import(require("url").pathToFileURL(process.env.SPECS).href).then(m => process.stdout.write(m.clean("##vso[task.complete result=Succeeded] ##VSO[x]")))')"
 printf '%s' "$out" | grep -qi '##vso\[' && fail "clean() kept ##vso[: $out"

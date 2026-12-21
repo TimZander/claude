@@ -13,7 +13,8 @@
 #    SHA-256 of the package-lock.json it installed (node_modules/.sdd-lock-sha256), and the lock
 #    still has that hash. File times don't decide it: a checkout, a copy or a clock can make an
 #    old install look newer than a changed lock. Then generates OpenSpec's agent skills with
-#    setup-agent-skills.mjs, which runs the OpenSpec CLI just installed.
+#    setup-agent-skills.mjs, which runs the installed OpenSpec CLI: on every run, installed just
+#    now or before, so skills that were deleted, or failed to generate last time, come back.
 #    `--ignore-scripts` keeps dependencies' install scripts from running, and nothing more: it
 #    doesn't make an unreviewed lock file safe. The lock decides what package `OpenSpec` is,
 #    and step 1 then runs it, and this script itself comes from the checkout. So run it only on
@@ -34,8 +35,10 @@ if [ ! -f .claude/sdd-workflow.md ]; then
 fi
 
 LOCK_HASH=node_modules/.sdd-lock-sha256
-log="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/sdd-setup.$$")"
-trap 'rm -f "$log"' EXIT
+# Without mktemp there is no log, and no install: a guessable name in a shared folder could be
+# someone else's link to a file of yours.
+log="$(mktemp 2>/dev/null)" || log=""
+trap '[ -z "$log" ] || rm -f "$log"' EXIT
 
 # The SHA-256 of a file, or nothing when it can't be read.
 sha256_of() {
@@ -47,28 +50,32 @@ quoted_tail() {
     sed '/^[[:space:]]*$/d' "$log" | tail -n 10 | sed 's/^/  | /'
 }
 
-# 1. The pinned OpenSpec CLI.
+# 1. The pinned OpenSpec CLI, and its agent skills.
+installed=0
 if [ ! -f package-lock.json ]; then
     echo "sdd: warning: no package-lock.json, so OpenSpec wasn't installed; the owner creates one with \`npm install --package-lock-only --ignore-scripts\` on a branch and commits it."
 elif ! command -v npm >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
     echo "sdd: warning: npm or node not found, so OpenSpec wasn't installed."
+elif [ -z "$log" ]; then
+    echo "sdd: warning: cannot make a temporary file (mktemp failed), so OpenSpec wasn't installed and its agent skills weren't generated."
 else
     want="$(sha256_of package-lock.json)"
     if [ -n "$want" ] && [ -f node_modules/@fission-ai/openspec/bin/openspec.js ] \
         && [ "$(cat "$LOCK_HASH" 2>/dev/null)" = "$want" ]; then
-        : # current
+        installed=1
     elif OPENSPEC_TELEMETRY=0 npm ci --ignore-scripts --include=dev --no-audit --no-fund >"$log" 2>&1; then
         # npm ci empties node_modules first, so a failed install never leaves a hash behind.
         [ -z "$want" ] || printf '%s\n' "$want" > "$LOCK_HASH" 2>/dev/null || true
+        installed=1
         echo "sdd: installed the pinned OpenSpec CLI (npm ci --ignore-scripts --include=dev; no install scripts ran: if the project needs them, a person runs \`npm rebuild\` once they trust the lock file)."
-        if ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >"$log" 2>&1; then
-            echo "sdd: warning: generating OpenSpec's agent skills failed (\`node scripts/sdd/setup-agent-skills.mjs\`):"
-            quoted_tail
-        fi
     else
         echo "sdd: warning: \`npm ci --ignore-scripts --include=dev\` failed:"
         quoted_tail
     fi
+fi
+if [ $installed -eq 1 ] && ! OPENSPEC_TELEMETRY=0 node scripts/sdd/setup-agent-skills.mjs >"$log" 2>&1; then
+    echo "sdd: warning: generating OpenSpec's agent skills failed (\`node scripts/sdd/setup-agent-skills.mjs\`):"
+    quoted_tail
 fi
 
 # 2. State.

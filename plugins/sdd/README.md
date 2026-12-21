@@ -48,7 +48,7 @@ node scripts/sdd/setup-agent-skills.mjs
 
 The first installs the pinned OpenSpec CLI; the second generates OpenSpec's `/opsx:*` commands and
 `openspec-*` skills from it (they are gitignored). `bash scripts/sdd/setup.sh` does both,
-skipping the install when `node_modules` already holds this lock file's install, and shows the
+skipping only the install when `node_modules` already holds this lock file's install, and shows the
 last lines of a step that fails. `--ignore-scripts` keeps dependencies' install
 scripts from running, and nothing more: it doesn't make an unread lock file safe, since the lock
 decides what OpenSpec is and the second step runs it. Restart Claude Code afterwards to pick up the
@@ -164,7 +164,7 @@ session:
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
-| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
+| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated on every run, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
@@ -353,7 +353,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
 | A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
 | A reviewer's vote against is respected | n/a | Yes: no completion, bypass or not, goes past a Reject or Waiting-for-author vote, or a required reviewer who hasn't approved |
-| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted |
+| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted when it is an `archive/` branch |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |
 
 Unproven here, because no test can call Azure DevOps: that a completion naming a
@@ -374,6 +374,29 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.10
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/`, `.claude/sdd-version` and, on Azure DevOps, the pipeline template. What
+changes:
+
+- **`setup.sh` brings missing OpenSpec skills back.** It generated them only right after an install,
+  and had already recorded that install as current. So when generating failed, or the skills were
+  deleted later, every later run did nothing and said nothing. It now generates them on every run,
+  and warns each time that fails. A run with nothing to install takes a little longer for it.
+- **`setup.sh` installs nothing when `mktemp` fails,** and says so. It used to write its log to a
+  guessable name in the shared temporary folder.
+- **On Windows, npm scripts never run a `bash.exe` from inside the repository.** npm puts the
+  repository's `node_modules/.bin` on `PATH`, and `bash.mjs` looked there too. `SDD_BASH` still
+  names any bash you choose.
+- **The Azure Pipelines template installs with `npm ci --ignore-scripts --include=dev`,** the
+  documented install step. With `NODE_ENV=production` set on the build agent, npm left OpenSpec out
+  and the checks failed.
+- **That template checks the whole commit id it is given,** not one line of it, before it prints or
+  uses it.
+- **`sdd-azure-pr.sh` and `/sdd:archive-pr` say that completing deletes only an `archive/` branch,**
+  as it has since 0.5.2.
 
 ## Upgrading to 0.5.9
 

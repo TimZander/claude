@@ -55,6 +55,44 @@ out="$(ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "setup did not rerun npm ci after the lock file changed, with an older time"
 pass "setup runs npm ci --ignore-scripts only when the lock file's content changed, then generates skills"
 
+# The skills don't depend on an install being due (issue 328): a failed generation is retried and
+# warned about again, and deleted skills come back, with npm ci run only for the install.
+gen="$r6/scripts/sdd/setup-agent-skills.mjs"
+cp "$gen" "$TMP_ROOT/gen.mjs"
+echo 'console.error("no skills today"); process.exit(1)' > "$gen"
+echo '{"lockfileVersion":3,"x":1}' > "$r6/package-lock.json"
+for run in first second; do
+    : > "$NPM_LOG"
+    out="$(ss)" || fail "setup exited non-zero when the skill generation failed ($run run)"
+    printf '%s\n' "$out" | grep -q "warning: generating OpenSpec's agent skills failed" || { echo "$out"; fail "a failed skill generation not reported ($run run)"; }
+    printf '%s\n' "$out" | grep -qxF '  | no skills today' || { echo "$out"; fail "the generation's own error not shown ($run run)"; }
+done
+[ ! -s "$NPM_LOG" ] || fail "setup reinstalled because the skills failed"
+cp "$TMP_ROOT/gen.mjs" "$gen"
+: > "$STUB_INIT_LOG"
+out="$(ss)"
+[ ! -s "$NPM_LOG" ] || fail "setup ran npm ci only to generate the skills"
+grep -qx 'init --tools claude --no-animation' "$STUB_INIT_LOG" || fail "setup did not generate missing skills with node_modules current"
+[ -z "$out" ] || { echo "$out"; fail "setup reported something with nothing wrong and nothing installed"; }
+# Nothing is generated from an install that failed.
+: > "$STUB_INIT_LOG"
+echo '{"lockfileVersion":3,"x":2}' > "$r6/package-lock.json"
+out="$(NPM_FAILS=1 ss)"
+[ ! -s "$STUB_INIT_LOG" ] || fail "setup generated skills after a failed npm ci"
+pass "setup generates the skills on every run, and warns each time that fails"
+
+# No private temporary file, no log: never one with a guessable name.
+mfake="$TMP_ROOT/mktempbin"
+mkdir -p "$mfake" "$TMP_ROOT/shared"
+printf '#!/bin/bash\nexit 1\n' > "$mfake/mktemp"
+chmod +x "$mfake/mktemp"
+: > "$NPM_LOG"
+out="$(CI= TF_BUILD= TMPDIR="$TMP_ROOT/shared" PATH="$mfake:$nfake:$PATH" bash -c 'mkdir -p "$TMPDIR"; ln -s "$TMPDIR/victim" "$TMPDIR/sdd-setup.$$" 2>/dev/null; exec bash "$0" "$1"' "$r6/scripts/sdd/setup.sh" "$r6")" || fail "setup exited non-zero without mktemp"
+printf '%s\n' "$out" | grep -q 'warning: cannot make a temporary file' || { echo "$out"; fail "a failing mktemp not reported"; }
+[ ! -s "$NPM_LOG" ] || fail "setup installed without a log file"
+[ ! -e "$TMP_ROOT/shared/victim" ] || fail "setup wrote through a guessable log name"
+pass "setup stops the install, with a warning, when it can't make a temporary file"
+
 add_change "$r6" pending-one
 printf '\nADR detail: learning\n' >> "$r6/CLAUDE.md"
 out="$(ss)"

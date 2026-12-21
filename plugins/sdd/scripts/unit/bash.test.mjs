@@ -32,12 +32,17 @@ for (const [what, platform, given, files, want] of [
   ['windir, other case', 'win32', { PATH: 'c:/windows/system32', windir: 'C:/WINDOWS' }, ['c:/windows/system32/bash.exe'], null],
   ['SystemRoot with a trailing separator', 'win32', { ...env, SystemRoot: 'C:/Windows/' }, wsl, null],
   ['a relative Path entry is the repository, never searched', 'win32', { ...env, Path: `.;scripts;${sys}` }, [...wsl, 'bash.exe', 'scripts/bash.exe', 'git.exe', 'bin/bash.exe'], null],
+  ['npm puts the repository on Path, never searched', 'win32', { ...env, Path: `C:/Repo/node_modules/.bin;${env.Path}` },
+    [...wsl, 'C:/Repo/node_modules/.bin/git.exe', 'C:/Repo/node_modules/.bin/bash.exe', 'C:/Repo/node_modules/bin/bash.exe', 'C:/Repo/bin/bash.exe', 'C:/Program Files/Git/cmd/git.exe', 'C:/Program Files/Git/bin/bash.exe'],
+    'C:/Program Files/Git/bin/bash.exe'],
+  ['the repository on Path in another case', 'win32', { ...env, Path: `c:/repo/tools;C:/REPO;${sys}` }, [...wsl, 'c:/repo/tools/bash.exe', 'C:/REPO/bash.exe'], null],
+  ['a folder beside the repository that shares its name', 'win32', { ...env, Path: `C:/repo-tools;${sys}` }, [...wsl, 'C:/repo-tools/bash.exe'], 'C:/repo-tools/bash.exe'],
   ['a relative ProgramFiles', 'win32', { ...env, Path: sys, ProgramFiles: 'Program Files' }, [...wsl, 'Program Files/Git/bin/bash.exe'], null],
 ]) {
   test(`findBash_${what}_${want === null ? 'findsNone' : 'choosesExpectedBash'}`, () => {
     // Arrange
     const set = files.map(x => w(x).toLowerCase())
-    const options = { platform, env: platform === 'win32' ? we(given) : given, exists: (/** @type {string} */ x) => set.includes(x.toLowerCase()) }
+    const options = { platform, repo: ['C:/repo'].map(x => String(w(x))), env: platform === 'win32' ? we(given) : given, exists: (/** @type {string} */ x) => set.includes(x.toLowerCase()) }
 
     // Act
     const got = findBash(options)

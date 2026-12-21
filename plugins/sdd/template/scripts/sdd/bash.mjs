@@ -16,8 +16,8 @@
 // Exit status: the script's own; 2 a usage error; 127 when no bash is found.
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { win32 } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, win32 } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** @param {Record<string, string | undefined>} env @param {string} name Windows names are case-insensitive. */
 function envGet(env, name) {
@@ -39,11 +39,22 @@ function isWsl(file, env) {
 }
 
 /**
+ * Is the folder this one, or inside it? Windows paths, in any case.
+ * @param {string} dir
+ * @param {string} parent
+ */
+function isInside(dir, parent) {
+  const rest = win32.relative(parent, dir)
+  return rest !== '..' && !rest.startsWith('..\\') && !win32.isAbsolute(rest)
+}
+
+/**
  * The bash to run, or null when there is none.
- * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean }} options
+ * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean, repo: string[] }} options
+ *   repo: the repository's folder, as each path it is known by
  * @returns {string | null}
  */
-export function findBash({ platform, env, exists }) {
+export function findBash({ platform, env, exists, repo }) {
   const chosen = envGet(env, 'SDD_BASH')
   if (chosen !== undefined && chosen !== '') {
     return chosen
@@ -52,8 +63,10 @@ export function findBash({ platform, env, exists }) {
     return 'bash'
   }
   // Absolute entries only: a relative one (`.`) resolves against the repository npm runs in, so
-  // a bash.exe or git.exe committed there would be chosen.
-  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => win32.isAbsolute(x))
+  // a bash.exe or git.exe committed there would be chosen. Nor any entry inside the repository:
+  // npm puts its node_modules/.bin first.
+  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(x => win32.isAbsolute(x) && !repo.some(y => isInside(x, y)))
   const candidates = []
   // Git for Windows puts git.exe in Git\cmd (the default), Git\bin or Git\mingw64\bin; its
   // bash is Git\bin\bash.exe, which sets up PATH for the tools the scripts use.
@@ -91,7 +104,10 @@ if (isMain()) {
     console.error('usage: bash.mjs <script> [<args>...]')
     process.exit(2)
   }
-  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync })
+  // Two paths, because a junction or a subst drive can make them differ: npm builds PATH from the
+  // folder it runs in, and import.meta.url is the resolved one.
+  const repo = [process.cwd(), dirname(dirname(dirname(fileURLToPath(import.meta.url))))]
+  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync, repo })
   if (bash === null) {
     console.error('sdd: no bash found for npm scripts on Windows (WSL\'s bash doesn\'t count): install Git for Windows, or set SDD_BASH to a bash.exe')
     process.exit(127)
