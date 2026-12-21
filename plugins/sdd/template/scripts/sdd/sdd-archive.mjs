@@ -31,7 +31,8 @@
 //       a failure, never a match; so is a <base> with symbolic links or submodules
 //       under openspec/, where the CLI could write outside the checkout, and a <base> or
 //       <result> with another spelling of openspec/ or a malformed top folder, which a
-//       checkout and git read differently, and a <base> with either inside openspec/.
+//       checkout and git read differently, and a <base> with either, or with a control
+//       character in a name, inside openspec/.
 //       Right before each archive, in that order, the change's base pins must
 //       match the main specs as they are at that moment (unless pins are off in
 //       package.json). Unfinished tasks don't fail it: the change is archived as
@@ -153,8 +154,12 @@ export function linesOf(output) {
 
 /** The entries of `git ... -z` output, where names are never quoted. @param {string} output */
 const entriesOf = output => output.split('\0').filter(x => x !== '')
-/** The line that is an object's id: GIT_TRACE, say, puts others around it. @param {string} output */
-const idIn = output => linesOf(output).find(x => /^[0-9a-f]{40,64}$/.test(x)) ?? ''
+/**
+ * The object id that is all of git's standard output, or nothing. Never one line among others: a
+ * path that git prints can have line breaks, and what looks like an id between them.
+ * @param {string} output
+ */
+export const idIn = output => /^([0-9a-f]{40}|[0-9a-f]{64})\n?$/.exec(output)?.[1] ?? ''
 /** Output's lines that aren't blank. @param {string} output */
 const filledLines = output => linesOf(output).filter(x => !/^[ \t\r\v\f]*$/.test(x))
 /**
@@ -271,6 +276,17 @@ function git(args, { quiet = false } = {}) {
     throw new InternalError(`cannot run git: ${messageOf(ran.error)}`)
   }
   return { status: ran.status ?? -1, output: ran.stdout ?? '' }
+}
+
+/**
+ * Runs git for an answer: its standard output, apart from its errors and warnings. A warning can
+ * hold a path from the commit, so it must never be read as the answer, nor printed unquoted.
+ * @param {string[]} args
+ * @returns {Result & { said: string }}
+ */
+function answer(args) {
+  const ran = spawnSync('git', args, { env: childEnv(), encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] })
+  return { status: ran.status ?? -1, output: ran.stdout ?? '', said: ran.error ? messageOf(ran.error) : ran.stderr ?? '' }
 }
 
 /**
@@ -732,18 +748,20 @@ async function reproduce(io, root, base, result, changes) {
       return failedHere('- cannot stage the reproduced openspec/:', staged.output)
     }
     // It reads files again that changed right before they were staged, so it needs the same options.
-    const tree = await step('git', ['-C', checkout, ...asCommitted, 'write-tree', '--prefix=openspec/'])
-    if (tree.status !== 0) {
-      return failedHere('- cannot read the reproduced openspec/:', tree.output)
+    const tree = answer(['-C', checkout, ...asCommitted, 'write-tree', '--prefix=openspec/'])
+    await checkSignal(io)
+    const got = idIn(tree.output)
+    if (tree.status !== 0 || got === '') {
+      return failedHere('- cannot read the reproduced openspec/:', tree.said)
     }
     // The result has an openspec/, since it adds an archive folder there.
-    const wanted = await step('git', ['-C', root, 'rev-parse', '--verify', '--end-of-options', `${result}:openspec`])
-    if (wanted.status !== 0) {
-      return failedHere('- cannot read the result\'s openspec/:', wanted.output)
-    }
-    const got = idIn(tree.output)
+    const wanted = answer(['-C', root, 'rev-parse', '--verify', '--end-of-options', `${result}:openspec`])
+    await checkSignal(io)
     const want = idIn(wanted.output)
-    if (got === '' || got !== want) {
+    if (wanted.status !== 0 || want === '') {
+      return failedHere('- cannot read the result\'s openspec/:', wanted.said)
+    }
+    if (got !== want) {
       const stat = git(['-C', root, 'diff', '--stat', '--end-of-options', got, want], { quiet: true })
       lines.push('- re-running the archives on the base does not reproduce the result\'s openspec/:')
       addAll(lines, linesOf(stat.output).map(quoted))

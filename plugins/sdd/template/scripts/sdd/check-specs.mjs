@@ -26,7 +26,7 @@
 // openspec/ fails too, before the CLI runs: `openspec archive` writes through a linked capability
 // folder, outside the checkout. So does one with another spelling of openspec/, such as OpenSpec/
 // (a disk that ignores case checks it out into openspec/), or of a name in it that OpenSpec reads,
-// such as openspec/Specs/, or with a malformed folder.
+// such as openspec/Specs/, or with a malformed folder, or a control character in a name in openspec/.
 //
 // Prints `spec-validate: <state>`, `archived-specs: <state>` and `base-pins: <state>`, then as
 // its last line `spec-checks: success|failure`. Pins are checked only when they are on
