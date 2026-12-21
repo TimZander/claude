@@ -1,6 +1,6 @@
 ---
 description: Shortcut for /handoff. Write a resume note for the current work so /pickup (or /hp) can continue it later.
-argument-hint: "[optional: a note path in docs/handoffs/; defaults to docs/handoffs/<date>.md]"
+argument-hint: "[optional: a note path, docs/handoffs/<date>.md or <date>-<n>.md; defaults to docs/handoffs/<date>.md]"
 allowed-tools: Bash, Read, Write, Glob
 ---
 

@@ -131,6 +131,17 @@ If the command fails, the settings are invalid: report its message and don't mer
    `pull_request_target`, and whose `head_sha` is the PR's current head. Any other run, even one
    named `sdd-checks` with a `checks` job, could come from a workflow the PR itself added, and
    its verdict means nothing. Wait for that run to finish.
+
+   If that run ends with conclusion `startup_failure` and no jobs, and the repository is public
+   (`gh api repos/<owner>/<repo> --jq .visibility` prints `public`), the likely cause is GitHub's
+   default policy, which blocks `pull_request_target` in public repositories. The API doesn't
+   give the reason; only the run's page does. There is then no CI verdict, so don't merge on
+   your own re-run alone: report that cause, that the owner can allow the event in the
+   repository's **Settings → Actions → Policies**
+   (https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target),
+   and that the archive merges only with the owner's go-ahead (or once the policy is in place
+   and a new run passes). Don't report a bare `verdict=none`, and never switch the workflow to
+   `pull_request` to get a run.
 2. **Read its verdict.** You can't read commit statuses: read the `checks` job's log through the
    Actions API (or `gh run view --log`), save it to a file unedited, and run
    `bash scripts/sdd/sdd-verdict.sh <log-file>` (in a repository whose scripts predate sdd 0.5.2,

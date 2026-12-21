@@ -20,9 +20,21 @@ It works the same in a terminal, the desktop app and a cloud session. In a cloud
 | Command | What it does |
 |---|---|
 | `/handoff [note]` | Writes `docs/handoffs/<date>.md` with four sections (Current state, Next action, Remaining work, Decisions & gotchas), lists anything left stranded (uncommitted or unpushed work, debug probes, background processes, worktrees), and deletes an older note it replaces |
-| `/pickup [note]` | Takes the newest note, checks it against `git status` before trusting it, carries the decisions forward, deletes the note, and starts on the next action |
+| `/pickup [note]` | Takes the newest note in this checkout, checks it against `git status` before trusting it, carries the decisions forward, deletes the note, and starts on the next action |
 | `/handoff:relay [note]` | Cloud sessions only: writes and pushes a note, starts a new cloud session on the same branch that runs `/pickup` on it, and archives this one once the new session reports its pickup |
 | `/hh [note]`, `/hp [note]`, `/hr [note]` | Shortcuts for `/handoff`, `/pickup` and `/handoff:relay` |
+
+### Several worktrees
+
+A note belongs to the checkout that holds its work: `/handoff` writes it there, and `/pickup`
+resumes the newest note of the checkout it runs in, so run `/pickup` from the same folder. It also
+tells you about the notes in the repository's other worktrees on this machine, with their branches
+and next actions, but it doesn't resume one by itself, because the branch and the uncommitted files
+are over there. To resume one from where you are, give `/pickup` the note's full path.
+
+A committed note has a copy on every branch cut from its branch, so it can turn up in several
+worktrees. The main checkout of a submodule, or of a repository with a separate git directory, can't
+be found from its linked worktrees; `/pickup` then says that it wasn't searched.
 
 ### Cloud sessions: relay instead of `/clear`
 
@@ -86,8 +98,8 @@ A note is disposable task state, so it should never merge into `main` with the w
   needs nothing more: the file is still there. A cloud session's container is reclaimed after a
   period of inactivity, so there `/handoff` commits and pushes the note without asking. That commit
   holds only the note, goes on the current branch (never `main` or `master`), and is never
-  forced. A later session finds it with `/pickup`, which looks on remote branches when the
-  current one has none, and whose deletion is a commit of its own, pushed, so the branch stops
+  forced. A later session finds it with `/pickup`, which looks on remote branches when this
+  checkout has none, and whose deletion is a commit of its own, pushed, so the branch stops
   adding the note. On `main` (a PR that merged before pickup) the deletion is staged for the
   next work branch's first commit, since the script never commits there.
 - **Guarded at PR time.** `/craft-pr` stops if the branch still adds a note under
@@ -100,8 +112,8 @@ Outside a cloud session nothing is committed unless you ask. An older version ke
 
 - `commands/handoff.md`, `commands/pickup.md`, `commands/relay.md`: the commands;
   `commands/hh.md`, `commands/hp.md` and `commands/hr.md` are shortcuts that follow them.
-- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `open`, `remote`, `commit`,
-  `relay`, `drop` (see its header).
+- `scripts/handoff.sh`: the bookkeeping they call: `state`, `new`, `find`, `open`,
+  `remote`, `commit`, `relay`, `allowed`, `drop` (see its header).
 
 ## Tests
 

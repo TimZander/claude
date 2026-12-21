@@ -79,7 +79,12 @@ The installer script does the work; you run it, then report.
    - on GitHub: the `sdd-checks` workflow uses `pull_request_target`, so it runs from the
      default branch only after this PR merges; to gate merging, require its `checks` job in
      branch protection (or, with `"sdd": { "statuses": true }`, the `sdd/<check>` statuses one
-     by one);
+     by one). Tell the owner once, too, that in a public repository GitHub's default policy
+     blocks `pull_request_target`, so every `sdd-checks` run ends in `startup_failure` with no
+     jobs until the owner allows that event in the repository's **Settings → Actions →
+     Policies** (https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target);
+     private and internal repositories aren't affected. Never offer to switch the workflow to
+     `pull_request` instead: that lets a PR edit its own judge;
    - on Azure DevOps: create a pipeline from `.azure-pipelines/sdd-checks.yml` and add it to the
      default branch's Build Validation policy (Azure Repos ignores YAML PR triggers), and set a
      pipeline variable `SDD_DEFAULT_BRANCH` if the default branch isn't `main`. Say plainly

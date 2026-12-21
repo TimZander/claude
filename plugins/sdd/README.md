@@ -290,6 +290,22 @@ of the PR's merge commit, and puts the main-spec diff on the build's summary tab
 from a Build Validation policy (Azure Repos ignores YAML PR triggers); its verdicts are advisory,
 for the reasons below.
 
+### Public repositories on GitHub
+
+GitHub's default event policy blocks the `pull_request_target` event in public repositories (not
+in private or internal ones), and `sdd-checks` runs on `pull_request_target` on purpose, so that
+the default branch's code judges the PR. Under that policy every `sdd-checks` run ends in
+`startup_failure`, with no jobs and no log. The reason shows only on the run's page ("GitHub
+restricts `pull_request_target` on public repositories by default"); the API doesn't give it.
+
+The fix is the owner's: in the repository's **Settings → Actions → Policies**, add a policy that
+allows the `pull_request_target` event ([GitHub's
+docs](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)).
+No workflow change is needed, and runs succeed from the next PR event on. Don't switch
+`sdd-checks` to `pull_request` instead: that runs the PR's own copy of the workflow and scripts,
+so a PR could edit its own judge. `/sdd:init` names the policy for a public repository, and
+`/sdd:archive-pr` names it when a run ends this way.
+
 ## How the CI checks stay trustworthy
 
 The archive check decides whether a PR merges without code review, so a PR must not be able to run
@@ -359,7 +375,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.8
+## Upgrading to 0.5.9
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
 It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
@@ -413,6 +429,19 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
 - **A sparse checkout is checked whole.** From one without `openspec/specs/`, `check-specs` passed
   an invalid spec, `verify` refused a faithful archive, and `sdd-specs.mjs spec-diff` couldn't
   archive a change that modifies a requirement.
+
+## Upgrading to 0.5.8
+
+Update the plugin (`/plugin update sdd`). Only the plugin's texts change, so nothing in a
+repository does; `/sdd:init` only records the version. What changes:
+
+- **Public GitHub repositories need an Actions policy for `sdd-checks`.** GitHub's default policy
+  blocks `pull_request_target` in public repositories, so `sdd-checks` ends in `startup_failure`
+  with no jobs. The README explains it ([Public repositories on
+  GitHub](#public-repositories-on-github)), `/sdd:init` tells the owner of a public repository,
+  and `/sdd:archive-pr` names it as the likely cause and asks the owner for a go-ahead instead of
+  reporting `verdict=none` without a reason. If your public repository's `sdd-checks` runs end
+  this way, allow `pull_request_target` in **Settings → Actions → Policies**.
 
 ## Upgrading to 0.5.7
 
