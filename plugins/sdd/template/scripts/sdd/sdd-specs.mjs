@@ -49,13 +49,16 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { archivedChangeName, isSpecialMode, isValidChangeName, readConfig, specialEntries, SYMLINK_MODE, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
+import { cleanEnv, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, mayBeInOpenspec, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
 const CHANGES_DIR = 'openspec/changes'
 const ARCHIVE_DIR = `${CHANGES_DIR}/archive`
 const SHA256 = /^[0-9a-f]{64}$/
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+// For git, which lists every file of a commit.
+const MAX_GIT_OUTPUT_BYTES = 8 * MAX_OUTPUT_BYTES
 const CLI_TIMEOUT_MS = 300_000
 
 export class InternalError extends Error {}
@@ -222,7 +225,7 @@ export function codeSpan(text) {
  * @returns {Buffer}
  */
 function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, env: childEnv(), maxBuffer: MAX_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
+  return execFileSync('git', args, { cwd, env: childEnv(), maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 /** @param {string} cwd @param {string[]} args */
@@ -230,12 +233,9 @@ function git(cwd, args) {
   return runGit(cwd, args).toString('utf8')
 }
 
-/** The environment for child processes: no GitHub tokens, telemetry and colour off. */
+/** The environment for child processes, with telemetry and colour off. */
 function childEnv() {
-  const env = { ...process.env, OPENSPEC_TELEMETRY: '0', NO_COLOR: '1', GIT_LFS_SKIP_SMUDGE: '1' }
-  delete env.GITHUB_TOKEN
-  delete env.GH_TOKEN
-  return env
+  return { ...cleanEnv(), OPENSPEC_TELEMETRY: '0', NO_COLOR: '1' }
 }
 
 /** The openspec/ tree of one commit (`ref`) or of a directory on disk (`dir`). */
@@ -247,6 +247,8 @@ export class Tree {
     this.dir = options.dir
     /** @type {Map<string, string> | null} path → mode */
     this.entries = null
+    /** @type {Map<string, string>} path → blob id, for a commit */
+    this.ids = new Map()
   }
 
   /** @returns {Map<string, string>} */
@@ -257,8 +259,11 @@ export class Tree {
     /** @type {Map<string, string>} */
     let entries = new Map()
     if (this.ref !== undefined) {
-      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref, '--', 'openspec'])
-      entries = treeEntries(out)
+      // All of it, with ids: in a malformed commit, git may not find openspec/ by its name.
+      const out = git(/** @type {string} */ (this.repo), ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', this.ref])
+      const under = out.split('\0').filter(x => /^[^\t]*\topenspec(\/|$)/.test(x))
+      entries = treeEntries(under.join('\0'))
+      this.ids = new Map(under.map(x => [x.slice(x.indexOf('\t') + 1), x.slice(0, x.indexOf('\t')).split(' ')[2]]))
     } else {
       const root = /** @type {string} */ (this.dir)
       const walk = (/** @type {string} */ d) => {
@@ -288,11 +293,6 @@ export class Tree {
     return [...this.openspecEntries().keys()].filter(x => x === prefix || x.startsWith(`${prefix}/`)).sort()
   }
 
-  /** Symbolic links and submodules under openspec/. */
-  specialEntries() {
-    return specialEntries(this.openspecEntries())
-  }
-
   /** @param {string} path @returns {string | null} */
   text(path) {
     const mode = this.openspecEntries().get(path)
@@ -300,7 +300,7 @@ export class Tree {
       return null
     }
     if (this.ref !== undefined) {
-      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', '--end-of-options', `${this.ref}:${path}`]).toString('utf8')
+      return runGit(/** @type {string} */ (this.repo), ['cat-file', 'blob', '--end-of-options', /** @type {string} */ (this.ids.get(path))]).toString('utf8')
     }
     return readFileSync(join(/** @type {string} */ (this.dir), path), 'utf8')
   }
@@ -602,10 +602,11 @@ function openspec(cliRoot, cwd, args) {
  * @returns {T}
  */
 function withWorktree(repo, ref, fn) {
+  // Only read from disk, for a comment on the PR: git stages nothing here, as `verify` does.
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
+    git(repo, [...NO_HOOKS, ...WHOLE_CHECKOUT, 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
     return fn(dir)
   } finally {
     let removed = true
@@ -736,7 +737,9 @@ function loadPair(env, baseRev, resultRev) {
   const parts = git(env.repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', baseSha, resultSha]).split('\0').filter(x => x !== '')
   const baseActive = new Set(base.activeChanges())
   const rule = env.config.changeNames
-  const unsafe = result.specialEntries().map(x => `symbolic link or submodule: ${x}`)
+  const top = runGit(env.repo, listTop(resultSha)).toString('latin1')
+  const flaws = commitFlaws(top, runGit(env.repo, listOpenspec(resultSha)).toString('latin1'))
+  const unsafe = flaws.map(x => `${x.what}: ${Buffer.from(x.name, 'latin1').toString('utf8')}`)
   for (const name of result.activeChanges().filter(x => !isValidChangeName(x, rule))) {
     unsafe.push(`not a valid change name: ${name}`)
   }
@@ -751,7 +754,7 @@ function loadPair(env, baseRev, resultRev) {
       archives.push({ folder, name })
     }
   }
-  return { baseSha, resultSha, base, result, files: parts, baseActive, archives, existing, unsafe }
+  return { baseSha, resultSha, base, result, files: parts, baseActive, archives, existing, unsafe, top }
 }
 
 const MAIN_SPEC = /^openspec\/specs\/(.+)\/spec\.md$/
@@ -810,7 +813,9 @@ async function cmdRequirements(env, baseRev, resultRev) {
     return items.length === 0 ? 0 : 1
   }
   const p = loadPair(env, baseRev, resultRev)
-  if (!p.files.some(x => x.startsWith('openspec/')) && p.baseActive.size === 0) {
+  // Also in another spelling: a disk that ignores case puts OpenSpec/ in it. What the base already
+  // has there is no fault of a PR that touches none of it.
+  if (!p.files.some(mayBeInOpenspec) && p.baseActive.size === 0) {
     return verdict([])
   }
   if (p.unsafe.length > 0) {
@@ -1009,7 +1014,7 @@ async function cmdSpecDiff(env, baseRev, resultRev, out) {
   if (p.unsafe.length > 0) {
     return done('failure', `${HEADER}\n\nThis PR has unsafe OpenSpec content, so no diff is shown.`, p.unsafe)
   }
-  if (git(env.repo, ['ls-tree', '--name-only', '--end-of-options', p.resultSha, 'node_modules']).trim() !== '') {
+  if (tracksNodeModules(p.top)) {
     return done('failure', `${HEADER}\n\nThis PR tracks \`node_modules/\`, so no diff is shown.`, ['the result tracks node_modules/'])
   }
   const active = p.result.activeChanges()

@@ -53,16 +53,273 @@ out="$(STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5
     || { echo "$out"; fail "verify with overlapping names"; }
 pass "verify renames the folder each archive added, not a look-alike"
 
+# The same archive still passes, and the user's index is left alone, when GIT_DIR and GIT_WORK_TREE
+# name the user's work tree, and from a sparse checkout without the main specs.
+git -C "$r5" ls-files -s > "$TMP_ROOT/r5-index"
+expect_exit 0 env GIT_DIR="$(node_path "$r5/.git")" GIT_WORK_TREE="$(node_path "$r5")" STUB_DATE=2026-09-09 \
+    bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+git -C "$r5" ls-files -s | cmp -s - "$TMP_ROOT/r5-index" || fail "verify changed the user's index"
+# With the PR checked out, git would otherwise compare that checkout with itself: a tampered archive passes.
+git -C "$r5" checkout -q -b tampered
+echo tampered >> "$r5/openspec/specs/foo/spec.md"
+git -C "$r5" commit -q -am tampered
+expect_exit 1 env GIT_DIR="$(node_path "$r5/.git")" GIT_WORK_TREE="$(node_path "$r5")" STUB_DATE=2026-09-09 \
+    bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a tampered archive refused for another reason"; }
+git -C "$r5" checkout -q main
+# The base needs the spec that the change modifies, or a sparse copy of it would archive the same.
+git -C "$r5" checkout -q -b modifies
+mkdir -p "$r5/openspec/changes/mod/specs/shop"
+printf '## MODIFIED Requirements\n\n### Requirement: Cart\nThe cart SHALL be big.\n' > "$r5/openspec/changes/mod/specs/shop/spec.md"
+mkdir -p "$r5/openspec/specs/shop"
+printf '# Shop\n\n## Purpose\nA shop.\n\n## Requirements\n\n### Requirement: Cart\nThe cart SHALL be small.\n' > "$r5/openspec/specs/shop/spec.md"
+echo '{ "sdd": { "pins": false } }' > "$r5/package.json"
+git -C "$r5" add -A && git -C "$r5" commit -q -m "a change that modifies"
+STUB_DATE=2026-02-03 bash "$r5/scripts/sdd/sdd-archive.sh" run -C "$r5" >/dev/null
+git -C "$r5" add -A && git -C "$r5" commit -q -m archive
+sparse_checkout "$r5" openspec/specs/shop
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base HEAD~1 --result HEAD
+whole_checkout "$r5"
+git -C "$r5" checkout -q main
+pass "verify re-runs the archives on the whole base, whatever GIT_WORK_TREE or a sparse checkout says"
+
+# The same through the repository's config: with extensions.worktreeConfig, a core.worktree there
+# also holds in the scratch checkout, so git in it reads the user's checkout (here, the tampered PR).
+git -C "$r5" checkout -q tampered
+git -C "$r5" config extensions.worktreeConfig true
+git -C "$r5" config core.worktree "$(node_path "$r5")"
+expect_exit 3 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q 'core.worktree' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.worktree not given as the reason"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a tampered archive passed with core.worktree set"; }
+git -C "$r5" config --unset core.worktree
+git -C "$r5" config --unset extensions.worktreeConfig
+git -C "$r5" checkout -q main
+pass "verify fails when core.worktree points its checkout elsewhere"
+
+# A local refs/replace/ entry shows another commit in place of the tampered one.
+git -C "$r5" replace tampered main
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a replaced commit refused for another reason"; }
+git -C "$r5" replace -d tampered >/dev/null
+pass "verify reads the commits themselves, not their replacements"
+
+# A PR that only copies the change into archive/, neither applying it nor moving it. With
+# core.ignoreStat, git doesn't see what the archive edited.
+git -C "$r5" checkout -q -b copied
+add_change "$r5" foo newer
+git -C "$r5" add -A && git -C "$r5" commit -q -m "change foo again"
+cp -R "$r5/openspec/changes/foo" "$r5/openspec/changes/archive/2026-04-04-foo"
+git -C "$r5" add -A && git -C "$r5" commit -q -m "copied, not archived"
+git -C "$r5" config core.ignoreStat true
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base HEAD~1 --result HEAD
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.ignoreStat: refused for another reason"; }
+git -C "$r5" config --unset core.ignoreStat
+git -C "$r5" checkout -q main
+pass "verify sees every file the archives edit, whatever core.ignoreStat says"
+
+# A clean filter that only this clone has makes the same edit to the reproduction that the PR made by hand.
+git -C "$r5" config filter.tamper.clean "sed '\$a tampered'"
+echo 'openspec/specs/foo/** filter=tamper' > "$r5/.git/info/attributes"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a clean filter: refused for another reason"; }
+# One that git requires, and that fails, doesn't fail a faithful archive.
+git -C "$r5" config filter.tamper.clean false
+git -C "$r5" config filter.tamper.required true
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+# git can't be told on its command line to turn this one off.
+git -C "$r5" config 'filter.a=b.clean' cat
+expect_exit 3 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+grep -q 'filter "a=b"' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a filter that can't be turned off not named"; }
+git -C "$r5" config --remove-section 'filter.a=b'
+# GIT_CONFIG names the only file that `git config` reads, and no other git command looks at it.
+git -C "$r5" config --remove-section filter.tamper
+git -C "$r5" config filter.tamper.clean "sed '\$a tampered'"
+: > "$TMP_ROOT/empty-config"
+expect_exit 1 env GIT_CONFIG="$(node_path "$TMP_ROOT/empty-config")" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "GIT_CONFIG: refused for another reason"; }
+git -C "$r5" config --remove-section filter.tamper
+rm "$r5/.git/info/attributes"
+# One that applies only in the temporary checkout, to the file the PR altered: on others, it would
+# make the trees differ, and fail the PR for that.
+worktree_filter "$r5" 'openspec/specs/foo/**' clean "sed '\$a tampered'"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a filter for worktrees: refused for another reason"; }
+no_worktree_filter "$r5"
+pass "verify compares the files as the archives wrote them, whatever filters this clone has"
+
+# Nor does a hook run when the reproduction is staged, where it could change what is compared.
+mkdir -p "$TMP_ROOT/hooks.r5"
+printf '#!/bin/sh\necho ran >> "%s"\n' "$TMP_ROOT/hook-ran" > "$TMP_ROOT/hooks.r5/post-index-change" && chmod +x "$TMP_ROOT/hooks.r5/post-index-change"
+git -C "$r5" config core.hooksPath "$(node_path "$TMP_ROOT/hooks.r5")"
+git -C "$r5" update-index --force-write-index && [ -e "$TMP_ROOT/hook-ran" ] || fail "test setup: git doesn't run the hook"
+rm "$TMP_ROOT/hook-ran"
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+[ ! -e "$TMP_ROOT/hook-ran" ] || fail "verify ran a post-index-change hook"
+git -C "$r5" config --unset core.hooksPath
+pass "verify runs no hook while it stages the reproduction"
+
+# An fsmonitor hook is a command from the repository's config: it doesn't run.
+printf '#!/bin/sh\necho ran >> "%s"\n' "$TMP_ROOT/fsmonitor-ran" > "$TMP_ROOT/fsmonitor" && chmod +x "$TMP_ROOT/fsmonitor"
+git -C "$r5" config core.fsmonitor "$(node_path "$TMP_ROOT/fsmonitor")"
+rm -f "$TMP_ROOT/fsmonitor-ran"
+expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+[ ! -e "$TMP_ROOT/fsmonitor-ran" ] || fail "verify ran the fsmonitor hook"
+git -C "$r5" config --unset core.fsmonitor
+# What git traces on its error output isn't taken for its answer.
+expect_exit 0 env GIT_TRACE=1 GIT_TRACE_SETUP=1 STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+pass "verify runs no fsmonitor hook, and reads only git's answers"
+
+# A commit whose top folder names openspec twice, or a path with a slash, checks out with the last
+# one's files, where git reads the first: a tampered spec beside the faithful tree.
+for how in twice slash; do
+    forged="$(malformed_commit "$r5" main "$how" foo tampered)"
+    expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$forged"
+    grep -q '^- malformed commit, ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) not named"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a malformed commit ($how) passed verify"; }
+done
+pass "verify refuses a commit with two entries named openspec, or a name with a slash"
+# A top folder out of git's order hides openspec/ from `git ls-tree <commit> openspec`: the tampered
+# archive read as a PR that archives nothing, and a base's links went unseen.
+forged="$(malformed_commit "$r5" tampered unsorted x x)"
+[ -z "$(git -C "$r5" ls-tree -r "$forged" openspec)" ] || fail "test setup: git finds openspec/ in the unsorted commit"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$forged"
+grep -q "^- malformed commit, names out of git's order" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unsorted result not named"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "an unsorted result's verdict"; }
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$(malformed_commit "$r5" "$base5" unsorted x x)" --result main
+grep -q "^- malformed commit, names out of git's order" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unsorted base not named"; }
+pass "verify refuses a commit whose top folder is out of git's order"
+
+# More problems than one call takes arguments are still the PR's (exit 1), each on its line.
+many() { # the folder the files go in, at the top or in openspec/
+    node -e '
+  const [repo, commit, count, folder] = process.argv.slice(1)
+  const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input, maxBuffer: Infinity }).toString()
+  const blob = git(["hash-object", "-w", "--stdin"], "x").trim()
+  const files = git(["mktree"], Array.from({ length: Number(count) }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("")).trim()
+  const add = (tree, name, id) => git(["mktree"], `${git(["ls-tree", tree]).split("\n").filter(x => !x.endsWith(`\t${name}`)).join("\n")}040000 tree ${id}\t${name}\n`.replace(/([^\n])(040000 tree \S+\t\S+\n)$/, "$1\n$2")).trim()
+  const top = folder === "" ? add(commit, "many", files) : add(commit, folder, add(`${commit}:${folder}`, "many", files))
+  console.log(git(["commit-tree", "-p", commit, "-m", "many", top]).trim())
+' "$(node_path "$r5")" main 200000 "$1"
+}
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$(many "")"
+[ "$(grep -c '^- changed outside openspec/: many/f' "$TMP_ROOT/out")" = 200000 ] || fail "not every one of many problems printed"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result "$(many openspec)"
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { tail -n 5 "$TMP_ROOT/out"; fail "very many files under openspec/: refused for another reason"; }
+pass "verify gives its verdict on a PR that changes very many files"
+
+# `openspec archive` follows a capability folder that is a link, and writes spec.md where it points.
+# The link stays, so the reproduction would match. It is made in the index, so this runs on Windows
+# too, where git checks it out as a text file.
+rl="$(fresh_repo)"
+mkdir -p "$rl/scripts" && cp -R "$T" "$rl/scripts/sdd" && install_stub "$rl" && echo node_modules > "$rl/.gitignore"
+outside="$TMP_ROOT/linked-capability"
+mkdir -p "$outside" && echo 'not in the checkout' > "$outside/spec.md"
+add_change "$rl" linked-cap
+git -C "$rl" add -A
+blob="$(printf '%s' "$(node_path "$outside")" | git -C "$rl" hash-object -w --stdin)"
+git -C "$rl" update-index --add --cacheinfo "120000,$blob,openspec/specs/linked-cap"
+git -C "$rl" commit -q -m base && git -C "$rl" reset -q --hard
+git -C "$rl" checkout -q -b arc
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/linked-cap openspec/changes/archive/2026-02-03-linked-cap
+git -C "$rl" commit -q -m archive && git -C "$rl" checkout -q main
+untouched() { # what ran
+    [ "$(cat "$outside/spec.md")" = 'not in the checkout' ] || { cat "$TMP_ROOT/out"; fail "$1 wrote through a linked capability folder"; }
+    grep -qx -- '- symbolic link or submodule: openspec/specs/linked-cap' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1 didn't name the link"; }
+}
+for pins in true false; do
+    echo "{ \"sdd\": { \"pins\": $pins } }" > "$rl/package.json"
+    expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base main --result arc
+    untouched "verify (pins: $pins)"
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "verify passed a base with a linked capability folder (pins: $pins)"; }
+done
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" run -C "$rl"
+untouched run
+[ -d "$rl/openspec/changes/linked-cap" ] || fail "run archived a change beside a linked capability folder"
+# A submodule is refused too.
+git -C "$rl" checkout -q -b sub-base main
+git -C "$rl" rm -q --cached openspec/specs/linked-cap
+git -C "$rl" update-index --add --cacheinfo "160000,$(git -C "$rl" rev-parse main),openspec/specs/sub"
+git -C "$rl" commit -q -m submodule
+mkdir -p "$rl/openspec/changes/archive" && git -C "$rl" mv openspec/changes/linked-cap openspec/changes/archive/2026-02-03-linked-cap
+git -C "$rl" commit -q -m archive
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base HEAD~1 --result HEAD
+grep -qx -- '- symbolic link or submodule: openspec/specs/sub' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a submodule not named"; }
+# So is a link in a folder that differs from openspec/ in case only: on a disk that ignores case, it is
+# checked out into openspec/. (On one that doesn't, it is harmless, but the verdict is the same.)
+git -C "$rl" checkout -q -f -b case-base main
+git -C "$rl" rm -q --cached openspec/specs/linked-cap
+git -C "$rl" update-index --add --cacheinfo "120000,$blob,OpenSpec/Specs/linked-cap"
+git -C "$rl" commit -q -m "other case" && other="$(git -C "$rl" rev-parse HEAD)"
+tree="$(git -C "$rl" rev-parse arc^{tree})"
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base "$other" --result "$(git -C "$rl" commit-tree -p "$other" -m archive "$tree")"
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a link under OpenSpec/ not refused"; }
+! grep -q '^  | ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the CLI ran beside a link under OpenSpec/"; }
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" run -C "$rl"
+grep -qx -- '- another spelling of openspec/: OpenSpec' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "run: a link under OpenSpec/ not refused"; }
+# So is another spelling below openspec/, in the base's files or in the index.
+git -C "$rl" checkout -q -f -b low-case main
+git -C "$rl" rm -q --cached openspec/specs/linked-cap
+git -C "$rl" update-index --add --cacheinfo "100644,$blob,openspec/Specs/evil/spec.md"
+git -C "$rl" commit -q -m "other case below"
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base low-case --result "$(git -C "$rl" commit-tree -p low-case -m archive "$tree")"
+grep -qx -- '- another spelling of openspec/specs/: openspec/Specs' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "openspec/Specs/ not refused"; }
+expect_exit 1 bash "$rl/scripts/sdd/sdd-archive.sh" run -C "$rl"
+grep -qx -- '- another spelling of openspec/specs/: openspec/Specs' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "run: openspec/Specs/ not refused"; }
+# A PR that archives nothing isn't judged by the base's links.
+expect_exit 0 bash "$rl/scripts/sdd/sdd-archive.sh" verify -C "$rl" --base main --result main
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: not-an-archive-pr' ] || { cat "$TMP_ROOT/out"; fail "a linked base judged a PR that archives nothing"; }
+# A listing that fails is never "no links".
+expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='ls-tree -r -t' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+grep -q '^- reason: git ls-tree failed, so what the base holds is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing listing of openspec/ not reported"; }
+pass "verify and run refuse links under openspec/, and write nothing through them"
+
+# run writes to the files on disk, where a link may be untracked, or in a merge conflict whose last
+# side is a file. A junction, so it is a real link on Windows too.
+ru="$(fresh_repo)"
+mkdir -p "$ru/scripts" "$ru/openspec/specs" && cp -R "$T" "$ru/scripts/sdd" && install_stub "$ru" && echo node_modules > "$ru/.gitignore"
+add_change "$ru" linked-cap
+git -C "$ru" add -A && git -C "$ru" commit -q -m base
+node -e 'require("fs").symlinkSync(process.argv[1], process.argv[2], "junction")' "$(node_path "$outside")" "$(node_path "$ru/openspec/specs/linked-cap")"
+for how in untracked unmerged; do
+    if [ "$how" = unmerged ]; then
+        # The link is gone from the disk, so only the index has it.
+        node -e 'require("fs").rmSync(process.argv[1])' "$(node_path "$ru/openspec/specs/linked-cap")"
+        echo 'the other side' > "$ru/openspec/specs/linked-cap"
+        blob="$(printf '%s' "$(node_path "$outside")" | git -C "$ru" hash-object -w --stdin)"
+        printf '120000 %s 2\topenspec/specs/linked-cap\n100644 %s 3\topenspec/specs/linked-cap\n' "$blob" "$blob" | git -C "$ru" update-index --index-info
+    fi
+    expect_exit 1 bash "$ru/scripts/sdd/sdd-archive.sh" run -C "$ru"
+    untouched "run ($how)"
+    [ -d "$ru/openspec/changes/linked-cap" ] || fail "run archived a change beside an $how link"
+done
+git -C "$ru" rm -q -f --cached openspec/specs/linked-cap && rm "$ru/openspec/specs/linked-cap"
+# A link deeper than a capability folder, one among the changes, and openspec/ itself.
+mkdir -p "$ru/openspec/specs/linked-cap" "$TMP_ROOT/moved"
+for at in openspec/specs/linked-cap/deeper openspec/changes/linked-cap/extra openspec; do
+    [ "$at" != openspec ] || mv "$ru/openspec" "$TMP_ROOT/moved/openspec"
+    target="$outside" && [ "$at" != openspec ] || target="$TMP_ROOT/moved/openspec"
+    node -e 'require("fs").symlinkSync(process.argv[1], process.argv[2], "junction")' "$(node_path "$target")" "$(node_path "$ru/$at")"
+    expect_exit 1 bash "$ru/scripts/sdd/sdd-archive.sh" run -C "$ru"
+    grep -qx -- "- symbolic link or submodule: $at" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "run: the link $at not named"; }
+    node -e 'require("fs").rmSync(process.argv[1])' "$(node_path "$ru/$at")"
+done
+mv "$TMP_ROOT/moved/openspec" "$ru/openspec"
+[ -d "$ru/openspec/changes/linked-cap" ] || fail "run archived a change beside a link"
+# A listing that fails is never "no links" here either.
+expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='ls-files -s' bash "$ru/scripts/sdd/sdd-archive.sh" run -C "$ru"
+[ -d "$ru/openspec/changes/linked-cap" ] || fail "run archived a change though git could not list the index"
+pass "run refuses a link that is untracked, unmerged, deeper down or openspec/ itself"
+
 # A failing `git diff` is a failure, never "nothing changed outside openspec/" (fail-open under
 # pipefail with `| grep -v ... || true`, found in review).
 expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='diff --no-renames --name-only' STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
 grep -q 'failed, so what the PR changes outside openspec/ is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git diff not reported"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git diff passed verify"; }
 # Nor is a failing `git ls-tree` read as "no folders", which could end in not-an-archive-pr.
-for dir in openspec/changes/archive/ openspec/changes/; do
-    expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT="$dir" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
-    grep -q "^- reason: git ls-tree [0-9a-f]* $dir failed, so what it holds is unknown" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git ls-tree of $dir not reported"; }
-    [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git ls-tree of $dir passed verify"; }
+for words in 'ls-tree -r -d' 'ls-tree -z'; do
+    expect_exit 3 env NODE_OPTIONS="$SHIM" SDD_FAKE_GIT="$words" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
+    grep -q '^- reason: git ls-tree failed, so what the base holds is unknown' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git $words not reported"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-mechanical: failure" ] || { cat "$TMP_ROOT/out"; fail "a failing git $words passed verify"; }
 done
 # And the same archive, with git working, still passes: the shim is what failed it.
 expect_exit 0 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result HEAD
@@ -111,18 +368,21 @@ git -C "$rg" config core.hooksPath "$rghooks"
 expect_exit 0 env STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
 git -C "$rg" config --unset core.hooksPath
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "a hook's file reached the reproduction"; }
-gate_fails() { # what the stub gate prints before it exits 1
+# Node itself exits 1 when a script can't load or throws, so 1 counts as the gate's verdict only
+# with a problem line; without one, this checkout failed (3).
+gate_crashes() { # what the stub gate prints before it exits 1
     printf 'if (process.argv[2] === "gate") { process.stdout.write(%s); process.exit(1) }\n' "$1" > "$rg/scripts/sdd/sdd-specs.mjs"
-    expect_exit 1 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
+    expect_exit 3 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
     git -C "$rg" checkout -q -- scripts/sdd/sdd-specs.mjs
     [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a failed gate passed: $1"; }
-    grep -qxF -- '- the base-pin gate failed for packages' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failed gate without a reason: $1"; }
+    grep -qxF -- '- the base-pin gate could not run for packages:' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failed gate without a reason: $1"; }
     ! grep -q 'does not reproduce' "$TMP_ROOT/out" || fail "a failed gate reported as a mismatch: $1"
-    ! grep -v -e '^- ' -e '^  | ' -e '^archive-mechanical: ' "$TMP_ROOT/out" | grep -q . || { cat "$TMP_ROOT/out"; fail "a line outside the format: $1"; }
+    ! grep -v -e '^- ' -e '^  | ' -e '^sdd-archive: ' -e '^archive-mechanical: ' "$TMP_ROOT/out" | grep -q . || { cat "$TMP_ROOT/out"; fail "a line outside the format: $1"; }
 }
-gate_fails "''"
-gate_fails "'  \\n'"
-gate_fails "'TypeError: boom\\n    at x (y.js:1)\\n'"
+gate_crashes "''"
+gate_crashes "'  \\n'"
+gate_crashes "'- note: packages: 1 of 1 tasks not done\\n'"
+gate_crashes "'TypeError: boom\\n    at x (y.js:1)\\n'"
 grep -qxF -- '  | TypeError: boom' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the gate's own output not quoted"; }
 # A gate that crashes (exit 2 or 3) is this checkout failing (exit 3), not a verdict on the PR.
 printf 'if (process.argv[2] === "gate") { console.error("sdd-specs: cannot load the OpenSpec parsers"); process.exit(3) }\n' > "$rg/scripts/sdd/sdd-specs.mjs"
@@ -294,6 +554,11 @@ grep -qx -- '- reason: node is not installed' "$TMP_ROOT/out" || { cat "$TMP_ROO
 expect_exit 3 bash "$rw/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD
 grep -qx -- '- reason: cannot load sdd-config.mjs: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs not explained"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a missing sdd-config.mjs without a verdict"; }
+# One from an older sdd, without what verify needs, gives the same reason.
+cp -R "$T" "$TMP_ROOT/mixed-sdd"
+sed 's/^export function commitFlaws/function commitFlaws/' "$T/sdd-config.mjs" > "$TMP_ROOT/mixed-sdd/sdd-config.mjs"
+expect_exit 3 env STUB_DATE=2026-09-09 bash "$TMP_ROOT/mixed-sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+grep -qx -- '- reason: cannot load sdd-config.mjs: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an older sdd-config.mjs not explained"; }
 # Node stopping before the script runs is this checkout failing (3), not the PR (1).
 node_stops() { # what is wrong; the command
     local what="$1"

@@ -6,33 +6,219 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { run, archivedChangeName, specialEntries, treeEntries } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
+const { run, archivedChangeName, commitFlaws, indexFlaws, tracksNodeModules } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
 
-test('specialEntries_LinksAndSubmodules_AreTheOnlyOnesListed', () => {
+const LINK = 'symbolic link or submodule'
+const SPELLING = 'another spelling of openspec/'
+/** A listing as git prints it with -z. @param {string[]} entries */
+const listed = entries => entries.map(x => `${x}\0`).join('')
+/** The top folder of a commit, as git lists it. @param {string[]} names */
+const top = names => listed(names.map(x => `040000 tree a1\t${x}`))
+/** Files under openspec/ as \`git ls-tree -r -t\` lists them: in order, each folder before what is in it. @param {string[]} entries */
+function under(entries) {
+  const paths = entries.map(x => x.split('\t').slice(1).join('\t'))
+  const folders = new Set(paths.flatMap(x => x.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))))
+  const keyed = [...entries.map((x, i) => [paths[i], x]), ...[...folders].map(x => [`${x}/`, `040000 tree b1\t${x}`])]
+  return listed(keyed.sort(([a], [b]) => (a < b ? -1 : 1)).map(([, x]) => x))
+}
+
+test('commitFlaws_LinksAndSubmodules_AreTheOnlyFilesNamed', () => {
   // Arrange
-  const listing = [
+  const files = under([
     '160000 commit a1\topenspec/specs/sub',
     '100644 blob a2\topenspec/specs/nav/spec.md',
     '100755 blob a3\topenspec/run.sh',
     '120000 blob a4\topenspec/specs/a\tb\nc',
-  ].map(x => `${x}\0`).join('')
+  ])
 
   // Act
-  const special = specialEntries(treeEntries(listing))
+  const flaws = commitFlaws(top(['docs', 'openspec-notes', 'openspec']), files)
 
   // Assert
-  assert.deepEqual(special, ['openspec/specs/a\tb\nc', 'openspec/specs/sub'])
+  assert.deepEqual(flaws, [{ what: LINK, name: 'openspec/specs/a\tb\nc' }, { what: LINK, name: 'openspec/specs/sub' }])
 })
 
-test('specialEntries_EmptyListing_ListsNothing', () => {
+test('commitFlaws_NamesADiskMayTakeForOpenspec_AreNamed', () => {
   // Arrange
-  const listing = ''
+  const asBytes = Buffer.from('open\u017fpec', 'utf8').toString('latin1')
+  const names = ['OpenSpec', asBytes, 'open\u017fpec']
+  const inOrder = [...names, 'openspec', 'openspecs', 'my-openspec'].sort()
 
   // Act
-  const special = specialEntries(treeEntries(listing))
+  const flaws = commitFlaws(top(inOrder))
 
   // Assert
-  assert.deepEqual(special, [])
+  assert.deepEqual(flaws, [...names].sort().map(name => ({ what: SPELLING, name })))
+})
+
+test('commitFlaws_MalformedCommit_NamesWhatIsWrong', () => {
+  // Arrange
+  const twice = 'malformed commit, two entries with one name'
+  const slash = 'malformed commit, a name with a slash'
+  const file = 'openspec/specs/nav/spec.md'
+  const files = under([`100644 blob a1\t${file}`, `100644 blob a2\t${file}`])
+  const folderTwice = listed(['040000 tree a1\topenspec', '040000 tree a2\topenspec/specs', '040000 tree a3\topenspec/specs'])
+  const noFolder = listed(['040000 tree a1\topenspec', `100644 blob a2\t${file}`])
+
+  // Act
+  const atTop = commitFlaws(top(['openspec', 'openspec', 'openspec', file]))
+  const deeper = [files, folderTwice, noFolder].map(x => commitFlaws(top(['openspec']), x))
+
+  // Assert
+  assert.deepEqual(atTop, [{ what: slash, name: file }, { what: twice, name: 'openspec' }])
+  assert.deepEqual(deeper, [
+    [{ what: twice, name: file }],
+    [{ what: twice, name: 'openspec/specs' }],
+    [{ what: slash, name: file }],
+  ])
+})
+
+test('commitFlaws_NamesOutOfGitsOrder_NamesTheFirstOne', () => {
+  // Arrange
+  const what = "malformed commit, names out of git's order"
+  const nested = listed(['040000 tree a1\topenspec', '040000 tree a2\topenspec/specs', '040000 tree a3\topenspec/changes'])
+
+  // Act
+  const atTop = commitFlaws(top(['docs', 'scripts', 'openspec', 'a']))
+  const deeper = commitFlaws(top(['openspec']), nested)
+
+  // Assert
+  assert.deepEqual(atTop, [{ what, name: 'openspec' }])
+  assert.deepEqual(deeper, [{ what, name: 'openspec/changes' }])
+})
+
+test('commitFlaws_FoldersSortAsIfTheirNameEndedInASlash_IsGitsOrder', () => {
+  // Arrange
+  const names = listed(['100644 blob a1\tlib.js', '040000 tree a2\tlib', '100644 blob a3\tlib0', '160000 commit a4\tsub', '100644 blob a5\tsub.txt'])
+  const files = under(['100644 blob a1\topenspec/specs/nav.md', '100644 blob a2\topenspec/specs/nav/spec.md', '100644 blob a3\topenspec/specs/nav0'])
+
+  // Act
+  const flaws = commitFlaws(names, files)
+
+  // Assert
+  assert.deepEqual(flaws, [])
+})
+
+test('commitFlaws_OtherSpellingsBelowOpenspec_NameEachOnceWhereOpenSpecReads', () => {
+  // Arrange
+  const kelvin = Buffer.from('tas\u212as.md', 'utf8').toString('latin1')
+  const files = under([
+    '100644 blob a1\topenspec/Specs/a/spec.md',
+    '100644 blob a1\topenspec/Specs/b/spec.md',
+    '100644 blob a1\topenspec/CHANGES/x/proposal.md',
+    '100644 blob a1\topenspec/changes/Archive/2026-01-01-x/proposal.md',
+    '100644 blob a1\topenspec/changes/x/SPECS/nav/spec.md',
+    '100644 blob a1\topenspec/changes/x/Tasks.md',
+    `100644 blob a1\topenspec/changes/x/${kelvin}`,
+    '100644 blob a1\topenspec/changes/x/Base-Pins.json',
+    '100644 blob a1\topenspec/changes/x/specs/nav/Spec.md',
+    '100644 blob a1\topenspec/specs/deep/er/SPEC.MD',
+  ])
+
+  // Act
+  const flaws = commitFlaws(top(['openspec']), files)
+
+  // Assert
+  assert.deepEqual(flaws.map(x => `${x.what}: ${x.name}`), [
+    'another spelling of openspec/changes/: openspec/CHANGES',
+    'another spelling of openspec/specs/: openspec/Specs',
+    'another spelling of openspec/changes/archive/: openspec/changes/Archive',
+    'another spelling of base-pins.json: openspec/changes/x/Base-Pins.json',
+    'another spelling of specs/: openspec/changes/x/SPECS',
+    'another spelling of tasks.md: openspec/changes/x/Tasks.md',
+    'another spelling of spec.md: openspec/changes/x/specs/nav/Spec.md',
+    `another spelling of tasks.md: openspec/changes/x/${kelvin}`,
+    'another spelling of spec.md: openspec/specs/deep/er/SPEC.MD',
+  ])
+})
+
+test('commitFlaws_NamesLikeOpenSpecsWhereItReadsNone_AreNoFlaw', () => {
+  // Arrange
+  const files = under([
+    '100644 blob a1\topenspec/specs/Archive/spec.md',
+    '100644 blob a1\topenspec/specs/Changes/spec.md',
+    '100644 blob a1\topenspec/changes/archive/2026-01-01-x/Tasks.md',
+    '100644 blob a1\topenspec/changes/archive/2026-01-01-x/Specs/nav/SPEC.md',
+    '100644 blob a1\topenspec/changes/x/notes/Tasks.md',
+  ])
+
+  // Act
+  const flaws = commitFlaws(top(['openspec']), files)
+
+  // Assert
+  assert.deepEqual(flaws, [])
+})
+
+test('commitFlaws_NothingWrong_ListsNothing', () => {
+  // Arrange
+  const files = under(['100644 blob a1\topenspec/specs/nav/spec.md'])
+
+  // Act
+  const flaws = [...commitFlaws(''), ...commitFlaws(top(['README.md', 'openspec']), files)]
+
+  // Assert
+  assert.deepEqual(flaws, [])
+})
+
+test('indexFlaws_UnmergedPath_CountsEverySideOnce', () => {
+  // Arrange
+  const oneSide = listed(['120000 a1 2\topenspec/specs/nav', '100644 a2 3\topenspec/specs/nav'])
+  const bothSides = listed(['120000 a1 2\topenspec/specs/nav', '120000 a2 3\topenspec/specs/nav'])
+  const expected = [{ what: LINK, name: 'openspec/specs/nav' }]
+
+  // Act
+  const flaws = [indexFlaws(oneSide), indexFlaws(bothSides)]
+
+  // Assert
+  assert.deepEqual(flaws, [expected, expected])
+})
+
+test('indexFlaws_FilesUnderAnotherSpelling_NameTheFolderOnce', () => {
+  // Arrange
+  const index = listed(['100644 a1 0\tOpenSpec/a.md', '120000 a2 0\tOpenSpec/b', '120000 a3 0\tdocs/openspec/link', '100644 a4 0\topenspec/a.md'])
+
+  // Act
+  const flaws = indexFlaws(index)
+
+  // Assert
+  assert.deepEqual(flaws, [{ what: SPELLING, name: 'OpenSpec' }])
+})
+
+test('indexFlaws_OtherSpellingBelowOpenspec_IsNamed', () => {
+  // Arrange
+  const index = listed(['100644 a1 0\topenspec/Specs/nav/spec.md', '100644 a2 0\topenspec/specs/nav/spec.md'])
+
+  // Act
+  const flaws = indexFlaws(index)
+
+  // Assert
+  assert.deepEqual(flaws, [{ what: 'another spelling of openspec/specs/', name: 'openspec/Specs' }])
+})
+
+test('commitFlaws_NamesThatDecodeToOne_NamesTheSecond', () => {
+  // Arrange
+  const replacement = 'openspec/specs/nav\xef\xbf\xbd/spec.md'
+  const invalid = 'openspec/specs/nav\xff/spec.md'
+  const both = under([`100644 blob a1\t${replacement}`, `100644 blob a2\t${invalid}`])
+  const one = under([`100644 blob a2\t${invalid}`])
+
+  // Act
+  const flaws = [both, one].map(x => commitFlaws(top(['openspec']), x))
+
+  // Assert
+  assert.deepEqual(flaws, [[{ what: 'two names that read the same', name: 'openspec/specs/nav\xff' }, { what: 'two names that read the same', name: invalid }], []])
+})
+
+test('tracksNodeModules_AnySpelling_IsSeenOnlyAtTheTop', () => {
+  // Arrange
+  const tracking = [['node_modules'], ['Node_Modules', 'openspec']]
+  const others = [[], ['openspec', 'node_modules2']]
+
+  // Act
+  const answers = [...tracking, ...others].map(x => tracksNodeModules(top(x)))
+
+  // Assert
+  assert.deepEqual(answers, [true, true, false, false])
 })
 
 test('run_unknownCommand_exitsUsage', () => {

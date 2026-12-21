@@ -170,13 +170,190 @@ export function isSpecialMode(mode) {
 }
 
 /**
- * The symbolic links and submodules among a tree's entries. Under openspec/, the checks refuse
- * them: what they hold isn't in the commit, and OpenSpec writes through some links.
- * @param {Map<string, string>} entries path → git file mode
+ * Could a disk that ignores case take a name for this one (in lower case)? macOS also takes `ſ`
+ * for `s` and the Kelvin sign for `k`: here each as a character, or as its bytes, since some callers
+ * read git's output as bytes.
+ * @param {string} name
+ * @param {string} wanted
+ */
+const sameOnSomeDisk = (name, wanted) => name.replace(/\u017f|\u00c5\u00bf/g, 's').replace(/\u212a|\u00e2\u0084\u00aa/g, 'k').toLowerCase() === wanted
+
+/** Is this path in openspec/, in any spelling that a disk may take for it? @param {string} path */
+export const mayBeInOpenspec = path => sameOnSomeDisk(path.split('/')[0], 'openspec')
+
+/** @param {string} output of a git command with -z @returns {string[]} */
+const entriesOf = output => output.split('\0').filter(x => x !== '')
+/** The path in an entry of `git ls-tree -z` or `git ls-files -s -z`. @param {string} entry */
+const pathOf = entry => entry.slice(entry.indexOf('\t') + 1)
+/** Is this entry of `git ls-tree` a folder? @param {string} entry */
+const isFolder = entry => entry.split(' ')[1] === 'tree'
+/** What is there more than once. @param {string[]} list */
+function repeated(list) {
+  const seen = new Set()
+  return [...new Set(list.filter(x => seen.has(x) || !seen.add(x)))]
+}
+
+/**
+ * @typedef {{ what: string, name: string }} Flaw a reason to refuse, and the name of what has it
+ */
+
+/**
+ * The symbolic links and submodules under openspec/. What they hold isn't in the commit, and
+ * OpenSpec writes through some links. An unmerged path has an entry for each side; each counts.
+ * @param {string[]} entries
+ * @returns {Flaw[]}
+ */
+function links(entries) {
+  const found = entries.filter(x => isSpecialMode(x.split(' ')[0])).map(pathOf).filter(x => x === 'openspec' || x.startsWith('openspec/'))
+  return [...new Set(found)].sort().map(name => ({ what: 'symbolic link or submodule', name }))
+}
+
+/**
+ * The names at the top, other than openspec, that a disk may take for it: what they hold would be
+ * checked out into openspec/, unseen by checks that read openspec/ from git.
+ * @param {string[]} names
+ * @returns {Flaw[]}
+ */
+function otherSpellings(names) {
+  const found = names.filter(x => x !== 'openspec' && sameOnSomeDisk(x, 'openspec'))
+  return [...new Set(found)].sort().map(name => ({ what: 'another spelling of openspec/', name }))
+}
+
+/**
+ * The places in a path under openspec/ where OpenSpec, and these checks, read one fixed name: the
+ * index of the part, and the names. Only there: a capability may well be called Archive. Not in
+ * the archive, which is history.
+ * @param {string[]} parts of the path
+ * @returns {[number, string[]][]}
+ */
+function fixedNames(parts) {
+  const last = parts.length - 1
+  if (parts[1] === 'specs') {
+    return last >= 3 ? [[last, ['spec.md']]] : []
+  }
+  if (parts[1] !== 'changes') {
+    return [[1, ['specs', 'changes']]]
+  }
+  if (parts[2] === 'archive') {
+    return []
+  }
+  if (parts[3] === 'specs') {
+    return last >= 5 ? [[last, ['spec.md']]] : []
+  }
+  return [[2, ['archive']], [3, ['specs', 'tasks.md', 'base-pins.json']]]
+}
+
+/**
+ * The same below openspec/: a main spec in openspec/Specs/, say, is one on a disk that ignores case,
+ * and no check reads it.
+ * @param {string[]} paths
+ * @returns {Flaw[]}
+ */
+function otherSpellingsBelow(paths) {
+  /** @type {Map<string, Flaw>} */
+  const found = new Map()
+  for (const parts of paths.filter(x => x.startsWith('openspec/')).map(x => x.split('/'))) {
+    for (const [at, names] of fixedNames(parts)) {
+      const part = parts[at]
+      const wanted = part === undefined || names.includes(part) ? undefined : names.find(x => sameOnSomeDisk(part, x))
+      if (wanted !== undefined) {
+        const name = parts.slice(0, at + 1).join('/')
+        const folder = at === 1 ? `openspec/${wanted}/` : wanted === 'archive' ? 'openspec/changes/archive/' : `${wanted}/`
+        found.set(name, { what: `another spelling of ${wanted.includes('.') ? wanted : folder}`, name })
+      }
+    }
+  }
+  return [...found.values()]
+}
+
+/**
+ * The first entry that comes before one it must follow, if any. Git sorts a folder as if its name
+ * ended in a slash, so a listing of sorted folders, each followed by what is in it, is sorted too.
+ * Looking for a name, git stops at the first entry that sorts after it.
+ * @param {string[]} entries of `git ls-tree`, as bytes
+ * @returns {string[]} its path, or nothing
+ */
+function outOfOrder(entries) {
+  const keys = entries.map(x => (isFolder(x) ? `${pathOf(x)}/` : pathOf(x)))
+  const at = keys.findIndex((x, i) => i > 0 && x < keys[i - 1])
+  return at < 0 ? [] : [pathOf(entries[at])]
+}
+
+/**
+ * The paths in a listing with its folders whose own folder isn't in it: the name has a slash.
+ * @param {string[]} entries of `git ls-tree -r -t`
  * @returns {string[]}
  */
-export function specialEntries(entries) {
-  return [...entries].filter(([, x]) => isSpecialMode(x)).map(([x]) => x).sort()
+function withoutFolder(entries) {
+  const folders = new Set(entries.filter(isFolder).map(pathOf))
+  return entries.map(pathOf).filter(x => x.includes('/') && !folders.has(x.slice(0, x.lastIndexOf('/'))))
+}
+
+/**
+ * The paths that read the same as one before them, though their bytes differ: what isn't valid UTF-8
+ * reads as U+FFFD. Checks that read names as text would take the two for one file.
+ * @param {string[]} paths as bytes
+ * @returns {string[]}
+ */
+function readTheSame(paths) {
+  const seen = new Set()
+  return [...new Set(paths)].filter(x => {
+    const read = Buffer.from(x, 'latin1').toString('utf8')
+    return seen.has(read) || !seen.add(read)
+  })
+}
+
+/** git arguments that list a commit's top folder, for commitFlaws. @param {string} commit */
+export const listTop = commit => ['ls-tree', '-z', '--full-tree', '--end-of-options', commit]
+/** git arguments that list its openspec/, folders included, for commitFlaws. @param {string} commit */
+export const listOpenspec = commit => ['ls-tree', '-r', '-t', '-z', '--full-tree', '--end-of-options', commit, 'openspec']
+
+/**
+ * Why a commit's openspec/ can't be checked or archived as it is; none when it can. Git itself
+ * never writes the malformed ones, and not every server refuses them. Of two entries with one
+ * name, a checkout gets the files of the last, while git reads the first; and `git ls-tree <commit>
+ * openspec` shows nothing of an openspec that is out of order, which a checkout has. So `under` is
+ * complete only when `top` has no flaw.
+ * @param {string} top of `git <listTop>`, read as bytes (latin1), which is how git sorts
+ * @param {string} [under] of `git <listOpenspec>`, also as bytes
+ * @returns {Flaw[]}
+ */
+export function commitFlaws(top, under = '') {
+  const atTop = entriesOf(top)
+  const names = atTop.map(pathOf)
+  const entries = entriesOf(under)
+  const paths = entries.map(pathOf)
+  const inside = paths.filter(x => x.startsWith('openspec/'))
+  const slashed = new Set([...names.filter(x => x.includes('/')), ...withoutFolder(entries)])
+  const twice = new Set([...repeated(names), ...repeated(inside)])
+  return [
+    ...[...slashed].map(name => ({ what: 'malformed commit, a name with a slash', name })),
+    ...[...twice].map(name => ({ what: 'malformed commit, two entries with one name', name })),
+    ...[...outOfOrder(atTop), ...outOfOrder(entries)].map(name => ({ what: "malformed commit, names out of git's order", name })),
+    ...readTheSame(inside).map(name => ({ what: 'two names that read the same', name })),
+    ...otherSpellings(names),
+    ...otherSpellingsBelow(paths),
+    ...links(entries),
+  ]
+}
+
+/**
+ * The same for the index.
+ * @param {string} output of `git ls-files -s -z`
+ * @returns {Flaw[]}
+ */
+export function indexFlaws(output) {
+  const entries = entriesOf(output)
+  const paths = entries.map(pathOf)
+  return [...otherSpellings(paths.map(x => x.split('/')[0])), ...otherSpellingsBelow(paths), ...links(entries)]
+}
+
+/**
+ * Does the commit track node_modules/, in any spelling that a disk may take for it?
+ * @param {string} top of `git <listTop>`
+ */
+export function tracksNodeModules(top) {
+  return entriesOf(top).some(x => sameOnSomeDisk(pathOf(x), 'node_modules'))
 }
 
 const DATE_PREFIX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/
