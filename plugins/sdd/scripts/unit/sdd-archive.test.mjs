@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { captured, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { cleanEnv, gateProblems, linesOf, neutralise, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
+const { cleanEnv, gateProblems, idIn, linesOf, neutralise, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
 
 /** Text as sdd-archive.mjs handles it: one character per byte. @param {string} s */
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
@@ -56,6 +56,32 @@ test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
   assert.equal(env.SDD_TEST_KEPT, 'kept')
   assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1')
   assert.equal(env.GIT_LFS_SKIP_SMUDGE, '1')
+})
+
+test('idIn_OneIdAndNothingElse_IsRead', () => {
+  // Arrange
+  const SHA1_LENGTH = 40
+  const SHA256_LENGTH = 64
+  const ids = [SHA1_LENGTH, SHA256_LENGTH].map(x => 'a'.repeat(x))
+
+  // Act
+  const read = ids.map(x => idIn(`${x}\n`))
+
+  // Assert
+  assert.deepEqual(read, ids)
+})
+
+test('idIn_AnythingElseWithTheId_IsNoId', () => {
+  // Arrange
+  const SHA1_LENGTH = 40
+  const id = 'a'.repeat(SHA1_LENGTH)
+  const outputs = ['', '\n', `warning: x\n${id}\n`, `${id}\n${id}\n`, `${id}\nx`, ` ${id}\n`, `${id}a\n`, id.slice(1)]
+
+  // Act
+  const read = outputs.map(x => idIn(x))
+
+  // Assert
+  assert.deepEqual(read, outputs.map(() => ''))
 })
 
 test('withoutFilters_DottedName_TurnsOffEveryCommandOfIt', () => {
