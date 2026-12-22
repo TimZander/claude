@@ -46,8 +46,9 @@
 #          `refused`, unless origin is a mirror that hasn't copied it yet), and builds the body
 #          with sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
 #          strategy the branch's policies allow, deleting the source branch
-#          (`deleteSourceBranch`), and a bypass only as complete-body allows one. A build queued
-#          again since step 6 ends `timeout`: run again once it finishes.
+#          (`deleteSourceBranch`) when it is an `archive/` branch, and a bypass only as
+#          complete-body allows one. A build queued again since step 6 ends `timeout`: run
+#          again once it finishes.
 #          The API pins only the source, so the target is checked here instead: the tip must
 #          still be <tip>, and Azure DevOps must have computed the PR's merge against <tip>
 #          (lastMergeTargetCommit). A push to the default branch in the seconds between this
@@ -77,7 +78,7 @@
 #                      installed from the tip's lock file, verify unable to run, for two)
 #       Once the PATCH is sent, the verified commit is kept in this repository as the run's
 #       ref, named in the output, unless the run ends `completed`: completing deletes the
-#       source branch.
+#       source branch when it is an `archive/` branch.
 #
 # Every mode first checks that node and az are installed, and warns when az's azure-devops
 # extension isn't (az may install it on first use). open and merge call the REST API with
@@ -124,7 +125,7 @@ ROOT=""
 HEAD_REF=""
 KEEP_REF=0
 kept_ref_note() {
-    say "the verified commit is kept as $HEAD_REF in this repository, since completing deletes the source branch; delete it with \`git update-ref -d $HEAD_REF\` once the PR is settled"
+    say "the verified commit is kept as $HEAD_REF in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d $HEAD_REF\` once the PR is settled"
 }
 finish() {
     if [ $KEEP_REF -eq 1 ] && [ "$1" = completed ]; then

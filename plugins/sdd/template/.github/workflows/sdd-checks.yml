@@ -47,7 +47,7 @@ jobs:
           node-version: 22
 
       - name: Install the pinned OpenSpec CLI (no install scripts)
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --include=dev
 
       - name: Fetch the PR's merge commit as data
         id: pr

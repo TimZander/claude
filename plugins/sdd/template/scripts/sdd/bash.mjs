@@ -8,7 +8,8 @@
 // missing or WSL's (C:\Windows\System32\bash.exe, or the WindowsApps launcher), which runs the
 // script inside Linux, against another node and git. So on Windows this finds Git Bash: next to
 // the git.exe on PATH, then under Program Files and the per-user install, then any other
-// bash.exe on PATH that isn't WSL's. Elsewhere it runs `bash` from PATH, as `bash <script>` did.
+// bash.exe on PATH that isn't WSL's; never one in the repository or in a node_modules/.bin.
+// Elsewhere it runs `bash` from PATH, as `bash <script>` did.
 // SDD_BASH, when set, names the bash to run, on any platform.
 //
 // The arguments reach bash as they are, never through a shell.
@@ -16,8 +17,8 @@
 // Exit status: the script's own; 2 a usage error; 127 when no bash is found.
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { win32 } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, win32 } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** @param {Record<string, string | undefined>} env @param {string} name Windows names are case-insensitive. */
 function envGet(env, name) {
@@ -39,11 +40,22 @@ function isWsl(file, env) {
 }
 
 /**
+ * Is the file or folder this folder, or inside it? Windows paths, in any case.
+ * @param {string} file
+ * @param {string} parent
+ */
+function isInside(file, parent) {
+  const rest = win32.relative(parent, file)
+  return rest !== '..' && !rest.startsWith('..\\') && !win32.isAbsolute(rest)
+}
+
+/**
  * The bash to run, or null when there is none.
- * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean }} options
+ * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean, repo: string, real: (file: string) => string }} options
+ *   repo: the repository's folder, its real path; real: a file's real path (links, 8.3 names)
  * @returns {string | null}
  */
-export function findBash({ platform, env, exists }) {
+export function findBash({ platform, env, exists, repo, real }) {
   const chosen = envGet(env, 'SDD_BASH')
   if (chosen !== undefined && chosen !== '') {
     return chosen
@@ -52,8 +64,10 @@ export function findBash({ platform, env, exists }) {
     return 'bash'
   }
   // Absolute entries only: a relative one (`.`) resolves against the repository npm runs in, so
-  // a bash.exe or git.exe committed there would be chosen.
-  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => win32.isAbsolute(x))
+  // a bash.exe or git.exe committed there would be chosen. And none of the node_modules\.bin
+  // that npm puts first, for this folder and every one above it (a worktree's main checkout).
+  const dirs = (envGet(env, 'PATH') ?? '').split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(x => win32.isAbsolute(x) && !/\\node_modules\\\.bin\\?$/i.test(win32.normalize(x)))
   const candidates = []
   // Git for Windows puts git.exe in Git\cmd (the default), Git\bin or Git\mingw64\bin; its
   // bash is Git\bin\bash.exe, which sets up PATH for the tools the scripts use.
@@ -74,7 +88,8 @@ export function findBash({ platform, env, exists }) {
   for (const dir of dirs) {
     candidates.push(win32.join(dir, 'bash.exe'))
   }
-  return candidates.find(x => !isWsl(x, env) && exists(x)) ?? null
+  // Whatever led to it, never a file in the repository itself.
+  return candidates.find(x => !isWsl(x, env) && exists(x) && !isInside(x, repo) && !isInside(real(x), repo)) ?? null
 }
 
 function isMain() {
@@ -91,9 +106,18 @@ if (isMain()) {
     console.error('usage: bash.mjs <script> [<args>...]')
     process.exit(2)
   }
-  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync })
+  /** @param {string} file */
+  const real = file => {
+    try {
+      return realpathSync.native(file)
+    } catch {
+      return file
+    }
+  }
+  const repo = real(dirname(dirname(dirname(fileURLToPath(import.meta.url)))))
+  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync, repo, real })
   if (bash === null) {
-    console.error('sdd: no bash found for npm scripts on Windows (WSL\'s bash doesn\'t count): install Git for Windows, or set SDD_BASH to a bash.exe')
+    console.error('sdd: no bash found for npm scripts on Windows (WSL\'s doesn\'t count, nor one in this repository or a node_modules/.bin): install Git for Windows, or set SDD_BASH to a bash.exe')
     process.exit(127)
   }
   const result = spawnSync(bash, [script, ...args], { stdio: 'inherit' })

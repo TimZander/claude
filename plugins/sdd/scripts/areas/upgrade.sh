@@ -39,7 +39,8 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' |
 [ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
-# Only plugin-owned files change: CLAUDE.md, .gitignore and the GitHub workflow don't (the
+# Only plugin-owned files change: CLAUDE.md and .gitignore don't, and the GitHub workflow only
+# where 0.5.11 adds --include=dev to its install (the
 # workflow doc is plugin-owned, and 0.5.1 filters it per host), and package.json only where
 # 0.4.7 moves sdd's own npm scripts to bash.mjs, 0.5.5 moves spec:check to check-specs.mjs, 0.5.1 removes the prepare script sdd wrote,
 # and engines.node and the cross-spawn override under OpenSpec are added. 0.5.1 always changes
@@ -76,7 +77,10 @@ node -e '
   if (JSON.stringify(before) !== JSON.stringify(after)) { throw new Error("settings.json changed beyond the old hook") }
     ' "$TMP_ROOT/ru-settings-before.json" "$ru/.claude/settings.json" || fail "the upgrade changed settings.json beyond removing the old hook"
 }
-changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|\.claude/settings\.json$|package\.json$)' || true)"
+changed="$(git -C "$ru" status --porcelain | sed 's/^...//' | grep -vE '^(scripts/sdd/|\.claude/sdd-workflow\.md$|\.claude/sdd-version$|\.claude/settings\.json$|package\.json$|\.github/workflows/sdd-checks\.yml$)' || true)"
+wf=.github/workflows/sdd-checks.yml
+[ "$(git -C "$ru" show "HEAD:$wf" | sed 's/^\( *run: npm ci --ignore-scripts\)$/\1 --include=dev/')" = "$(cat "$ru/$wf")" ] || { git -C "$ru" diff -- "$wf"; fail "the upgrade changed the GitHub workflow beyond --include=dev"; }
+grep -qx '        run: npm ci --ignore-scripts --include=dev' "$ru/$wf" || fail "the GitHub workflow doesn't run the documented install step"
 [ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
 [ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"
 pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed, and its old session hook removed"
