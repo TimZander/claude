@@ -6,6 +6,8 @@ on:
     paths:
       - "setup-env.ps1"
       - "setup-env.sh"
+      - "hooks/**"
+      - "scripts/test_git-hooks.sh"
       - "scripts/Merge-JsonObjects.ps1"
       - "scripts/test-merge-jsonobjects.ps1"
       - "scripts/test-setup-env-integration.ps1"
@@ -59,6 +61,8 @@ jobs:
         run: bash scripts/test_sync-settings.sh
       - name: setup-env.sh syntax check
         run: bash -n setup-env.sh
+      - name: Git hooks test
+        run: bash scripts/test_git-hooks.sh
       - name: Team-standards splice test (bash)
         run: bash scripts/test_sync-standards.sh
       - name: Team-standards splice test (pwsh)
@@ -94,6 +98,9 @@ jobs:
       - name: merge_settings unit test (Windows, python)
         shell: bash
         run: python scripts/test_merge_settings.py
+      - name: Git hooks test (Git Bash)
+        shell: bash
+        run: bash scripts/test_git-hooks.sh
       - name: Settings-sync test (Git Bash)
         shell: bash
         run: bash scripts/test_sync-settings.sh

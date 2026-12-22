@@ -24,6 +24,7 @@ validate-settings-unit   | python3 | python3 standards/test-validate-settings.py
 
 # --- CI: test-setup-env ---
 setup-env-syntax         | -       | bash -n setup-env.sh
+git-hooks                | -       | bash scripts/test_git-hooks.sh
 merge-settings           | python3 | python3 scripts/test_merge_settings.py
 sync-settings            | python3 | bash scripts/test_sync-settings.sh
 sync-standards           | -       | bash scripts/test_sync-standards.sh
