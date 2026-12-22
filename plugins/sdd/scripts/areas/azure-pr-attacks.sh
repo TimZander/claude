@@ -7,14 +7,19 @@ set -euo pipefail
 
 ado_setup '{"host":"azure-devops"}'
 # Only verify's success, right after the comparison of the tip with the verified head, passes.
-fake_verify() { # the lines the fake sdd-archive.sh prints, its exit status (default 0)
-    git -C "$awc" update-index --skip-worktree scripts/sdd/sdd-archive.sh
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\nexit %s\n' "$1" "${2:-0}" > "$awc/scripts/sdd/sdd-archive.sh"
+# The fake is the real file with other lines when it is run: sdd-azure-pr.mjs also imports it.
+fake_verify() { # the lines the fake sdd-archive.mjs prints, its exit status (default 0), the state (default refused)
+    local file="$awc/scripts/sdd/sdd-archive.mjs"
+    git -C "$awc" update-index --skip-worktree scripts/sdd/sdd-archive.mjs
+    eval "printf '%s\n' $1" > "$TMP_ROOT/fake-lines"
+    { printf 'if (process.argv[2] === "verify") { process.stdout.write(%s); process.exit(%s) }\n' \
+        "$(node -e 'process.stdout.write(JSON.stringify(require("fs").readFileSync(0, "utf8")))' < "$TMP_ROOT/fake-lines")" "${2:-100}"
+      cat "$T/sdd-archive.mjs"; } > "$file"
     ado_scenario "$ahead"
     expect_exit 1 apr merge --default main --pr 7
-    git -C "$awc" update-index --no-skip-worktree scripts/sdd/sdd-archive.sh
-    git -C "$awc" checkout -q -- scripts/sdd/sdd-archive.sh
-    ends refused "verify printing: $1"
+    git -C "$awc" update-index --no-skip-worktree scripts/sdd/sdd-archive.mjs
+    git -C "$awc" checkout -q -- scripts/sdd/sdd-archive.mjs
+    ends "${3:-refused}" "verify printing: $1"
     no_patch "verify printing: $1"
 }
 fake_verify "'archive-mechanical: success'"
@@ -23,10 +28,15 @@ fake_verify "'- compared base $sha_b with result $ahead' 'archive-mechanical: su
 fake_verify "'- compared base $atip with result $sha_b' 'archive-mechanical: success'"
 # Attack: a success that verify's own exit status contradicts, a failure after a success, a
 # success with something after it on the line, or for an abbreviated commit.
-fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success'" 1
+fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success'" 101
 fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success' 'archive-mechanical: failure'"
 fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success x'"
 fake_verify "'- compared base ${atip:0:12} with result $ahead' 'archive-mechanical: success'"
+# A status that isn't verify's own (0 and 1 are node's, when it can't run the file) is no verdict.
+for status in 0 1 102 104; do
+    fake_verify "'- compared base $atip with result $ahead' 'archive-mechanical: success'" "$status" failed
+    grep -q 'verify could not run' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "verify's status $status not explained"; }
+done
 # Attack: a PR titled "Archive..." from an ordinary branch: find lists it (the title is how a
 # hand-opened archive PR is found), and verify, the gate, refuses it.
 ado_scenario "$plain" title '"Archive everything"'

@@ -1,7 +1,7 @@
 // Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 //
 // Azure DevOps helpers for /sdd:archive-pr. They decide; they never call Azure DevOps.
-// sdd-azure-pr.sh fetches with `az` and passes the JSON in, so every rule here is testable
+// sdd-azure-pr.mjs fetches with `az` and passes the JSON in, so every rule here is testable
 // offline.
 //
 //   node sdd-azure.mjs remote [<url>]
@@ -186,8 +186,7 @@ export function isSafeRef(ref) {
 }
 
 /**
- * Whether a branch name (without refs/heads/) is safe, by isSafeRef's rule. sdd-azure-pr.sh's
- * safe_branch is the same rule in bash; the tests try the same names on both.
+ * Whether a branch name (without refs/heads/) is safe, by isSafeRef's rule.
  * @param {unknown} name
  * @returns {boolean}
  */
@@ -584,7 +583,7 @@ export function reviewerObjections(pr) {
  * policy state. The bypass is narrow: only with --bypass-reviewers and `archiveBypassReviewers`,
  * and only when "Minimum number of reviewers" is the only unmet blocking policy. It still
  * bypasses every policy at the moment Azure DevOps completes, so anything that changes between
- * these reads and the PATCH (a new vote, an expired build) is bypassed too; sdd-azure-pr.sh
+ * these reads and the PATCH (a new vote, an expired build) is bypassed too; sdd-azure-pr.mjs
  * reads everything again right before, to keep that window to seconds.
  * @param {{ commit: string, target: string, pr: any, policies: unknown, mergePolicies: unknown, bypassReviewers: boolean, message: string | null, config: ReturnType<typeof readConfig> }} options
  * @returns {{ body: object } | { refused: string }}

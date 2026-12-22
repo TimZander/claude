@@ -837,7 +837,7 @@ export async function run(argv, io) {
  * @param {string} line
  * @returns {boolean}
  */
-function writeLine(fd, line) {
+export function writeLine(fd, line) {
   let rest = Buffer.from(`${line}\n`, 'latin1')
   while (rest.length > 0) {
     try {

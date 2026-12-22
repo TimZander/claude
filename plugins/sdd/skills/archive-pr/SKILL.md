@@ -196,7 +196,7 @@ lock file (`node_modules` is ignored, so a clean checkout can still hold what a 
 branch, into the default branch, no conflict; it waits while the merge is being computed, while
 the PR still names an older head than its branch, or while its merge was computed against
 another commit than the tip); checks the head is based on the default branch's tip; runs
-`sdd-archive.sh verify` against that tip, and goes on only when verify exits 0 and ends with
+`sdd-archive.mjs verify` against that tip, and goes on only when verify exits 0 and ends with
 `archive-mechanical: success` right after its comparison of exactly that tip and head (a verify
 that can't run ends `failed`); reads the policies, waiting while a build is queued or running;
 reads the PR, its policies, the branch's policy configurations, the tip and the PR's branch on

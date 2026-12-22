@@ -67,7 +67,7 @@ bad="$( {
 } | grep -v '/start-work/scripts/test_' || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "a remedy tells the agent to run a plain npm install or npm ci, or to install itself"; }
 for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-specs.mjs" "$P/template/scripts/sdd/sdd-archive.mjs" \
-    "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.sh" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
+    "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.mjs" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
     grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
 done
 grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-workflow.md" || fail "sdd-workflow.md lost the install rule"

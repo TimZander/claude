@@ -254,7 +254,7 @@ echo "Plugin files:"
 for f in openspec.sh sdd-archive.sh check-specs.sh setup.sh sdd-azure-pr.sh; do
     owned "scripts/sdd/$f" 755
 done
-for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-archive.mjs check-specs.mjs sdd-azure.mjs; do
+for f in bash.mjs setup-agent-skills.mjs sdd-config.mjs sdd-specs.mjs sdd-archive.mjs check-specs.mjs sdd-azure.mjs sdd-azure-pr.mjs; do
     owned "scripts/sdd/$f"
 done
 # GitHub-only: the commit-status reporter and the CI-log verdict reader never run on Azure DevOps.

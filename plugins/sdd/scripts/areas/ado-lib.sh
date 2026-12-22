@@ -136,8 +136,8 @@ case "$1 $2 $3" in
         case "$method" in
             patch)
                 [ ! -f "$F/refuse" ] || { echo "ERROR: TF401181: The pull request was updated" >&2; exit 1; }
-                cp "$body" "$F/body.json"; touch "$F/patched"; echo '{}' ;;
-            post) cp "$body" "$F/create-body.json"; serve created ;;
+                cp "$body" "$F/body.json" || exit 9; touch "$F/patched"; echo '{}' ;;
+            post) cp "$body" "$F/create-body.json" || exit 9; serve created ;;
             *) echo "stub az: unexpected rest $method" >&2; exit 9 ;;
         esac ;;
     *) echo "stub az: unexpected: $*" >&2; exit 9 ;;

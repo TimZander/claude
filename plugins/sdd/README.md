@@ -163,7 +163,7 @@ session:
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
-| `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
+| `scripts/sdd/sdd-azure-pr.sh`, `sdd-azure-pr.mjs` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Call the `.sh`: it only starts the `.mjs`, which does the work. Inert on GitHub |
 | `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
@@ -374,6 +374,25 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.10
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, on Azure DevOps only:
+
+- **`sdd-azure-pr.sh` is faster on Windows.** The work is now in
+  `scripts/sdd/sdd-azure-pr.mjs`, which `/sdd:init` adds, and `sdd-azure-pr.sh` only starts it.
+  On one Windows laptop with endpoint security, a `merge` against a stand-in for `az` went from
+  34-72 seconds to 19-30. The commands, the states and the messages are the same; the next points
+  are what differs.
+- **The last reads before completing run at the same time**: the PR, its policies and the branch's
+  policy configurations. The default branch's tip and the PR's branch are read from git after them.
+- **On Windows, `az` is started without its launcher script**: the `python.exe` that Azure CLI's
+  installer puts next to it runs directly, as the launcher does. Another kind of install is still
+  run through Git Bash.
+- **A `git status` that fails** ends `failed`; it used to read as a clean checkout.
+- **A signal** ends a merge `failed` once the program running at that moment has ended. Not on
+  Windows, where only Ctrl+C reaches it.
 
 ## Upgrading to 0.5.9
 
@@ -844,7 +863,8 @@ The unit tests (Node 22, for `--test` with a glob) run the scripts' pure rules i
 seconds: the Azure DevOps remote, PR, policy, completion, archive-PR and install checks
 (`sdd-azure.mjs`), the settings (`sdd-config.mjs`), which bash npm scripts run through
 (`bash.mjs`), the GitHub reporter (`sdd-github.mjs`), the log-text cleaning (`sdd-specs.mjs`), and
-the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`.
+the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`, and how
+`sdd-azure-pr.mjs` reads its options, finds `az` and judges `verify`'s output.
 
 The smoke test runs the installer and the installed scripts against real git repos and a stub
 OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharing `lib.sh`):
@@ -855,4 +875,4 @@ makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macO
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
 there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
-`installed`, `archive` and `verify`.
+`installed`, `archive`, `verify`, `azure-pr-merge` and `azure-pr-find`.
