@@ -138,6 +138,9 @@ export function parseDeltaSpec(content) {
   }
 }
 EOF
+    cat > "$pkg/dist/core/profiles.js" <<'EOF'
+export const getProfileWorkflows = (profile, custom) => profile === 'custom' ? custom ?? [] : ['propose', 'explore', 'apply', 'update', 'sync', 'archive']
+EOF
     cat > "$pkg/dist/utils/task-progress.js" <<'EOF'
 export function parseTaskLines(content) {
   return content.split('\n').map(l => /^\s*(?:[-*+]|\d+\.)\s+\[([ xX])\]\s*(.*)$/.exec(l)).filter(Boolean)
@@ -165,6 +168,14 @@ async function main() {
   }
   if (cmd === 'init') {
     if (process.env.STUB_INIT_LOG) fs.appendFileSync(process.env.STUB_INIT_LOG, process.argv.slice(2).join(' ') + '\n')
+    // STUB_INIT_FILES: write a skill, and record the settings folder it was given.
+    if (process.env.STUB_INIT_FILES) {
+      fs.mkdirSync('.claude/skills/openspec-propose', { recursive: true })
+      fs.writeFileSync('.claude/skills/openspec-propose/SKILL.md', 'x')
+      const dir = process.env.XDG_CONFIG_HOME ?? ''
+      const file = path.join(dir, 'openspec', 'config.json')
+      fs.writeFileSync(process.env.STUB_INIT_FILES, JSON.stringify({ dir, config: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null }))
+    }
     return
   }
   if (cmd === 'archive') {

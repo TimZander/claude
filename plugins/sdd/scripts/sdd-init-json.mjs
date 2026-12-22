@@ -39,7 +39,7 @@ const OVERRIDE = `overrides["${OPENSPEC}"]["cross-spawn"]`
 // support, without Node 20, which on Windows can run a git.exe from the repository
 // (gitFromPathOnly in sdd-archive.mjs) and has had no fixes since April 2026.
 const NODE_RANGE = '^22.13.0 || >=23.5.0'
-// The range sdd wrote before 0.5.12 (updated below).
+// The range sdd wrote before 0.5.13 (updated below).
 const OLD_NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
 if (!['package', 'settings', 'lock', 'session-hook'].includes(mode) || !file || (mode !== 'lock' && mode !== 'session-hook' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')

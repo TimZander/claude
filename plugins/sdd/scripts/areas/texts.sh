@@ -136,3 +136,12 @@ bad="$(grep -rnE 'README: |README\.md#|, \.npmrc and|`\.npmrc` and' "$P/template
 [ -z "$bad" ] || { echo "$bad"; fail "an installed file points to something an installed repository doesn't have"; }
 pass "installed files point only to what an installed repository has"
 
+# The README's OpenSpec commands run: OpenSpec isn't on PATH, and settings alone generate nothing.
+bad="$(grep -nE '`openspec (config|update)' "$P/README.md" "$T"/*.mjs "$T"/*.sh || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "a command to run names an openspec that isn't on PATH: use bash scripts/sdd/openspec.sh"; }
+note="$(tr '\r\n' '  ' < "$P/README.md" | sed 's/  */ /g')"
+printf '%s' "$note" | grep -qF 'run `bash scripts/sdd/openspec.sh config profile core` and `bash scripts/sdd/openspec.sh config set delivery both`, then `bash scripts/sdd/setup.sh`' || fail "the README's remedy for a narrowed profile"
+for f in "$P/README.md" "$T/setup.sh"; do
+    grep -qF 'openspec/config.yaml' "$f" && grep -qi 'markers' "$f" || fail "${f##*/} doesn't say what else openspec init writes"
+done
+pass "texts give OpenSpec commands that run, and say what else generating skills writes"

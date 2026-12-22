@@ -1,63 +1,124 @@
-#!/usr/bin/env bash
+#!/bin/sh
 #
-# Global pre-push hook — installed by setup-env.
+# Global pre-push hook, installed by setup-env.
 #
-# 1. Blocks pushes to main/master (opt-out: .allow-push-main in repo root)
-# 2. Warns on non-fast-forward (force) pushes with confirmation prompt
-# 3. Chains to repo-local .git/hooks/pre-push if present
+# 1. Blocks pushes to main/master (opt-out: .allow-push-main in the repo root).
+# 2. Asks before a non-fast-forward (force) push, and refuses one when nobody can answer.
+# 3. Checks the email of the commits being pushed against .commit-email-rules in the repo root,
+#    if there is one:
+#      domain=example.com
+#    Only commits that no remote-tracking branch has are checked, so the ones you merged from
+#    origin aren't. A commit whose author has another name than its committer (a cherry-pick of
+#    someone's work) is judged by its committer only.
+# 4. Runs the repo's own .git/hooks/pre-push, if there is one, with the same input.
+#
+# Starting a program can take 150 ms or more on Windows, and this runs on every push. So it
+# starts none where the shell can do the work, runs in /bin/sh (`env bash` is one start more),
+# and doesn't ask git for the repo root: git runs this hook there.
+#
+# Tests: scripts/test_git-hooks.sh
 
-REMOTE="$1"
-URL="$2"
-ZERO="0000000000000000000000000000000000000000"
+zero=0000000000000000000000000000000000000000
+newline='
+'
 
-# Determine repo root and opt-out status
-repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"
-allow_push_main=false
-if [ -n "$repo_root" ] && [ -f "$repo_root/.allow-push-main" ]; then
-    allow_push_main=true
+# Sets $trimmed to the text without spaces around it, or the CR of a CRLF file.
+trim() {
+    trimmed="$1"
+    while :; do
+        case "$trimmed" in
+            [[:space:]]*) trimmed="${trimmed#?}" ;;
+            *[[:space:]]) trimmed="${trimmed%?}" ;;
+            *) break ;;
+        esac
+    done
+}
+
+allowed=
+if [ -f .commit-email-rules ]; then
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        trim "$key"
+        [ "$trimmed" = domain ] || continue
+        trim "$value"
+        allowed="$trimmed"
+    done < .commit-email-rules
 fi
 
-# Save stdin so we can replay it for a chained local hook
-input="$(cat)"
+# Names the commits that only this push would publish and whose email isn't in $allowed.
+# Returns 1 if there are any, or if git can't tell.
+check_emails() { # the commit being pushed
+    commits="$(git log --format='%h|%ae|%ce|%an|%cn' "$1" --not --remotes)" || {
+        echo "ERROR: cannot read the commits being pushed, so their emails are unchecked." >&2
+        return 1
+    }
+    [ -n "$commits" ] || return 0
+    wrong=
+    while IFS='|' read -r commit author committer author_name committer_name; do
+        if [ "${committer##*@}" != "$allowed" ]; then
+            wrong="$wrong  $commit  $committer$newline"
+        elif [ "${author##*@}" != "$allowed" ] && [ "$author_name" = "$committer_name" ]; then
+            wrong="$wrong  $commit  $author$newline"
+        fi
+    done <<EOF
+$commits
+EOF
+    [ -n "$wrong" ] || return 0
+    cat >&2 <<EOF
 
-while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
-    [ -z "$local_ref" ] && continue
+ERROR: These commits don't use an @$allowed email, which this repo requires:
+$wrong
+Set the right one for this repo:
+  git config user.email "yourname@$allowed"
+or for all work repos with includeIf in ~/.gitconfig.
 
-    remote_branch="${remote_ref##refs/heads/}"
+Then redo the commits, newest listed first, and push again:
+  git rebase <oldest listed>^ --exec "git commit --amend --no-edit --reset-author"
+No remote has them yet, so that needs no force push. It makes you the author of every commit
+it redoes.
+EOF
+    return 1
+}
 
-    # Block pushes to main/master
-    if [ "$allow_push_main" = false ]; then
-        if [ "$remote_branch" = "main" ] || [ "$remote_branch" = "master" ]; then
-            echo "ERROR: Pushing to '$remote_branch' is blocked. Use a pull request." >&2
+input=
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_ref" ] || continue
+    input="$input$local_ref $local_sha $remote_ref $remote_sha$newline"
+    remote_branch="${remote_ref#refs/heads/}"
+
+    case "$remote_branch" in
+        main|master)
+            if [ ! -f .allow-push-main ]; then
+                echo "ERROR: Pushing to '$remote_branch' is blocked. Use a pull request." >&2
+                exit 1
+            fi ;;
+    esac
+
+    # Deleting a branch publishes nothing.
+    [ "$local_sha" != "$zero" ] || continue
+
+    if [ "$remote_sha" != "$zero" ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+        echo "" >&2
+        echo "WARNING: Non-fast-forward push detected on '$remote_branch'." >&2
+        echo "This will rewrite remote history." >&2
+        echo "" >&2
+        if { printf "Type 'yes' to continue, or anything else to abort: " > /dev/tty && read -r confirm < /dev/tty; } 2>/dev/null; then
+            if [ "$confirm" != yes ]; then
+                echo "Push aborted." >&2
+                exit 1
+            fi
+        else
+            echo "Non-interactive session: force push blocked. Run manually to confirm." >&2
             exit 1
         fi
     fi
 
-    # Warn on non-fast-forward (force) pushes
-    if [ "$local_sha" != "$ZERO" ] && [ "$remote_sha" != "$ZERO" ]; then
-        if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
-            echo "" >&2
-            echo "WARNING: Non-fast-forward push detected on '$remote_branch'." >&2
-            echo "This will rewrite remote history." >&2
-            echo "" >&2
-            if read -r -p "Type 'yes' to continue, or anything else to abort: " confirm < /dev/tty 2>/dev/null; then
-                if [ "$confirm" != "yes" ]; then
-                    echo "Push aborted." >&2
-                    exit 1
-                fi
-            else
-                echo "Non-interactive session: force push blocked. Run manually to confirm." >&2
-                exit 1
-            fi
-        fi
-    fi
-done <<< "$input"
+    [ -z "$allowed" ] || check_emails "$local_sha" || exit 1
+done
 
-# Chain to repo-local .git/hooks/pre-push if present
-if [ -n "$repo_root" ]; then
-    local_hook="$repo_root/.git/hooks/pre-push"
-    if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
-        echo "$input" | "$local_hook" "$@"
-        exit $?
-    fi
+if [ -f .git/hooks/pre-push ] && [ -x .git/hooks/pre-push ]; then
+    .git/hooks/pre-push "$@" <<EOF
+${input%"$newline"}
+EOF
+    exit $?
 fi
+exit 0

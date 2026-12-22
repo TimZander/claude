@@ -180,7 +180,7 @@ node -e '
   if (p.scripts.prepare !== "husky && node scripts/sdd/setup-agent-skills.mjs") throw "prepare"
   if (p.engines.node !== ">=18") throw "engines"
 ' "$rp5" || fail "the repo's own prepare or engines.node changed"
-# The range sdd wrote before 0.5.12 is updated, once.
+# The range sdd wrote before 0.5.13 is updated, once.
 echo '{"name":"x","engines":{"node":"^20.19.0 || ^22.13.0 || >=23.5.0","npm":">=10"}}' > "$rp5/package.json"
 out="$(bash "$INIT" --repo "$rp5" --no-install)"
 printf '%s\n' "$out" | grep -q '^  updated engines.node ' || { echo "$out"; fail "sdd's old engines.node not updated"; }

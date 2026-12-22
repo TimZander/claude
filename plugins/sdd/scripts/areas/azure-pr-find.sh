@@ -104,6 +104,20 @@ if on_windows; then
         body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten with OSTYPE=$ostype: $(cat "$AZ_FIX/create-body.json")"
     done
 fi
+# Refused by Azure DevOps: no PR was opened, and nothing says one may be.
+ado_scenario "$ahead" && touch "$AZ_FIX/refuse"
+expect_exit 1 apr open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md"
+grep -q 'creating the PR failed:' "$TMP_ROOT/out" && ! grep -q 'may have been opened' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a refused open"; }
+# An unreadable answer: one may be open.
+ado_scenario "$ahead" && echo 'not json' > "$AZ_FIX/created.json"
+expect_exit 1 apr open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md"
+grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open with an unreadable answer"; }
+# An az in the repository is never run, though PATH names its folder first.
+mkdir -p "$awc/planted" && printf '#!/usr/bin/env bash\ntouch "%s/planted-ran"\n' "$TMP_ROOT" > "$awc/planted/az" && chmod +x "$awc/planted/az"
+ado_scenario "$ahead" && echo '[]' > "$AZ_FIX/list.json"
+(cd "$awc" && PATH="$awc/planted:$azbin:$PATH" bash "$APR" find --default main) > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "find with an az in the repository"; }
+[ ! -e "$TMP_ROOT/planted-ran" ] || fail "an az in the repository was run"
+rm -r "$awc/planted"
 # A full page of PRs may be cut short: a failure (1), said so, never a pr= line.
 ado_scenario "$ahead"
 node -e 'process.stdout.write(JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ pullRequestId: i + 1, sourceRefName: "refs/heads/feature", title: "x" }))))' > "$AZ_FIX/list.json"

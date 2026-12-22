@@ -195,7 +195,9 @@ lock file (`node_modules` is ignored, so a clean checkout can still hold what a 
 (`sdd-azure.mjs pr`: this repository, not a fork, no auto-complete, a safely named source
 branch, into the default branch, no conflict; it waits while the merge is being computed, while
 the PR still names an older head than its branch, or while its merge was computed against
-another commit than the tip); checks the head is based on the default branch's tip; runs
+another commit than the tip); checks the head is based on the default branch's tip (before that
+last wait too, so a PR that is behind ends `behind` at once: Azure DevOps doesn't recompute its
+merge until something is pushed to it); runs
 `sdd-archive.mjs verify` against that tip, and goes on only when verify exits 0 and ends with
 `archive-mechanical: success` right after its comparison of exactly that tip and head (a verify
 that can't run ends `failed`); reads the policies, waiting while a build is queued or running;
@@ -243,14 +245,15 @@ Act on its last line, `archive-pr: <state>`:
   A build that never starts may need queueing by hand. Report it; run again later.
 - `unverified`: it completed with a source or target commit other than the ones verified. Say
   so first in the report, so the owner reviews what landed.
-- `failed`: report the lines above it. Don't retry a refused completion with other options.
+- `failed`: report the lines above it. If one says that the PR may have merged, say so first, and
+  check the PR on Azure DevOps before running anything again. Don't retry a refused completion with other options.
   When verify couldn't run, or `node` or `az` is missing, say the problem is in running the
   check, not a verdict on the PR, with the remedy the output gives. Azure DevOps data sdd
   doesn't recognise (a reviewer vote other than 10, 5, 0, -5 or -10, say) also ends `failed`,
   never completing: report the line, which names the reviewer and the value.
 
 Whenever a run that sent the completion ends other than `completed`, the output names a ref that
-keeps the verified commit (completing deletes the source branch): include it in the report.
+keeps the verified commit (completing deletes an `archive/` source branch): include it in the report.
 
 The pin rests on Azure DevOps refusing a completion whose `lastMergeSourceCommit` isn't the
 PR's current head; no test here can exercise that, which is why the final confirmation exists.

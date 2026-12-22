@@ -75,6 +75,12 @@ ends behind "the tip moving before completing"
 grep -q 'main moved since the verify' "$TMP_ROOT/out" || fail "the moved tip not explained"
 no_patch "a moved tip"
 git -C "$awc" pull -q
+# Azure DevOps leaves the PR's merge computed against the old tip: said at once, with no wait.
+ado_scenario "$ahead"
+WM=60 expect_exit 1 apr merge --default main --pr 7
+ends behind "a branch behind the tip, its merge not recomputed"
+grep -q 'behind main .*merge main into it, push, and run again' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a branch behind the tip: no remedy"; }
+[ "$(cat "$AZ_FIX/pr.count")" = 1 ] || fail "a branch behind the tip was waited for"
 # Azure DevOps computes the PR's merge against the new tip.
 atip="$(git -C "$ao" rev-parse main)"
 ado_scenario "$ahead"
@@ -97,7 +103,7 @@ ends failed "git rev-parse failing"
 grep -q 'cannot read the fetched head' "$TMP_ROOT/out" && grep -q '^  | fatal: rev-parse .* refused' "$TMP_ROOT/out" || fail "a failing rev-parse not explained"
 no_patch "git rev-parse failing"
 # Neither is a dirty checkout: git's own reason is given.
-for words in 'rev-parse --verify --quiet' 'status --porcelain'; do
+for words in 'rev-list -1 --end-of-options HEAD' 'status --porcelain'; do
     ado_scenario "$ahead"
     expect_exit 1 shimmed "$words"
     ends failed "git $words failing"
@@ -186,6 +192,15 @@ if ! on_windows; then
     [ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
     ends failed "a merge stopped while completing"
     grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
+    # While az opens a PR.
+    ado_scenario "$ahead" && touch "$AZ_FIX/slow" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
+    echo x > "$TMP_ROOT/desc.md"
+    (cd "$awc" && PATH="$azbin:$PATH" exec bash "$APR" open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 &
+    opening=$!
+    for _ in $(seq 100); do [ ! -f "$AZ_FIX/posting" ] || break; sleep 0.2; done
+    kill -TERM "$opening"
+    got=0; wait "$opening" || got=$?
+    [ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
     [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
 fi
 pass "sdd-azure-pr merge runs only the lock's OpenSpec from a clean checkout of the tip, stops on a moved tip or failing git, and refuses bad usage"
