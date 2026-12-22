@@ -28,13 +28,19 @@ First, silently reflect on your immediate memory of the latest prompts, bugs, an
 **Route by scope, not artifact.** Categories 1 and 2 can produce the same artifact type (a CLAUDE.md text block) — what differs is the **scope** of the rule and therefore the **delivery path**:
 
 - **Category 1 (repo-specific):** rule is primarily tied to this repo's code, architecture, CI, or operations (would not benefit a developer on a different project) → direct edit of this repo's `CLAUDE.md` → commit + PR through the normal repo workflow.
-- **Category 2 (generic):** rule is a workflow pattern, tooling convention, or engineering practice that would apply across any project the user works on → file a GitHub issue on `TimZander/claude`. Downstream, the issue is merged into `standards/CLAUDE.md` and lands in each developer's `~/.claude/CLAUDE.md` on their next `setup-env` run. **The skill's responsibility ends at filing the issue** — do not try to PR `standards/CLAUDE.md` or trigger the sync.
+- **Category 2 (generic):** rule is a workflow pattern, tooling convention, or engineering practice that would apply across any project the user works on → file a GitHub issue on `TimZander/claude`. The issue names where the rule should live (see **Pick the cheapest home** below). **The skill's responsibility ends at filing the issue** — do not try to PR `standards/CLAUDE.md` or trigger the sync.
 
-**Decision rule — before routing anything to category 1, ask:** *"Would a developer working on a completely different project in a different language also benefit from this rule?"* If yes, it belongs in category 2. When in doubt, prefer category 2 — team standards land in each developer's `~/.claude/CLAUDE.md` and apply to every repo they open, so generic rules still cover this repo's future work.
+**Decision rule — before routing anything to category 1, ask:** *"Would a developer working on a completely different project in a different language also benefit from this rule?"* If yes, it belongs in category 2. When in doubt, prefer category 2 — a team-wide fix still covers this repo's future work.
+
+**Pick the cheapest home for a category 2 rule.** `standards/CLAUDE.md` loads in every session of every developer and has a size limit that a test enforces, so it is the last resort. Propose the first of these that fits:
+
+1. **A linter, analyzer, git hook or permission rule**, when a machine can check it.
+2. **A skill or an existing plugin**, when there is a recognizable moment it applies (opening a PR, reading a log, querying SQL).
+3. **`standards/CLAUDE.md`**, only when it applies all the time, or missing it would be unsafe, and Claude gets it wrong without being told. Propose one or two lines, and name what they could replace.
 
 **Split mixed findings.** If a directive has both generic and repo-specific components, split it: propose the generic rule for category 2 and the project-specific wrapper (e.g., "this repo's X uses the generic pattern Y in way Z") for category 1.
 
-**Never target `~/.claude/CLAUDE.md` as the destination for team-wide rules.** Its team-standards section (between the `<!-- TEAM-STANDARDS:... -->` markers) is replaced by the sync script (`setup-env.sh`/`.ps1`) on the next run. Personal additions outside the markers are preserved, but team-wide rules added there never reach other developers. Route them to `standards/CLAUDE.md` in `TimZander/claude` via a GitHub issue (category 2).
+**Never target `~/.claude/CLAUDE.md` as the destination for team-wide rules.** Its team-standards section (between the `<!-- TEAM-STANDARDS:... -->` markers) is replaced by the sync script (`setup-env.sh`/`.ps1`) on the next run. Personal additions outside the markers are preserved, but team-wide rules added there never reach other developers. Route them to `TimZander/claude` via a GitHub issue (category 2).
 
 Example routings:
 
@@ -52,7 +58,7 @@ Example routings:
 
 ### 2. Team-wide improvement
 - **Trigger:** We hit CI flakiness, deployment issues, cross-project pain points, general workflow friction, or identified a CLAUDE.md directive (workflow rule, naming convention, tooling pattern, etc.) that would apply across multiple repos.
-- **Action:** Propose creating a GitHub issue on `TimZander/claude` (`gh issue create --repo TimZander/claude`). When the finding is a generic CLAUDE.md directive, frame the issue as adding the rule to `standards/CLAUDE.md`. Format the proposal mimicking the `/improve-stories` style (Markdown structure, clear goals, acceptance criteria).
+- **Action:** Propose creating a GitHub issue on `TimZander/claude` (`gh issue create --repo TimZander/claude`). When the finding is a generic CLAUDE.md directive, name its home from **Pick the cheapest home** and say why the cheaper ones don't fit. Format the proposal mimicking the `/improve-stories` style (Markdown structure, clear goals, acceptance criteria).
 
 ### 3. Skill opportunity
 - **Trigger:** We performed repetitive, multi-step tool interactions that could be bundled into a new reusable plugin or command.

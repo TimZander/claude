@@ -12,6 +12,8 @@ This repository doesn't use spec-driven development (sdd).
 
 The shared `~/.claude/CLAUDE.md` (team coding standards) is sourced from `standards/CLAUDE.md` in this repo. When asked to add or edit shared/team rules, modify `standards/CLAUDE.md` — not the developer's `~/.claude/CLAUDE.md` directly.
 
+That file loads in every session of every developer, so it holds only short rules that apply all the time. Put a rule a machine can check in a linter, hook or permission rule, and reference or procedure in a skill. Safety rules never live only in a skill, since a skill may not be installed or loaded. `scripts/test_standards-size.sh` fails when the file passes 6 KB; shorten or move something rather than raising the limit.
+
 The shared `~/.claude/settings.json` (team permission rules and settings) is sourced from `standards/settings.json`. The sync scripts deep-merge team settings into the user's existing settings (arrays are unioned, objects are merged, personal entries are preserved — except an `allow` entry with the exact text of a withdrawn team grant, below). When asked to add or edit shared settings, modify `standards/settings.json`, and run `standards/validate-settings.py`: the team file may hold only `permissions.allow`/`ask`/`deny` and `attribution`, and the validator's docstring explains what each rule list may contain.
 
 The team file's `allow` list is empty on purpose, and a test fails if it isn't. The team recommends auto mode, where a classifier judges each tool call and a matching `allow` rule would skip it; `ask` rules still prompt in auto mode, so the team file carries those. Adding an `allow` entry back is a policy change: it needs a reason it must bypass the classifier, and the validator still vets it.
@@ -22,7 +24,7 @@ The merge only ever adds. The one thing the sync takes away is an `allow` entry 
 
 | Location | Scope | What belongs here |
 |---|---|---|
-| `standards/CLAUDE.md` | All repos, all developers | Coding conventions, review standards, CLI references (e.g., GraphQL snippets), workflow rules |
+| `standards/CLAUDE.md` | All repos, all developers | Short, always-applicable rules: coding conventions, tests, git and PR rules, safety |
 | `standards/settings.json` | All repos, all developers | Permission rules (`ask`/`deny`; `allow` stays empty) and `attribution` only — the validator rejects `env`, `hooks` and every other key |
 | `CLAUDE.md` (this file) | This repo only | Repo structure, plugin instructions, repo-specific references (e.g., SQL/TFVC for this project) |
 | `~/.claude/CLAUDE.md` | All repos, one developer | Private credentials, connection strings, personal overrides (never edit directly — managed by sync scripts + personal additions) |
