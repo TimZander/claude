@@ -49,6 +49,21 @@ if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
     git -C "$rr" commit -q -am odd-text
     expect_exit 1 node "$rr/scripts/sdd/sdd-specs.mjs" requirements -C "$rr" --base "$obase" --result HEAD
     grep -qx -- '- a-real: an active change on the base was edited' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "real: a tick with text not refused"; }
+    # Skills come back however many are missing, and the user's own settings are never written.
+    rcfg="$TMP_ROOT/real-config" && mkdir -p "$rcfg"
+    gen_real() { CI= TF_BUILD= XDG_CONFIG_HOME="$rcfg" APPDATA="$rcfg" node "$rr/scripts/sdd/setup-agent-skills.mjs" >"$TMP_ROOT/gen.log" 2>&1 || { cat "$TMP_ROOT/gen.log"; fail "real: generating the skills"; }; }
+    generated() { (cd "$rr/.claude" && find skills commands -type f | LC_ALL=C sort); }
+    gen_real
+    all="$(generated)"
+    printf '%s\n' "$all" | grep -q 'openspec-propose/SKILL.md' || { printf '%s\n' "$all"; fail "real: no propose skill"; }
+    for gone in .claude/skills .claude/commands/opsx .claude/skills/openspec-propose; do
+        rm -r "$rr/${gone:?}"
+        [ "$gone" != .claude/skills/openspec-propose ] || rm "$rr/.claude/commands/opsx/propose.md"
+        gen_real
+        [ "$(generated)" = "$all" ] || { generated || true; fail "real: $gone did not come back"; }
+    done
+    [ -z "$(find "$rcfg" -type f)" ] || { find "$rcfg" -type f; fail "real: the user's OpenSpec settings were written"; }
+    pass "real OpenSpec CLI: missing skills and commands come back, all or some, with the user's settings untouched"
     pass "real OpenSpec CLI: pins, check-specs, a stale pin at archive time, a faithful archive, and ticking every open form"
 else
     echo "skip: real OpenSpec CLI: set SDD_TEST_OPENSPEC to a directory whose node_modules holds @fission-ai/openspec"

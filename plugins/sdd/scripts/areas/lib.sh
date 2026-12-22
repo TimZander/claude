@@ -165,6 +165,14 @@ async function main() {
   }
   if (cmd === 'init') {
     if (process.env.STUB_INIT_LOG) fs.appendFileSync(process.env.STUB_INIT_LOG, process.argv.slice(2).join(' ') + '\n')
+    // STUB_INIT_FILES: write a skill, and record the settings folder it was given.
+    if (process.env.STUB_INIT_FILES) {
+      fs.mkdirSync('.claude/skills/openspec-propose', { recursive: true })
+      fs.writeFileSync('.claude/skills/openspec-propose/SKILL.md', 'x')
+      const dir = process.env.XDG_CONFIG_HOME ?? ''
+      const file = path.join(dir, 'openspec', 'config.json')
+      fs.writeFileSync(process.env.STUB_INIT_FILES, JSON.stringify({ dir, config: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null }))
+    }
     return
   }
   if (cmd === 'archive') {

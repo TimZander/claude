@@ -35,6 +35,12 @@ got=0
 out="$(node "$T/bash.mjs" "$TMP_ROOT/args.sh" a 'b c' '$HOME' '&|<>')" || got=$?
 [ "$got" = 3 ] || fail "bash.mjs did not pass on the script's exit status ($got)"
 [ "$out" = '[a][b c][$HOME][&|<>]' ] || fail "bash.mjs changed the arguments: $out"
+# Never a bash.exe from the repository the script is in, wherever it is run from.
+if on_windows; then
+    mkdir -p "$r3/tools" && cp "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/whoami.exe" "$r3/tools/bash.exe"
+    out="$(cd "$TMP_ROOT" && PATH="$r3/tools:$PATH" node "$r3/scripts/sdd/bash.mjs" "$TMP_ROOT/args.sh" own 2>&1)" || true
+    [ "$out" = '[own]' ] || { echo "$out"; fail "bash.mjs ran a bash.exe from the repository"; }
+fi
 expect_exit 2 node "$T/bash.mjs"
 expect_exit 127 env SDD_BASH="$TMP_ROOT/no-such-bash" node "$T/bash.mjs" "$TMP_ROOT/args.sh"
 grep -q 'cannot run' "$TMP_ROOT/out" || fail "a missing bash not explained"

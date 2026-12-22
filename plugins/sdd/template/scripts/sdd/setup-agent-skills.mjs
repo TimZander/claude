@@ -7,8 +7,15 @@
 // set to anything but "", "false" in any case, or "0") and when dev dependencies are absent.
 // It runs the OpenSpec the lock file installed, so run it only once you have read the lock.
 // The generated files are gitignored and never edited.
+//
+// OpenSpec keeps its settings (which workflows to generate, as skills, commands or both) in one
+// file per user. When that names no profile, `openspec init` saves one there made from the files
+// it finds, so with some skills deleted it would drop them for good, in every repository. So
+// OpenSpec is given a private settings folder: a copy of the user's settings, with the core
+// profile where they name none. The user's file is only read.
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readConfig } from './sdd-config.mjs'
@@ -19,6 +26,18 @@ const ciVar = ['CI', 'TF_BUILD'].find(x => isSet(process.env[x]))
 if (ciVar !== undefined) {
   console.log(`setup-agent-skills: skipped: ${ciVar} is set (CI)`)
   process.exit(0)
+}
+
+/** The user's OpenSpec settings, found as OpenSpec finds them; {} when there are none it could read. */
+function userSettings() {
+  const base = process.env.XDG_CONFIG_HOME
+    || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config'))
+  try {
+    const settings = JSON.parse(readFileSync(join(base, 'openspec', 'config.json'), 'utf8'))
+    return settings !== null && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}
+  } catch {
+    return {}
+  }
 }
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
@@ -37,18 +56,31 @@ try {
   process.exit(1)
 }
 
-const result = spawnSync(
-  process.execPath,
-  [openspecBin, 'init', '--tools', tools, '--no-animation'],
-  {
-    stdio: 'inherit',
-    shell: false,
-    cwd: repoRoot,
-    env: { ...process.env, OPENSPEC_TELEMETRY: '0' },
-  },
-)
+let settingsDir
+let result
+try {
+  settingsDir = mkdtempSync(join(tmpdir(), 'sdd-openspec-'))
+  mkdirSync(join(settingsDir, 'openspec'))
+  writeFileSync(join(settingsDir, 'openspec', 'config.json'), JSON.stringify({ profile: 'core', delivery: 'both', ...userSettings() }))
+  result = spawnSync(
+    process.execPath,
+    [openspecBin, 'init', '--tools', tools, '--no-animation'],
+    {
+      stdio: 'inherit',
+      shell: false,
+      cwd: repoRoot,
+      env: { ...process.env, OPENSPEC_TELEMETRY: '0', XDG_CONFIG_HOME: settingsDir },
+    },
+  )
+} catch (error) {
+  console.error(`setup-agent-skills: cannot give OpenSpec its settings: ${error instanceof Error ? error.message : error}`)
+} finally {
+  if (settingsDir !== undefined) {
+    rmSync(settingsDir, { recursive: true, force: true })
+  }
+}
 
-if (result.error || result.signal || result.status === null) {
+if (result === undefined || result.error || result.signal || result.status === null) {
   process.exit(1)
 }
 process.exit(result.status)

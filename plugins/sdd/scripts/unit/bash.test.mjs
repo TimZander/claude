@@ -19,7 +19,7 @@ const sys = 'C:/Windows/System32'
 const env = { Path: `${sys};C:/Program Files/Git/cmd;C:/Users/u/AppData/Local/Microsoft/WindowsApps`, SystemRoot: 'C:/Windows', ProgramFiles: 'C:/Program Files' }
 const wsl = [`${sys}/bash.exe`, 'C:/Users/u/AppData/Local/Microsoft/WindowsApps/bash.exe']
 
-for (const [what, platform, given, files, want] of [
+for (const [what, platform, given, files, want, repo = 'C:/repo'] of [
   ['linux', 'linux', {}, [], 'bash'],
   ['darwin', 'darwin', { PATH: '/usr/bin' }, [], 'bash'],
   ['SDD_BASH', 'win32', { ...env, SDD_BASH: 'D:/x/bash.exe' }, [], 'D:/x/bash.exe'],
@@ -37,12 +37,21 @@ for (const [what, platform, given, files, want] of [
     'C:/Program Files/Git/bin/bash.exe'],
   ['the repository on Path in another case', 'win32', { ...env, Path: `c:/repo/tools;C:/REPO;${sys}` }, [...wsl, 'c:/repo/tools/bash.exe', 'C:/REPO/bash.exe'], null],
   ['a folder beside the repository that shares its name', 'win32', { ...env, Path: `C:/repo-tools;${sys}` }, [...wsl, 'C:/repo-tools/bash.exe'], 'C:/repo-tools/bash.exe'],
+  ['a folder above the repository', 'win32', { ...env, Path: `C:/;${sys}` }, [...wsl, 'C:/bash.exe'], 'C:/bash.exe'],
+  ['a dotted folder in the repository', 'win32', { ...env, Path: `C:/repo/..tools;${sys}` }, [...wsl, 'C:/repo/..tools/bash.exe'], null],
+  ['a quoted entry and one with dots, into the repository', 'win32', { ...env, Path: `"C:/repo/a";C:/other/../repo/b;${sys}` }, [...wsl, 'C:/repo/a/bash.exe', 'C:/repo/b/bash.exe', 'C:/other/../repo/b/bash.exe'], null],
+  ['git beside a repository named bin', 'win32', { ...env, Path: `C:/x/cmd;${sys}` }, [...wsl, 'C:/x/cmd/git.exe', 'C:/x/bin/bash.exe'], null, 'C:/x/bin'],
+  ['the repository through a link', 'win32', { ...env, Path: `L:/tools;${sys}` }, [...wsl, 'L:/tools/bash.exe'], null],
+  ['a parent folder npm put on Path', 'win32', { ...env, Path: `C:/node_modules/.bin;C:/Main/Node_Modules/.bin/;${env.Path}` },
+    [...wsl, 'C:/node_modules/.bin/bash.exe', 'C:/Main/Node_Modules/.bin/git.exe', 'C:/Main/Node_Modules/.bin/bash.exe', 'C:/Program Files/Git/cmd/git.exe', 'C:/Program Files/Git/bin/bash.exe'],
+    'C:/Program Files/Git/bin/bash.exe'],
+  ['SDD_BASH in the repository', 'win32', { ...env, SDD_BASH: 'C:/repo/bash.exe' }, [], 'C:/repo/bash.exe'],
   ['a relative ProgramFiles', 'win32', { ...env, Path: sys, ProgramFiles: 'Program Files' }, [...wsl, 'Program Files/Git/bin/bash.exe'], null],
 ]) {
   test(`findBash_${what}_${want === null ? 'findsNone' : 'choosesExpectedBash'}`, () => {
     // Arrange
     const set = files.map(x => w(x).toLowerCase())
-    const options = { platform, repo: ['C:/repo'].map(x => String(w(x))), env: platform === 'win32' ? we(given) : given, exists: (/** @type {string} */ x) => set.includes(x.toLowerCase()) }
+    const options = { platform, repo: String(w(repo)), real: (/** @type {string} */ x) => x.replace(/^L:/, 'C:' + BACKSLASH + 'repo'), env: platform === 'win32' ? we(given) : given, exists: (/** @type {string} */ x) => set.includes(x.toLowerCase()) }
 
     // Act
     const got = findBash(options)

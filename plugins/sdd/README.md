@@ -164,9 +164,9 @@ session:
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
-| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated on every run, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
+| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by SHA-256, recorded at install), and OpenSpec's skills generated on every run, then the state, a line each. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
-| `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
+| `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings, with a private copy of your OpenSpec settings, which it never writes. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
 | `.claude/sdd-workflow.md` | plugin | The flow agents follow, imported from `CLAUDE.md` with `@.claude/sdd-workflow.md`. Only the host's own rules are installed |
@@ -378,23 +378,31 @@ it, so sdd doesn't ship one.
 ## Upgrading to 0.5.11
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
-It updates `scripts/sdd/`, `.claude/sdd-version` and, on Azure DevOps, the pipeline template. What
+It updates `scripts/sdd/`, the `sdd-checks` workflow or pipeline and `.claude/sdd-version`. What
 changes:
 
 - **`setup.sh` brings missing OpenSpec skills back.** It generated them only right after an install,
-  and had already recorded that install as current. So when generating failed, or the skills were
-  deleted later, every later run did nothing and said nothing. It now generates them on every run,
-  and warns each time that fails. A run with nothing to install takes a little longer for it.
-- **`setup.sh` installs nothing when `mktemp` fails,** and says so. It used to write its log to a
-  guessable name in the shared temporary folder.
-- **On Windows, npm scripts never run a `bash.exe` from inside the repository.** npm puts the
-  repository's `node_modules/.bin` on `PATH`, and `bash.mjs` looked there too. `SDD_BASH` still
-  names any bash you choose.
-- **The Azure Pipelines template installs with `npm ci --ignore-scripts --include=dev`,** the
-  documented install step. With `NODE_ENV=production` set on the build agent, npm left OpenSpec out
-  and the checks failed.
-- **That template checks the whole commit id it is given,** not one line of it, before it prints or
-  uses it.
+  so when generating failed, or the skills were deleted later, every later run did nothing and said
+  nothing. It now generates them on every run, and says so when that fails or is skipped (in CI).
+  A run with nothing to install takes some seconds longer (6 to 8 on a Windows laptop), so a
+  SessionStart hook of the repository's own that runs `setup.sh` costs that at every session start.
+- **Generating skills no longer depends on what is left on disk, or writes your OpenSpec
+  settings.** Where those name no profile, `openspec init` saved one made from the skills it found,
+  so after some were deleted it left them out for good, in every repository on the machine.
+  `setup-agent-skills.mjs` now gives OpenSpec a private copy of your settings, with the core profile
+  where they name none. A narrowed profile saved earlier is still yours, and is kept: if skills or
+  commands stay missing, run `openspec config profile core` and `openspec config set delivery both`.
+- **`setup.sh` reinstalls when something else changed `node_modules`,** such as `npm install` on
+  another branch. The first run after the upgrade installs once more.
+- **`setup.sh` writes no log file.** Without `mktemp` it used a guessable name in the shared
+  temporary folder.
+- **On Windows, npm scripts never run a `bash.exe` from the repository, or from any
+  `node_modules/.bin`.** npm puts that folder on `PATH`, for the repository and every folder above
+  it, and `bash.mjs` looked there too. `SDD_BASH` still names any bash you choose.
+- **CI installs with `npm ci --ignore-scripts --include=dev`,** the documented install step, on both
+  hosts. With `NODE_ENV=production` set, npm left OpenSpec out and the checks failed.
+- **The Azure Pipelines template checks the whole commit id it is given,** not one line of it, and
+  no reason it prints can hold a logging command.
 - **`sdd-azure-pr.sh` and `/sdd:archive-pr` say that completing deletes only an `archive/` branch,**
   as it has since 0.5.2.
 

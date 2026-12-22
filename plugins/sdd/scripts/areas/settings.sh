@@ -44,4 +44,25 @@ for ci in "CI=false TF_BUILD=" "CI=0 TF_BUILD=False" "CI= TF_BUILD=0" "CI=FALSE 
     env $ci STUB_INIT_LOG="$TMP_ROOT/init.log" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills with $ci"
     [ -s "$TMP_ROOT/init.log" ] || fail "setup-agent-skills skipped with $ci"
 done
+# OpenSpec gets settings of its own, never the user's file: from files left on disk it would save a
+# narrower profile there, for every repository on the machine. What the user chose is passed on.
+cfg="$TMP_ROOT/user-config" && mkdir -p "$cfg/openspec"
+given() { # what the stub was given, as compact JSON; "$1": the user's config.json, or nothing
+    rm -f "$cfg/openspec/config.json"
+    [ -z "$1" ] || printf '%s' "$1" > "$cfg/openspec/config.json"
+    CI= TF_BUILD= XDG_CONFIG_HOME="$cfg" STUB_INIT_FILES="$TMP_ROOT/given.json" node "$rn/scripts/sdd/setup-agent-skills.mjs" >/dev/null || fail "setup-agent-skills with user settings: $1"
+    [ "$(cat "$cfg/openspec/config.json" 2>/dev/null || true)" = "$1" ] || fail "setup-agent-skills changed the user's OpenSpec settings"
+    node -e '
+      const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+      if (require("path").resolve(g.dir) === require("path").resolve(process.argv[2])) { throw new Error("OpenSpec was given the user settings folder") }
+      if (require("fs").existsSync(g.dir)) { throw new Error("the private settings folder was left behind: " + g.dir) }
+      process.stdout.write(JSON.stringify(g.config))' "$TMP_ROOT/given.json" "$cfg"
+}
+[ "$(given '')" = '{"profile":"core","delivery":"both"}' ] || fail "no user settings: $(given '')"
+[ "$(given 'not json')" = '{"profile":"core","delivery":"both"}' ] || fail "unreadable user settings: $(given 'not json')"
+[ "$(given '[]')" = '{"profile":"core","delivery":"both"}' ] || fail "user settings that aren't an object: $(given '[]')"
+[ "$(given '{"delivery":"skills"}')" = '{"profile":"core","delivery":"skills"}' ] || fail "the user's delivery without a profile: $(given '{"delivery":"skills"}')"
+mine='{"profile":"custom","delivery":"commands","workflows":["propose"]}'
+[ "$(given "$mine")" = "$mine" ] || fail "the user's own profile: $(given "$mine")"
+pass "setup-agent-skills gives OpenSpec private settings: the core profile, or the user's own, whose file it never writes"
 pass "settings: a stricter change-name rule, a name with a line break, unknown keys, agent tools, skipped under CI or TF_BUILD"

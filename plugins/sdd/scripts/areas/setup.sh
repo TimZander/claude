@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # sdd smoke test, area setup: scripts/sdd/setup.sh, the install step a person runs (no hook):
-# npm ci only when the lock file changed, failures shown, status lines, never fails.
+# npm ci only when the lock file or the install changed, skills on every run, failures shown,
+# status lines, never fails.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh setup
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -53,7 +54,7 @@ echo '{"lockfileVersion":3}' > "$r6/package-lock.json"
 touch -t 202001010000 "$r6/package-lock.json"
 out="$(ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "setup did not rerun npm ci after the lock file changed, with an older time"
-pass "setup runs npm ci --ignore-scripts only when the lock file's content changed, then generates skills"
+pass "setup runs npm ci --ignore-scripts only when the lock file's content changed"
 
 # The skills don't depend on an install being due (issue 328): a failed generation is retried and
 # warned about again, and deleted skills come back, with npm ci run only for the install.
@@ -61,37 +62,56 @@ gen="$r6/scripts/sdd/setup-agent-skills.mjs"
 cp "$gen" "$TMP_ROOT/gen.mjs"
 echo 'console.error("no skills today"); process.exit(1)' > "$gen"
 echo '{"lockfileVersion":3,"x":1}' > "$r6/package-lock.json"
+: > "$NPM_LOG"
 for run in first second; do
-    : > "$NPM_LOG"
     out="$(ss)" || fail "setup exited non-zero when the skill generation failed ($run run)"
     printf '%s\n' "$out" | grep -q "warning: generating OpenSpec's agent skills failed" || { echo "$out"; fail "a failed skill generation not reported ($run run)"; }
     printf '%s\n' "$out" | grep -qxF '  | no skills today' || { echo "$out"; fail "the generation's own error not shown ($run run)"; }
+    [ "$(grep -c '^npm ci' "$NPM_LOG")" = 1 ] || { cat "$NPM_LOG"; fail "expected one install, in the first run ($run run)"; }
 done
-[ ! -s "$NPM_LOG" ] || fail "setup reinstalled because the skills failed"
 cp "$TMP_ROOT/gen.mjs" "$gen"
-: > "$STUB_INIT_LOG"
+export STUB_INIT_FILES="$TMP_ROOT/init-files.json"
+skill="$r6/.claude/skills/openspec-propose/SKILL.md"
+: > "$NPM_LOG"
 out="$(ss)"
+[ -f "$skill" ] || fail "setup did not generate the skills that failed earlier"
+rm -r "$r6/.claude/skills"
+out="$(ss)"
+[ -f "$skill" ] || fail "setup did not bring deleted skills back"
 [ ! -s "$NPM_LOG" ] || fail "setup ran npm ci only to generate the skills"
-grep -qx 'init --tools claude --no-animation' "$STUB_INIT_LOG" || fail "setup did not generate missing skills with node_modules current"
 [ -z "$out" ] || { echo "$out"; fail "setup reported something with nothing wrong and nothing installed"; }
+# npm is needed only for an install.
+rm -r "$r6/.claude/skills"
+cat > "$TMP_ROOT/nonpm.env" <<'EOF2'
+command() { if [ "$*" = "-v npm" ]; then return 1; fi; builtin command "$@"; }
+EOF2
+out="$(BASH_ENV="$TMP_ROOT/nonpm.env" ss)"
+[ -f "$skill" ] || { echo "$out"; fail "setup needs npm to generate skills from a current install"; }
+# A generation that is skipped is said, never silent: the skills may be missing.
+rm -r "$r6/.claude/skills"
+out="$(CI=true TF_BUILD= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/setup.sh" "$r6")"
+printf '%s\n' "$out" | grep -qxF "sdd: note: OpenSpec's agent skills were not generated: CI is set (CI)" || { echo "$out"; fail "a skipped generation not reported"; }
+[ ! -e "$skill" ] || fail "test setup: the skills were generated in CI"
 # Nothing is generated from an install that failed.
 : > "$STUB_INIT_LOG"
+: > "$NPM_LOG"
 echo '{"lockfileVersion":3,"x":2}' > "$r6/package-lock.json"
 out="$(NPM_FAILS=1 ss)"
+grep -q '^npm ci' "$NPM_LOG" || fail "test setup: no install was due"
+printf '%s\n' "$out" | grep -q 'ignore-scripts --include=dev` failed:' || { echo "$out"; fail "the failed install not reported"; }
 [ ! -s "$STUB_INIT_LOG" ] || fail "setup generated skills after a failed npm ci"
-pass "setup generates the skills on every run, and warns each time that fails"
+pass "setup generates the skills on every run, whether or not an install is due, and says so when it can't"
 
-# No private temporary file, no log: never one with a guessable name.
-mfake="$TMP_ROOT/mktempbin"
-mkdir -p "$mfake" "$TMP_ROOT/shared"
-printf '#!/bin/bash\nexit 1\n' > "$mfake/mktemp"
-chmod +x "$mfake/mktemp"
+# An install someone else changed is not current, though the lock is: `npm install` on another
+# branch keeps files such as the recorded hash, and rewrites npm's record of the install.
+out="$(ss)"
 : > "$NPM_LOG"
-out="$(CI= TF_BUILD= TMPDIR="$TMP_ROOT/shared" PATH="$mfake:$nfake:$PATH" bash -c 'mkdir -p "$TMPDIR"; ln -s "$TMPDIR/victim" "$TMPDIR/sdd-setup.$$" 2>/dev/null; exec bash "$0" "$1"' "$r6/scripts/sdd/setup.sh" "$r6")" || fail "setup exited non-zero without mktemp"
-printf '%s\n' "$out" | grep -q 'warning: cannot make a temporary file' || { echo "$out"; fail "a failing mktemp not reported"; }
-[ ! -s "$NPM_LOG" ] || fail "setup installed without a log file"
-[ ! -e "$TMP_ROOT/shared/victim" ] || fail "setup wrote through a guessable log name"
-pass "setup stops the install, with a warning, when it can't make a temporary file"
+out="$(ss)"
+[ ! -s "$NPM_LOG" ] || fail "setup reinstalled with nothing changed"
+echo '{"packages":{"node_modules/other":{}}}' > "$r6/node_modules/.package-lock.json"
+out="$(ss)"
+grep -qx 'npm ci --ignore-scripts --include=dev --no-audit --no-fund' "$NPM_LOG" || { cat "$NPM_LOG"; fail "setup kept an install that another npm command changed"; }
+pass "setup reinstalls when something else changed node_modules since its install"
 
 add_change "$r6" pending-one
 printf '\nADR detail: learning\n' >> "$r6/CLAUDE.md"
