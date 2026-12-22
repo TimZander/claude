@@ -16,7 +16,7 @@ if git -C "$SCRIPT_DIR" cat-file -e "$V036^{commit}" 2>/dev/null; then
 else
     echo "note: $V036 isn't in this checkout; the 0.3.6 upgrade test uses a stand-in"
     bash "$INIT" --repo "$ru" --no-install >/dev/null
-    rm "$ru/scripts/sdd/sdd-azure.mjs" "$ru/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$ru/.claude/sdd-version"
+    rm "$ru/scripts/sdd/sdd-azure.mjs" "$ru/scripts/sdd/sdd-azure-pr.sh" "$ru/scripts/sdd/sdd-azure-pr.mjs" && echo 0.3.6 > "$ru/.claude/sdd-version"
     # 0.3.6 wrote this hook, its npm scripts called bash directly, it added a prepare script,
     # and it had no engines.node or overrides; this installer does none of that.
     node -e '
@@ -39,6 +39,7 @@ printf '%s\n' "$out" | sed -n 1p | grep -q '(host: github, from the default)$' |
 [ "$(printf '%s\n' "$out" | tail -n 1)" = "sdd-init: done" ] || { echo "$out"; fail "the upgrade warned"; }
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure.mjs' || fail "the upgrade did not add sdd-azure.mjs"
 printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.sh' || fail "the upgrade did not add sdd-azure-pr.sh"
+printf '%s\n' "$out" | grep -qx '  added scripts/sdd/sdd-azure-pr.mjs' || fail "the upgrade did not add sdd-azure-pr.mjs"
 # Only plugin-owned files change: CLAUDE.md and .gitignore don't, and the GitHub workflow only
 # where 0.5.11 adds --include=dev to its install (the
 # workflow doc is plugin-owned, and 0.5.1 filters it per host), and package.json only where
@@ -93,7 +94,7 @@ setup_036() { # repo
             || bash "$TMP_ROOT/sdd-0.3.6/plugins/sdd/scripts/sdd-init.sh" --repo "$1" --no-install >/dev/null
     else
         bash "$INIT" --repo "$1" --no-install --host github >/dev/null
-        rm "$1/scripts/sdd/sdd-azure.mjs" "$1/scripts/sdd/sdd-azure-pr.sh" && echo 0.3.6 > "$1/.claude/sdd-version"
+        rm "$1/scripts/sdd/sdd-azure.mjs" "$1/scripts/sdd/sdd-azure-pr.sh" "$1/scripts/sdd/sdd-azure-pr.mjs" && echo 0.3.6 > "$1/.claude/sdd-version"
         node -e 'const f = process.argv[1], p = JSON.parse(require("fs").readFileSync(f, "utf8")); delete p.sdd; require("fs").writeFileSync(f, JSON.stringify(p, null, 2) + "\n")' "$1/package.json"
     fi
     echo '{}' > "$1/package-lock.json"

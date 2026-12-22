@@ -40,13 +40,15 @@ function isWsl(file, env) {
 }
 
 /**
- * Is the file or folder this folder, or inside it? Windows paths, in any case.
+ * Is the file or folder this folder, or inside it? Windows paths, in any case, unless `path` is
+ * node's posix.
  * @param {string} file
  * @param {string} parent
+ * @param {import('node:path').PlatformPath} [path]
  */
-function isInside(file, parent) {
-  const rest = win32.relative(parent, file)
-  return rest !== '..' && !rest.startsWith('..\\') && !win32.isAbsolute(rest)
+export function isInside(file, parent, path = win32) {
+  const rest = path.relative(parent, file)
+  return rest !== '..' && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest)
 }
 
 /**
@@ -92,6 +94,15 @@ export function findBash({ platform, env, exists, repo, real }) {
   return candidates.find(x => !isWsl(x, env) && exists(x) && !isInside(x, repo) && !isInside(real(x), repo)) ?? null
 }
 
+/** A file's real path (links and 8.3 names resolved), or the path itself when it can't be read. @param {string} file */
+export function realPath(file) {
+  try {
+    return realpathSync.native(file)
+  } catch {
+    return file
+  }
+}
+
 function isMain() {
   try {
     return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
@@ -106,16 +117,8 @@ if (isMain()) {
     console.error('usage: bash.mjs <script> [<args>...]')
     process.exit(2)
   }
-  /** @param {string} file */
-  const real = file => {
-    try {
-      return realpathSync.native(file)
-    } catch {
-      return file
-    }
-  }
-  const repo = real(dirname(dirname(dirname(fileURLToPath(import.meta.url)))))
-  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync, repo, real })
+  const repo = realPath(dirname(dirname(dirname(fileURLToPath(import.meta.url)))))
+  const bash = findBash({ platform: process.platform, env: process.env, exists: existsSync, repo, real: realPath })
   if (bash === null) {
     console.error('sdd: no bash found for npm scripts on Windows (WSL\'s doesn\'t count, nor one in this repository or a node_modules/.bin): install Git for Windows, or set SDD_BASH to a bash.exe')
     process.exit(127)

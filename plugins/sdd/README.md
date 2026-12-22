@@ -163,7 +163,7 @@ session:
 | `scripts/sdd/sdd-github.mjs` | plugin | GitHub only: posts commit statuses and the main-spec diff comment, when the settings ask. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
-| `scripts/sdd/sdd-azure-pr.sh` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Inert on GitHub |
+| `scripts/sdd/sdd-azure-pr.sh`, `sdd-azure-pr.mjs` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Call the `.sh`: it only starts the `.mjs`, which does the work. Inert on GitHub |
 | `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by SHA-256, recorded at install), and OpenSpec's skills generated on every run, then the state, a line each. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings, with a private copy of your OpenSpec settings, which it never writes. Never an npm lifecycle script |
@@ -348,7 +348,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | CI catches a hand edit of `openspec/specs/` (`requirements-through-change`) | Yes, can gate merging | Advisory: a PR can disable the check; review is the gate |
 | Main-spec diff | A PR comment | The build's summary tab, from the PR's own scripts |
 | The archive check `/sdd:archive-pr` relies on | CI's verdict, from a run it checks, plus its own re-run | Its own re-run of `verify` (`sdd-azure-pr.sh merge`), from a clean checkout of the default branch's tip against the PR head. No CI verdict is read |
-| A push after the check can't merge unchecked commits | Merge pinned with `--match-head-commit` | Likely, not proven: completion names the verified commit as `lastMergeSourceCommit`, which should make Azure DevOps refuse a newer head. The target can't be pinned: completion goes ahead only when the tip and the PR's `lastMergeTargetCommit` are still the verified tip, a few seconds before. The source and target commits that landed are confirmed afterwards, and a mismatch is reported as unverified |
+| A push after the check can't merge unchecked commits | Merge pinned with `--match-head-commit` | Yes, as seen once, by hand: completion names the verified commit as `lastMergeSourceCommit`, and Azure DevOps refused it after a push. The target can't be pinned: completion goes ahead only when the tip and the PR's `lastMergeTargetCommit` are still the verified tip, a few seconds before. The source and target commits that landed are confirmed afterwards, and a mismatch is reported as unverified |
 | The CLI that verifies is the pinned one | CI runs `npm ci` on the default branch | Its install record, not its files: `sdd-azure-pr.sh merge` refuses unless npm's record of the install in `node_modules` matches the default branch's lock file both ways, so an OpenSpec a PR branch's `npm ci` installed doesn't verify. Code that rewrote `node_modules` in place (an install script, a PR's script run in that checkout) isn't caught |
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
 | A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
@@ -356,14 +356,16 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted when it is an `archive/` branch |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |
 
-Unproven here, because no test can call Azure DevOps: that a completion naming a
-`lastMergeSourceCommit` other than the source branch's head is refused (Microsoft's REST
-reference describes the field, but not that check), and the policy evaluation fields and states
-`az repos pr policy list` prints. The confirmation after completing is what catches the first
-one failing. Unproven too: that `lastMergeTargetCommit` names the default branch's commit the
-PR's merge was last computed against, and that Azure DevOps recomputes it when that branch
-moves. If it lags, a run waits for it and then ends `timeout`; it never completes against a
-target other than the verified tip without the confirmation reporting it.
+No automated test can call Azure DevOps, so these rest on one run by hand against a real
+repository, in December 2026, and Microsoft's REST reference doesn't promise them. A completion
+naming a `lastMergeSourceCommit` other than the source branch's head was refused
+(`GitPullRequestStaleException`); the confirmation after completing would catch it if one weren't.
+`lastMergeTargetCommit` named the default branch's commit that the PR's merge was last computed
+against, and Azure DevOps didn't recompute it when only that branch moved, only after a push to
+the PR. So a PR that is behind the default branch ends `behind` at once. One that isn't behind
+waits for the recompute, and ends `timeout` if it doesn't come; it never completes against a
+target other than the verified tip without the confirmation reporting it. Of the policy
+evaluation states `az repos pr policy list` prints, only a reviewer count still `queued` was seen.
 
 **Default-branch code against a PR's content, in a pipeline.** Within one repository, no: the
 Build Validation build takes its YAML from the PR's merge commit, and checking out the default
@@ -374,6 +376,36 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.12
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, on Azure DevOps only:
+
+- **`sdd-azure-pr.sh` is faster on Windows.** The work is now in
+  `scripts/sdd/sdd-azure-pr.mjs`, which `/sdd:init` adds, and `sdd-azure-pr.sh` only starts it.
+  On one Windows laptop with endpoint security, a `merge` against a stand-in for `az` went from
+  34-72 seconds to 19-30. The commands and the states are the same; the next points
+  are what differs, besides the wording of a few errors and a shorter usage text.
+- **The last reads before completing run at the same time**: the PR, its policies and the branch's
+  policy configurations. The default branch's tip and the PR's branch are read from git after them.
+- **On Windows, `az` is started without its launcher script**: the `python.exe` that Azure CLI's
+  installer puts next to it runs directly, as the launcher does, and in UTF-8 mode: a project or
+  repository with a non-ASCII name was refused there. Another kind of install is still run through
+  Git Bash. An `az` that is installed but can't be started is said to be that, not missing.
+- **An `az` in the repository, or in a `node_modules/.bin`, is never run,** on any system, nor one
+  in a folder that `PATH` names relative to the current one.
+- **A `git status` that fails** ends `failed`, with git's reason; it used to read as a clean
+  checkout.
+- **A signal** ends a merge `failed` once the program running at that moment has ended. On Windows
+  only Ctrl+C is handled so: another signal stops the merge at once, and the output says to check
+  the PR.
+- **A run that fails after it sent the completion** says that the PR may have merged, unless Azure
+  DevOps refused it. A lost connection used to read as a refusal. `open` says the same of the PR
+  it was opening.
+- **A PR that is behind the default branch** ends `behind` at once, saying to merge the default branch
+  into it. Azure DevOps doesn't recompute such a PR's merge by itself, so `merge` waited two
+  minutes for that and ended `timeout`.
 
 ## Upgrading to 0.5.11
 
@@ -901,7 +933,8 @@ The unit tests (Node 22, for `--test` with a glob) run the scripts' pure rules i
 seconds: the Azure DevOps remote, PR, policy, completion, archive-PR and install checks
 (`sdd-azure.mjs`), the settings (`sdd-config.mjs`), which bash npm scripts run through
 (`bash.mjs`), the GitHub reporter (`sdd-github.mjs`), the log-text cleaning (`sdd-specs.mjs`), and
-the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`.
+the command lines and log text of `sdd-archive.mjs` and `check-specs.mjs`, and how
+`sdd-azure-pr.mjs` reads its options, finds `az` and judges `verify`'s output.
 
 The smoke test runs the installer and the installed scripts against real git repos and a stub
 OpenSpec CLI, offline. It is split into areas (`scripts/areas/<area>.sh`, sharing `lib.sh`):
@@ -912,4 +945,4 @@ makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macO
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
 there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
-`installed`, `archive` and `verify`.
+`installed`, `archive`, `verify`, `azure-pr-merge` and `azure-pr-find`.

@@ -61,6 +61,14 @@ grep -q 'cut short' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a capped pag
 expect_exit 3 node "$AZ" find-archive --after "$AZ_FIX/list.2.json" "$AZ_FIX/list.json"
 grep -q 'cut short' "$TMP_ROOT/out" || fail "find-archive --after"
 expect_exit 2 node "$AZ" find-archive --after
+# Every argument reaches az as it is: Git Bash, when a Windows program starts it, reads a quote, a
+# `*` or an `@<file>` in one as its own.
+ado_scenario "$ahead"
+echo '[]' > "$AZ_FIX/list.json"
+git -C "$awc" config remote.origin.url 'https://dev.azure.com/example/%22My%22%20s*%20%25PATH%25/_git/@package.json'
+expect_exit 0 apr find --default main
+git -C "$awc" config remote.origin.url "$ADO_URL"
+grep -qF -- '--project "My" s* %PATH% --repository @package.json --status active' "$AZ_LOG" || { cat "$AZ_LOG"; fail "an argument was changed on its way to az"; }
 # An id az prints is a GUID before it reaches a URL.
 ado_scenario "$ahead"
 printf '{"id":"x/../y","name":"repo","project":{"id":"%s","name":"My Project"}}' "$PROJ_ID" > "$AZ_FIX/repo.json"
@@ -88,6 +96,28 @@ expect_exit 2 apr open --default main --source 'archive/$(id)' --title t --descr
 ado_scenario "$ahead" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
 apr open --default main --source archive/c-one --title '/c/Archive c-one' --description-file "$TMP_ROOT/desc.md" >/dev/null || fail "open with a path-like title"
 body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten: $(cat "$AZ_FIX/create-body.json")"
+# Whatever OSTYPE says: Git Bash's is `msys`, or `cygwin` in newer versions.
+if on_windows; then
+    for ostype in msys cygwin; do
+        ado_scenario "$ahead" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
+        OSTYPE="$ostype" apr open --default main --source archive/c-one --title '/c/Archive c-one' --description-file "$TMP_ROOT/desc.md" >/dev/null || fail "open with OSTYPE=$ostype"
+        body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten with OSTYPE=$ostype: $(cat "$AZ_FIX/create-body.json")"
+    done
+fi
+# Refused by Azure DevOps: no PR was opened, and nothing says one may be.
+ado_scenario "$ahead" && touch "$AZ_FIX/refuse"
+expect_exit 1 apr open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md"
+grep -q 'creating the PR failed:' "$TMP_ROOT/out" && ! grep -q 'may have been opened' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a refused open"; }
+# An unreadable answer: one may be open.
+ado_scenario "$ahead" && echo 'not json' > "$AZ_FIX/created.json"
+expect_exit 1 apr open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md"
+grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open with an unreadable answer"; }
+# An az in the repository is never run, though PATH names its folder first.
+mkdir -p "$awc/planted" && printf '#!/usr/bin/env bash\ntouch "%s/planted-ran"\n' "$TMP_ROOT" > "$awc/planted/az" && chmod +x "$awc/planted/az"
+ado_scenario "$ahead" && echo '[]' > "$AZ_FIX/list.json"
+(cd "$awc" && PATH="$awc/planted:$azbin:$PATH" bash "$APR" find --default main) > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "find with an az in the repository"; }
+[ ! -e "$TMP_ROOT/planted-ran" ] || fail "an az in the repository was run"
+rm -r "$awc/planted"
 # A full page of PRs may be cut short: a failure (1), said so, never a pr= line.
 ado_scenario "$ahead"
 node -e 'process.stdout.write(JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ pullRequestId: i + 1, sourceRefName: "refs/heads/feature", title: "x" }))))' > "$AZ_FIX/list.json"

@@ -75,6 +75,12 @@ ends behind "the tip moving before completing"
 grep -q 'main moved since the verify' "$TMP_ROOT/out" || fail "the moved tip not explained"
 no_patch "a moved tip"
 git -C "$awc" pull -q
+# Azure DevOps leaves the PR's merge computed against the old tip: said at once, with no wait.
+ado_scenario "$ahead"
+WM=60 expect_exit 1 apr merge --default main --pr 7
+ends behind "a branch behind the tip, its merge not recomputed"
+grep -q 'behind main .*merge main into it, push, and run again' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a branch behind the tip: no remedy"; }
+[ "$(cat "$AZ_FIX/pr.count")" = 1 ] || fail "a branch behind the tip was waited for"
 # Azure DevOps computes the PR's merge against the new tip.
 atip="$(git -C "$ao" rev-parse main)"
 ado_scenario "$ahead"
@@ -82,33 +88,28 @@ expect_exit 1 apr merge --default main --pr 7
 ends behind "a branch behind the tip"
 no_patch "a branch behind the tip"
 # git failing is a failure, never a branch behind, and every failure exits 1.
-REAL_GIT="$(command -v git)" && export REAL_GIT
-gitshim="$TMP_ROOT/gitshim" && mkdir -p "$gitshim"
-cat > "$gitshim/git" <<'SHIM'
-#!/usr/bin/env bash
-# Fails one git command as git does on a broken repository: exit 128.
-for a in "$@"; do
-    case "$GIT_SHIM_FAIL:$a" in
-        merge-base:merge-base) echo "fatal: shim" >&2; exit 128 ;;
-        archive-head:refs/sdd/archive-pr-*) [ "$3" != rev-parse ] || { echo "fatal: shim" >&2; exit 128; } ;;
-    esac
-done
-exec "$REAL_GIT" "$@"
-SHIM
-chmod +x "$gitshim/git"
-shimmed() { # what fails, then the merge
-    (cd "$awc" && PATH="$gitshim:$azbin:$PATH" GIT_SHIM_FAIL="$1" SDD_AZ_POLL=1 SDD_AZ_WAIT_MERGE=0 bash "$APR" merge --default main --pr 7)
+node_shim
+shimmed() { # the git arguments that fail, then the merge
+    NODE_OPTIONS="$SHIM" SDD_FAKE_GIT="$1" apr merge --default main --pr 7
 }
 ado_scenario "$ahead"
 expect_exit 1 shimmed merge-base
 ends failed "git merge-base failing"
-grep -q 'cannot tell whether .* (git merge-base exited 128)' "$TMP_ROOT/out" && grep -q '^  | fatal: shim' "$TMP_ROOT/out" || fail "a failing merge-base not explained"
+grep -q 'cannot tell whether .* (git merge-base exited 128)' "$TMP_ROOT/out" && grep -q '^  | fatal: merge-base refused' "$TMP_ROOT/out" || fail "a failing merge-base not explained"
 no_patch "git merge-base failing"
 ado_scenario "$ahead"
-expect_exit 1 shimmed archive-head
+expect_exit 1 shimmed 'rev-parse --verify --end-of-options'
 ends failed "git rev-parse failing"
-grep -q 'cannot read the fetched head' "$TMP_ROOT/out" && grep -q '^  | fatal: shim' "$TMP_ROOT/out" || fail "a failing rev-parse not explained"
+grep -q 'cannot read the fetched head' "$TMP_ROOT/out" && grep -q '^  | fatal: rev-parse .* refused' "$TMP_ROOT/out" || fail "a failing rev-parse not explained"
 no_patch "git rev-parse failing"
+# Neither is a dirty checkout: git's own reason is given.
+for words in 'rev-list -1 --end-of-options HEAD' 'status --porcelain'; do
+    ado_scenario "$ahead"
+    expect_exit 1 shimmed "$words"
+    ends failed "git $words failing"
+    grep -q "^  | fatal: $words refused" "$TMP_ROOT/out" && ! grep -q 'clean checkout of' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git $words not explained"; }
+    no_patch "git $words failing"
+done
 expect_exit 2 apr merge --default main
 expect_exit 2 apr merge --default 'main;x' --pr 7
 SDD_AZ_POLL=0 expect_exit 2 bash -c 'cd "$1" && SDD_AZ_POLL=0 bash "$2" merge --default main --pr 7' _ "$awc" "$APR"
@@ -142,14 +143,64 @@ grep -q 'az extension add --name azure-devops' "$TMP_ROOT/out" || fail "find wit
 # An empty first page needs no second read: pr=none.
 [ "$(tail -n 1 "$TMP_ROOT/out")" = pr=none ] || { cat "$TMP_ROOT/out"; fail "an empty list is not pr=none"; }
 [ "$(grep -c '^repos pr list' "$AZ_LOG")" = 1 ] || { cat "$AZ_LOG"; fail "an empty first page read again"; }
-# origin's organization, project and repository must each be read, or nothing is called.
-REAL_NODE="$(command -v node)" && export REAL_NODE
-nodeshim="$TMP_ROOT/nodeshim" && mkdir -p "$nodeshim"
-printf '#!/usr/bin/env bash\n# Fails reading one field of the remote, as a failing node would.\n[ "${1:-}" = -e ] && [ "${4:-}" = organization ] && exit 1\nexec "$REAL_NODE" "$@"\n' > "$nodeshim/node"
-chmod +x "$nodeshim/node"
+# origin must be an Azure Repos remote, or nothing is called.
 ado_scenario "$ahead"
-expect_exit 1 env PATH="$nodeshim:$azbin:$PATH" SDD_AZ_WAIT_MERGE=0 bash -c 'cd "$1" && bash "$2" merge --default main --pr 7' _ "$awc" "$APR"
-ends failed "an unread organization"
-grep -q "cannot read origin's organization, project and repository" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an unread organization not explained"; }
-! grep -q '^repos ' "$AZ_LOG" || { cat "$AZ_LOG"; fail "az was called without an organization"; }
+git -C "$awc" config remote.origin.url "$ao"
+expect_exit 1 apr merge --default main --pr 7
+git -C "$awc" config remote.origin.url "$ADO_URL"
+ends failed "an origin that isn't on Azure Repos"
+grep -q 'origin is not an Azure Repos remote' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "another origin not explained"; }
+! grep -q '^repos ' "$AZ_LOG" || { cat "$AZ_LOG"; fail "az was called for another origin"; }
+# az not on PATH, a node that can't start the script, and a missing script: each is said, and
+# merge still ends with its state line.
+expect_exit 1 env PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v git)")" "$BASH" "$APR" merge --default main --pr 7
+if grep -q 'az is not installed' "$TMP_ROOT/out"; then ends failed "az not installed"; else echo "note: az is in the same folder as node or git here: its absence isn't tested"; fi
+expect_exit 1 env NODE_OPTIONS=--no-such-option bash "$APR" merge --default main --pr 7
+ends failed "a node that can't start"
+grep -q '^- node stopped with status' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a node that can't start not explained"; }
+mkdir -p "$TMP_ROOT/alone" && cp "$APR" "$TMP_ROOT/alone/"
+expect_exit 1 bash "$TMP_ROOT/alone/sdd-azure-pr.sh" merge --default main --pr 7
+ends failed "a missing sdd-azure-pr.mjs"
+grep -q 'is missing: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-azure-pr.mjs not explained"; }
+# A signal while it waits: the state line comes last, and the ref it fetched into is gone.
+if ! on_windows; then
+    # A fresh origin: the archive branch above is behind its default branch by now.
+    ado_setup '{"host":"azure-devops"}'
+    ado_scenario "$ahead"
+    printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
+    (cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=60 SDD_AZ_WAIT_POLICIES=600 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+    merging=$!
+    for _ in $(seq 100); do [ ! -f "$AZ_FIX/policies.count" ] || break; sleep 0.2; done
+    [ -f "$AZ_FIX/policies.count" ] || { cat "$TMP_ROOT/out"; fail "test setup: the merge never waited for the build"; }
+    [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "test setup: the merge fetched no ref"
+    sleep 1; kill -TERM "$merging"
+    got=0; wait "$merging" || got=$?
+    [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a stopped merge exited $got"; }
+    ends failed "a merge stopped by a signal"
+    [ -z "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a stopped merge left its ref"
+    ! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped before the completion says it may have merged"; }
+    no_patch "a merge stopped while it waits"
+    # While az completes the PR: that ends first, and the output says the PR may have merged.
+    ado_scenario "$ahead"
+    sed 's/^            patch)$/            patch) touch "$F\/patching"; sleep 2/' "$azbin/az" > "$TMP_ROOT/slow-az" && cp "$TMP_ROOT/slow-az" "$azbin/az"
+    grep -q patching "$azbin/az" || fail "test setup: az's completion isn't slow"
+    (cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+    merging=$!
+    for _ in $(seq 100); do [ ! -f "$AZ_FIX/patching" ] || break; sleep 0.2; done
+    kill -TERM "$merging"
+    got=0; wait "$merging" || got=$?
+    [ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
+    ends failed "a merge stopped while completing"
+    grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
+    # While az opens a PR.
+    ado_scenario "$ahead" && touch "$AZ_FIX/slow" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
+    echo x > "$TMP_ROOT/desc.md"
+    (cd "$awc" && PATH="$azbin:$PATH" exec bash "$APR" open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 &
+    opening=$!
+    for _ in $(seq 100); do [ ! -f "$AZ_FIX/posting" ] || break; sleep 0.2; done
+    kill -TERM "$opening"
+    got=0; wait "$opening" || got=$?
+    [ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
+    [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
+fi
 pass "sdd-azure-pr merge runs only the lock's OpenSpec from a clean checkout of the tip, stops on a moved tip or failing git, and refuses bad usage"

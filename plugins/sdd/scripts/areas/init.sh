@@ -13,7 +13,7 @@ pass "init warns that CI needs a lock file"
 echo '{}' > "$r/package-lock.json"
 for f in scripts/sdd/openspec.sh scripts/sdd/sdd-archive.sh scripts/sdd/sdd-archive.mjs scripts/sdd/check-specs.sh scripts/sdd/check-specs.mjs \
          scripts/sdd/setup.sh scripts/sdd/setup-agent-skills.mjs scripts/sdd/bash.mjs .claude/sdd-workflow.md .github/workflows/sdd-checks.yml \
-         scripts/sdd/sdd-github.mjs scripts/sdd/sdd-verdict.sh scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh \
+         scripts/sdd/sdd-github.mjs scripts/sdd/sdd-verdict.sh scripts/sdd/sdd-azure.mjs scripts/sdd/sdd-azure-pr.sh scripts/sdd/sdd-azure-pr.mjs \
          .claude/sdd-version openspec/conventions.md docs/decisions/README.md CLAUDE.md package.json; do
     [ -f "$r/$f" ] || fail "init did not create $f"
 done
