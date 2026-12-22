@@ -383,7 +383,7 @@ When **reading** a git config value, always put the read flag *before* the key:
 - ✅ `git config --get user.email`
 - ❌ `git config user.email --get` <!-- footgun-allow: intentional counter-example -->
 
-The second form parses `--get` as the **value** and silently *sets* `user.email` to the literal string `--get` (exit 0, no output — so it looks like it worked). In a worktree this writes to the shared common `.git/config`, corrupting the author identity for **every** worktree of the repo. With a `.commit-email-rules` pre-commit hook in play, subsequent commits then fail or get misattributed to `--get`. The same ordering trap applies to `--get-all`, `--get-regexp`, and `--unset` — flag first, key second.
+The second form parses `--get` as the **value** and silently *sets* `user.email` to the literal string `--get` (exit 0, no output — so it looks like it worked). In a worktree this writes to the shared common `.git/config`, corrupting the author identity for **every** worktree of the repo. In a repo with a `.commit-email-rules` file, pushing the commits made after that is then refused; elsewhere they are misattributed to `--get`. The same ordering trap applies to `--get-all`, `--get-regexp`, and `--unset` — flag first, key second.
 
 **Recovery** — if `git var GIT_AUTHOR_IDENT` shows a bogus email (e.g. `--get`):
 1. Find where the bad value lives: `git config --show-origin --get user.email`
@@ -395,7 +395,7 @@ Each repository should use a consistent commit email that matches its hosting pl
 - **ADO repos:** Use the email matching your Entra ID (AAD) identity — this is what the ADO web interface uses for commits and what ADO matches for licensing attribution
 - **GitHub repos:** Use the email associated with your GitHub account
 
-The global `pre-commit` hook enforces this when a `.commit-email-rules` file exists in the repo root. Add this file to any repo that needs enforcement:
+The global `pre-push` hook enforces this when a `.commit-email-rules` file exists in the repo root: it refuses to push new commits with another email, and says how to fix them. Add this file to any repo that needs enforcement:
 ```
 # .commit-email-rules
 domain=example.com

@@ -18,6 +18,9 @@ function verified() {
   return { tip, head, success: `- compared base ${tip} with result ${head}\narchive-mechanical: success` }
 }
 
+/** The repository the script is in, for findAz: files here are never run. */
+const REPO = { repo: 'C:\\repo', real: (/** @type {string} */ x) => x }
+
 /** @param {string[]} files */
 const only = files => (/** @type {string} */ x) => files.includes(x)
 
@@ -135,7 +138,7 @@ test('findAz_InstalledByTheMsi_StartsItsPythonInUtf8Mode', () => {
   const exists = only(['C:\\Azure CLI\\wbin\\az', 'C:\\Azure CLI\\wbin\\az.cmd', 'C:\\Azure CLI\\python.exe'])
 
   // Act
-  const az = findAz({ platform: 'win32', env: { Path: 'C:\\Windows;"C:\\Azure CLI\\wbin"' }, exists })
+  const az = findAz({ ...REPO, platform: 'win32', env: { Path: 'C:\\Windows;"C:\\Azure CLI\\wbin"' }, exists })
 
   // Assert
   assert.deepEqual(az, { command: 'C:\\Azure CLI\\python.exe', args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } })
@@ -146,7 +149,7 @@ test('findAz_AnAzExe_StartsIt', () => {
   const exe = 'C:\\tools\\az.exe'
 
   // Act
-  const az = findAz({ platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([exe]) })
+  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([exe]) })
 
   // Assert
   assert.deepEqual(az, { command: exe, args: [], env: {} })
@@ -157,7 +160,7 @@ test('findAz_OnlyABashScript_RunsItInGitBash', () => {
   const exists = only(['C:\\Git\\cmd\\git.exe', 'C:\\Git\\bin\\bash.exe', 'C:\\tools\\az'])
 
   // Act
-  const az = findAz({ platform: 'win32', env: { PATH: 'C:\\Git\\cmd;C:\\tools' }, exists })
+  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\Git\\cmd;C:\\tools' }, exists })
 
   // Assert
   assert.equal(az.command, 'C:\\Git\\bin\\bash.exe')
@@ -172,11 +175,22 @@ test('findAz_InstalledButNotStartable_SaysSo', () => {
 
   for (const file of installs) {
     // Act
-    const find = () => findAz({ platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([file]) })
+    const find = () => findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([file]) })
 
     // Assert
     assert.throws(find, x => x instanceof Error && x.message.includes(`az is installed (${file}), but can't be started`), file)
   }
+})
+
+test('findAz_OnlyBashIsInTheRepository_DoesNotRunIt', () => {
+  // Arrange
+  const exists = only(['C:\\tools\\az', 'C:\\repo\\bin\\bash.exe'])
+
+  // Act
+  const find = () => findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\repo\\bin;C:\\tools' }, exists })
+
+  // Assert
+  assert.throws(find, /can't be started from here/)
 })
 
 test('findAz_NotStartableThenStartable_StartsTheSecond', () => {
@@ -184,7 +198,7 @@ test('findAz_NotStartableThenStartable_StartsTheSecond', () => {
   const exe = 'C:\\b\\az.exe'
 
   // Act
-  const az = findAz({ platform: 'win32', env: { PATH: 'C:\\a;C:\\b' }, exists: only(['C:\\a\\az.cmd', exe]) })
+  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\a;C:\\b' }, exists: only(['C:\\a\\az.cmd', exe]) })
 
   // Assert
   assert.equal(az.command, exe)
@@ -195,7 +209,7 @@ test('findAz_OnlyInARelativeFolder_IsNotFoundOnWindows', () => {
   const env = { PATH: '.;tools' }
 
   // Act
-  const az = findAz({ platform: 'win32', env, exists: () => true })
+  const az = findAz({ ...REPO, platform: 'win32', env, exists: () => true })
 
   // Assert
   assert.equal(az, null)
@@ -206,7 +220,7 @@ test('findAz_OnPathElsewhere_IsAz', () => {
   const env = { PATH: '/bin:/opt/az' }
 
   // Act
-  const az = findAz({ platform: 'linux', env, exists: only(['/opt/az/az']) })
+  const az = findAz({ ...REPO, platform: 'linux', env, exists: only(['/opt/az/az']) })
 
   // Assert
   assert.deepEqual(az, { command: 'az', args: [], env: {} })
@@ -218,7 +232,7 @@ test('findAz_NotOnPathElsewhere_IsNull', () => {
 
   for (const env of envs) {
     // Act
-    const az = findAz({ platform: 'linux', env, exists: only([]) })
+    const az = findAz({ ...REPO, platform: 'linux', env, exists: only([]) })
 
     // Assert
     assert.equal(az, null)

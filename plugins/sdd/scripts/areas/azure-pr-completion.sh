@@ -15,6 +15,7 @@ kept_ref() { # what: exactly one ref kept, at the verified head, and named
     kept="$(git -C "$awc" for-each-ref --format='%(refname) %(objectname)' refs/sdd/)"
     [ "$(printf '%s\n' "$kept" | grep -c .)" = 1 ] && [ "${kept#* }" = "$ahead" ] || { echo "$kept"; fail "$1: no ref kept to the verified commit"; }
     grep -qF "kept as ${kept% *}" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: the kept ref not named"; }
+    grep -qF 'since completing deletes the source branch when it is an archive/ branch' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: why the ref is kept"; }
     clear_refs
 }
 clear_refs

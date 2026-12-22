@@ -250,7 +250,7 @@ Act on its last line, `archive-pr: <state>`:
   never completing: report the line, which names the reviewer and the value.
 
 Whenever a run that sent the completion ends other than `completed`, the output names a ref that
-keeps the verified commit (completing deletes the source branch): include it in the report.
+keeps the verified commit (completing deletes an `archive/` source branch): include it in the report.
 
 The pin rests on Azure DevOps refusing a completion whose `lastMergeSourceCommit` isn't the
 PR's current head; no test here can exercise that, which is why the final confirmation exists.

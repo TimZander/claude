@@ -33,7 +33,8 @@
 //          being computed, while the PR still names an older head than its branch, or while
 //          its merge was computed against another commit than the tip (lastMergeTargetCommit).
 //       3. Checks the head is based on the tip: an archive branch behind the default branch
-//          can't be verified against it.
+//          can't be verified against it. Before that last wait too: Azure DevOps doesn't
+//          recompute the merge of a PR that is behind until something is pushed to it.
 //       4. Runs sdd-archive.mjs verify --base <tip> --result <head> from this checkout, and
 //          goes on only when it exits 0, its last non-empty line is `archive-mechanical:
 //          success` and the one before it `- compared base <tip> with result <head>`. This
@@ -48,8 +49,9 @@
 //          `refused`, unless origin is a mirror that hasn't copied it yet), and builds the body
 //          with sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
 //          strategy the branch's policies allow, deleting the source branch
-//          (`deleteSourceBranch`), and a bypass only as complete-body allows one. A build queued
-//          again since step 6 ends `timeout`: run again once it finishes.
+//          (`deleteSourceBranch`) when it is an `archive/` branch, and a bypass only as
+//          complete-body allows one. A build queued again since step 6 ends `timeout`: run
+//          again once it finishes.
 //          The API pins only the source, so the target is checked here instead: the tip must
 //          still be <tip>, and Azure DevOps must have computed the PR's merge against <tip>
 //          (lastMergeTargetCommit). A push to the default branch in the seconds between this
@@ -79,7 +81,7 @@
 //                      installed from the tip's lock file, verify unable to run, for two)
 //       Once the PATCH is sent, the verified commit is kept in this repository as the run's
 //       ref, named in the output, unless the run ends `completed`: completing deletes the
-//       source branch.
+//       source branch when it is an `archive/` branch.
 //
 // Every mode first checks that node and az are installed, and warns when az's azure-devops
 // extension isn't (az may install it on first use). open and merge call the REST API with
@@ -105,7 +107,7 @@ import { accessSync, closeSync, constants, openSync, readFileSync, realpathSync,
 import { dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { findBash } from './bash.mjs'
+import { findBash, realPath } from './bash.mjs'
 import { linesOf, scratchFolder, writeLine } from './sdd-archive.mjs'
 import { isSafeBranch, run as sddAzure } from './sdd-azure.mjs'
 import { readConfig } from './sdd-config.mjs'
@@ -318,11 +320,11 @@ const lineOf = result => result.out.toString('utf8').replace(/[\r\n]+$/, '')
  * name as its own, so this does what both do: start the python.exe that the installer puts next to
  * them. Another kind of install (pip's, say) has the bash script, which Git Bash runs.
  * `-X utf8` is this script's own: `-I` makes Python ignore PYTHONIOENCODING.
- * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean }} options
- *   exists: is this a file that can be run?
+ * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean, repo: string, real: (file: string) => string }} options
+ *   exists: is this a file that can be run? repo, real: findBash's, which never runs a bash from the repository
  * @returns {Launcher | null}
  */
-export function findAz({ platform, env, exists }) {
+export function findAz({ platform, env, exists, repo, real }) {
   const key = Object.keys(env).find(x => (platform === 'win32' ? x.toUpperCase() : x) === 'PATH')
   const path = key === undefined ? '' : env[key] ?? ''
   if (platform !== 'win32') {
@@ -341,7 +343,7 @@ export function findAz({ platform, env, exists }) {
       return { command: python, args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } }
     }
     const script = win32.join(dir, 'az')
-    const bash = exists(script) ? findBash({ platform, env, exists }) : null
+    const bash = exists(script) ? findBash({ platform, env, exists, repo, real }) : null
     if (bash !== null) {
       // The script starts a Windows program: Git Bash must not rewrite an argument as a path.
       return {
@@ -454,7 +456,7 @@ async function prepare(opts, tmp) {
     throw failure('cannot find this checkout\'s top folder:', top.err)
   }
   const root = lineOf(top)
-  const az = findAz({ platform: process.platform, env: process.env, exists: canRun })
+  const az = findAz({ platform: process.platform, env: process.env, exists: canRun, repo: realPath(dirname(dirname(SCRIPT_DIR))), real: realPath })
   if (az === null) {
     throw new Ended('failed', ['- az is not installed: install the Azure CLI (https://aka.ms/azcli), run `az extension add --name azure-devops` and `az login`, then run again'])
   }
@@ -691,7 +693,9 @@ function settledPr(ctx, waits, tip, ref) {
       return waiting(`the PR to name its branch's head (${lineOf(parsed)}; it says ${pr.head})`)
     }
     if (pr.target !== tip) {
-      // And recomputes its merge a little after the default branch moves.
+      // It recomputes the merge after a push to the PR, but not when only the default branch
+      // moved: waiting for a PR that is behind would never end.
+      await checkBased(ctx, tip, pr.head)
       return waiting(`Azure DevOps to compute the PR's merge against ${opts.default}'s tip ${tip} (it says ${pr.target}; if it never does, ${opts.default} moved, or origin is a mirror that lags Azure DevOps)`)
     }
     return { done: pr }
@@ -914,7 +918,7 @@ async function merge(ctx, waits, ref) {
 
   await checkPolicies(ctx, waits)
   const { url, body } = await completion(ctx, pr, tip)
-  // From here the PR may complete, deleting its source branch, whatever this run sees: the
+  // From here the PR may complete, deleting an archive/ source branch, whatever this run sees: the
   // verified commit is kept unless it ends `completed`.
   stopIfSignalled()
   ref.keep = true
@@ -972,7 +976,7 @@ async function runMode(opts, waits) {
     removeFolder(tmp)
   }
   if (ref.keep && state !== 'completed') {
-    say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch; delete it with \`git update-ref -d ${ref.name}\` once the PR is settled`)
+    say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d ${ref.name}\` once the PR is settled`)
   } else if (ref.root !== '') {
     // Not through run(): a signal doesn't stop the cleanup.
     await spawned('git', ['-C', ref.root, 'update-ref', '-d', ref.name]).catch(() => {})

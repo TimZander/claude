@@ -48,7 +48,7 @@ node scripts/sdd/setup-agent-skills.mjs
 
 The first installs the pinned OpenSpec CLI; the second generates OpenSpec's `/opsx:*` commands and
 `openspec-*` skills from it (they are gitignored). `bash scripts/sdd/setup.sh` does both,
-skipping the install when `node_modules` already holds this lock file's install, and shows the
+skipping only the install when `node_modules` already holds this lock file's install, and shows the
 last lines of a step that fails. `--ignore-scripts` keeps dependencies' install
 scripts from running, and nothing more: it doesn't make an unread lock file safe, since the lock
 decides what OpenSpec is and the second step runs it. Restart Claude Code afterwards to pick up the
@@ -164,9 +164,9 @@ session:
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh`, `sdd-azure-pr.mjs` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Call the `.sh`: it only starts the `.mjs`, which does the work. Inert on GitHub |
-| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by its SHA-256, recorded at install), and OpenSpec's skills generated, then one-line status. A failed step's last lines are shown, quoted. Not a hook |
+| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by SHA-256, recorded at install), and OpenSpec's skills generated on every run, then the state, a line each. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
-| `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings. Never an npm lifecycle script |
+| `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings, with a private copy of your OpenSpec settings, which it never writes. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
 | `.azure-pipelines/sdd-checks.yml` | plugin | Azure DevOps, instead of the above: the same checks as a PR build, advisory (see below) |
 | `.claude/sdd-workflow.md` | plugin | The flow agents follow, imported from `CLAUDE.md` with `@.claude/sdd-workflow.md`. Only the host's own rules are installed |
@@ -353,7 +353,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
 | A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
 | A reviewer's vote against is respected | n/a | Yes: no completion, bypass or not, goes past a Reject or Waiting-for-author vote, or a required reviewer who hasn't approved |
-| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted |
+| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted when it is an `archive/` branch |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |
 
 Unproven here, because no test can call Azure DevOps: that a completion naming a
@@ -375,7 +375,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.11
+## Upgrading to 0.5.12
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
 It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, on Azure DevOps only:
@@ -396,6 +396,51 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, on Azure DevO
 - **A signal** ends a merge `failed` once the program running at that moment has ended. After the
   completion was sent, the output says the PR may have merged. On Windows only Ctrl+C is handled so:
   another signal stops the merge at once, and the output says to check the PR.
+- **A PR that is behind the default branch** ends `behind` at once, saying to merge the default branch
+  into it. Azure DevOps doesn't recompute such a PR's merge by itself, so `merge` waited two
+  minutes for that and ended `timeout`.
+
+## Upgrading to 0.5.11
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/`, the `sdd-checks` workflow or pipeline and `.claude/sdd-version`. What
+changes:
+
+- **`setup.sh` brings missing OpenSpec skills back.** It generated them only right after an install,
+  so when generating failed, or the skills were deleted later, every later run did nothing and said
+  nothing. It now generates them on every run, and says so when that fails or is skipped (in CI).
+  A run with nothing to install takes some seconds longer (6 to 8 on a Windows laptop), so a
+  SessionStart hook of the repository's own that runs `setup.sh` costs that at every session start.
+- **Generating skills no longer depends on what is left on disk, or writes your OpenSpec
+  settings.** Where those name no profile, `openspec init` saved one made from the skills it found,
+  so after some were deleted it left them out for good, in every repository on the machine.
+  `setup-agent-skills.mjs` now gives OpenSpec a private copy of your settings, with the core profile
+  where they name none. A narrowed profile saved earlier is still yours, and is kept: if skills or
+  commands stay missing, run `bash scripts/sdd/openspec.sh config profile core` and
+  `bash scripts/sdd/openspec.sh config set delivery both`, then `bash scripts/sdd/setup.sh`.
+  `setup.sh` warns, naming what is left out, for as long as your settings leave out part of the core
+  profile, also when you chose that yourself.
+- **Every `setup.sh` run can change tracked files once.** `openspec init` creates
+  `openspec/config.yaml`, and a `.gitkeep` in an empty `openspec/specs/` or
+  `openspec/changes/archive/`, when they are missing. It also removes what old OpenSpec versions
+  left: blocks between `OPENSPEC:START` and `OPENSPEC:END` markers in files such as `CLAUDE.md`,
+  `openspec/AGENTS.md` and old command files. It did so only after an install before. Commit those
+  changes once and later runs leave the checkout clean.
+- **`setup.sh` warns when `package-lock.json` doesn't pin OpenSpec,** and installs nothing. It said
+  that it had installed it, and ran `npm ci` again every time.
+- **`setup.sh` reinstalls when something else changed `node_modules`,** such as `npm install` on
+  another branch. The first run after the upgrade installs once more.
+- **`setup.sh` writes no log file.** Without `mktemp` it used a guessable name in the shared
+  temporary folder.
+- **On Windows, npm scripts never run a `bash.exe` from the repository, or from any
+  `node_modules/.bin`.** npm puts that folder on `PATH`, for the repository and every folder above
+  it, and `bash.mjs` looked there too. `SDD_BASH` still names any bash you choose.
+- **CI installs with `npm ci --ignore-scripts --include=dev`,** the documented install step, on both
+  hosts. With `NODE_ENV=production` set, npm left OpenSpec out and the checks failed.
+- **The Azure Pipelines template checks the whole commit id it is given,** not one line of it, and
+  no reason it prints can hold a logging command.
+- **`sdd-azure-pr.sh` and `/sdd:archive-pr` say that completing deletes only an `archive/` branch,**
+  as it has since 0.5.2.
 
 ## Upgrading to 0.5.10
 

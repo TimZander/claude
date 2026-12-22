@@ -75,6 +75,12 @@ ends behind "the tip moving before completing"
 grep -q 'main moved since the verify' "$TMP_ROOT/out" || fail "the moved tip not explained"
 no_patch "a moved tip"
 git -C "$awc" pull -q
+# Azure DevOps leaves the PR's merge computed against the old tip: said at once, with no wait.
+ado_scenario "$ahead"
+WM=60 expect_exit 1 apr merge --default main --pr 7
+ends behind "a branch behind the tip, its merge not recomputed"
+grep -q 'behind main .*merge main into it, push, and run again' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a branch behind the tip: no remedy"; }
+[ "$(cat "$AZ_FIX/pr.count")" = 1 ] || fail "a branch behind the tip was waited for"
 # Azure DevOps computes the PR's merge against the new tip.
 atip="$(git -C "$ao" rev-parse main)"
 ado_scenario "$ahead"

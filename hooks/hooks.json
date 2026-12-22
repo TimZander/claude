@@ -3,13 +3,13 @@
     {
       "name": "pre-push",
       "source": "pre-push",
-      "description": "Blocks pushes to main/master and warns on force pushes",
+      "description": "Blocks pushes to main/master, asks before force pushes, and checks commit emails against .commit-email-rules if present",
       "enabled": true
     },
     {
       "name": "pre-commit",
       "source": "pre-commit",
-      "description": "Validates commit email against .commit-email-rules if present",
+      "description": "Runs the repo's own .git/hooks/pre-commit if present",
       "enabled": true
     }
   ]
