@@ -9,6 +9,7 @@ import { captured, rootWith, SCRIPTS, tempDir } from './helpers.mjs'
 const { run, archivedChangeName, commitFlaws, indexFlaws, tracksNodeModules } = await import(pathToFileURL(join(SCRIPTS, 'sdd-config.mjs')).href)
 
 const LINK = 'symbolic link or submodule'
+const CONTROL = 'control character in a name'
 const SPELLING = 'another spelling of openspec/'
 /** A listing as git prints it with -z. @param {string[]} entries */
 const listed = entries => entries.map(x => `${x}\0`).join('')
@@ -22,20 +23,49 @@ function under(entries) {
   return listed(keyed.sort(([a], [b]) => (a < b ? -1 : 1)).map(([, x]) => x))
 }
 
-test('commitFlaws_LinksAndSubmodules_AreTheOnlyFilesNamed', () => {
+test('commitFlaws_LinksAndSubmodules_AreNamed', () => {
   // Arrange
   const files = under([
     '160000 commit a1\topenspec/specs/sub',
     '100644 blob a2\topenspec/specs/nav/spec.md',
     '100755 blob a3\topenspec/run.sh',
-    '120000 blob a4\topenspec/specs/a\tb\nc',
+    '120000 blob a4\topenspec/specs/a b',
   ])
 
   // Act
   const flaws = commitFlaws(top(['docs', 'openspec-notes', 'openspec']), files)
 
   // Assert
-  assert.deepEqual(flaws, [{ what: LINK, name: 'openspec/specs/a\tb\nc' }, { what: LINK, name: 'openspec/specs/sub' }])
+  assert.deepEqual(flaws, [{ what: LINK, name: 'openspec/specs/a b' }, { what: LINK, name: 'openspec/specs/sub' }])
+})
+
+test('commitFlaws_ControlCharacterUnderOpenspec_NamesWhatHasItOnce', () => {
+  // Arrange
+  const folder = 'openspec/specs/a\n1111\nb'
+  const files = under([
+    `100644 blob a1\t${folder}/spec.md`,
+    `100644 blob a1\t${folder}/.gitattributes`,
+    '100644 blob a1\topenspec/specs/nav/tab\t.md',
+    '100644 blob a1\topenspec/specs/nav/del\x7f.md',
+    '100644 blob a1\topenspec/specs/nav/\xc3\xb3 ok.md',
+  ])
+
+  // Act
+  const flaws = commitFlaws(top(['Icon\r', 'openspec']), files)
+
+  // Assert
+  assert.deepEqual(flaws, [folder, 'openspec/specs/nav/del\x7f.md', 'openspec/specs/nav/tab\t.md'].map(name => ({ what: CONTROL, name })))
+})
+
+test('indexFlaws_ControlCharacterUnderOpenspec_NamesTheFolderOnce', () => {
+  // Arrange
+  const index = listed(['100644 a1 0\tIcon\r', '100644 a1 0\topenspec/specs/a\nb/notes.md', '100644 a1 0\topenspec/specs/a\nb/spec.md'])
+
+  // Act
+  const flaws = indexFlaws(index)
+
+  // Assert
+  assert.deepEqual(flaws, [{ what: CONTROL, name: 'openspec/specs/a\nb' }])
 })
 
 test('commitFlaws_NamesADiskMayTakeForOpenspec_AreNamed', () => {

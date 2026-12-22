@@ -209,6 +209,21 @@ function links(entries) {
 }
 
 /**
+ * The files and folders under openspec/ with a control character in their name. Tools print names
+ * as they are: with line breaks in one, part of it reads as a line of the tool's own.
+ * @param {string[]} paths
+ * @returns {Flaw[]}
+ */
+function controlCharacters(paths) {
+  const found = paths.filter(x => x.startsWith('openspec/')).flatMap(x => {
+    const parts = x.split('/')
+    const at = parts.findIndex(y => /[\x00-\x1f\x7f]/.test(y))
+    return at < 0 ? [] : [parts.slice(0, at + 1).join('/')]
+  })
+  return [...new Set(found)].sort().map(name => ({ what: 'control character in a name', name }))
+}
+
+/**
  * The names at the top, other than openspec, that a disk may take for it: what they hold would be
  * checked out into openspec/, unseen by checks that read openspec/ from git.
  * @param {string[]} names
@@ -331,6 +346,7 @@ export function commitFlaws(top, under = '') {
     ...[...twice].map(name => ({ what: 'malformed commit, two entries with one name', name })),
     ...[...outOfOrder(atTop), ...outOfOrder(entries)].map(name => ({ what: "malformed commit, names out of git's order", name })),
     ...readTheSame(inside).map(name => ({ what: 'two names that read the same', name })),
+    ...controlCharacters(paths),
     ...otherSpellings(names),
     ...otherSpellingsBelow(paths),
     ...links(entries),
@@ -345,7 +361,7 @@ export function commitFlaws(top, under = '') {
 export function indexFlaws(output) {
   const entries = entriesOf(output)
   const paths = entries.map(pathOf)
-  return [...otherSpellings(paths.map(x => x.split('/')[0])), ...otherSpellingsBelow(paths), ...links(entries)]
+  return [...controlCharacters(paths), ...otherSpellings(paths.map(x => x.split('/')[0])), ...otherSpellingsBelow(paths), ...links(entries)]
 }
 
 /**

@@ -169,6 +169,31 @@ git -C "$r5" config --unset core.fsmonitor
 expect_exit 0 env GIT_TRACE=1 GIT_TRACE_SETUP=1 STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
 pass "verify runs no fsmonitor hook, and reads only git's answers"
 
+# Nor is a warning, which can hold a path with line breaks: with the id of the tampered tree on a
+# line of its own there, that tree passed for the reproduced one.
+forged="$(git -C "$r5" rev-parse tampered:openspec)"
+expect_exit 1 env NODE_OPTIONS="$SHIM" SDD_FAKE_SAY="$forged" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result tampered
+grep -q "does not reproduce the result's openspec/" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an id in git's warnings: refused for another reason"; }
+expect_exit 0 env NODE_OPTIONS="$SHIM" SDD_FAKE_SAY="$forged" STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$base5" --result main
+# A base with such a path is refused before anything is archived. Made without the index, since
+# Windows can't hold the name.
+named="$(node -e '
+  const [repo, commit, id] = process.argv.slice(1)
+  const git = (args, input) => require("child_process").execFileSync("git", ["-C", repo, ...args], { input }).toString()
+  const put = (tree, name, mode, type, sha) => git(["mktree", "-z"], git(["ls-tree", "-z", tree]).split("\0").filter(x => x !== "" && !x.endsWith("\t" + name)).concat(mode + " " + type + " " + sha + "\t" + name).map(x => x + "\0").join("")).trim()
+  const blob = git(["hash-object", "-w", "--stdin"], "* bad!name\n").trim()
+  const folder = git(["mktree"], "100644 blob " + blob + "\t.gitattributes\n").trim()
+  const empty = git(["mktree"], "").trim()
+  const openspec = put(commit + ":openspec", "specs", "040000", "tree", put(empty, "a\n" + id + "\nb", "040000", "tree", folder))
+  console.log(git(["commit-tree", "-p", commit, "-m", "named", put(commit, "openspec", "040000", "tree", openspec)]).trim())
+' "$(node_path "$r5")" "$base5" "$forged")"
+expect_exit 1 env STUB_DATE=2026-09-09 bash "$r5/scripts/sdd/sdd-archive.sh" verify -C "$r5" --base "$named" --result tampered
+grep -qxF -- "- control character in a name: \"openspec/specs/a\\n$forged\\nb\"" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a base with a line break in a name not refused"; }
+[ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: failure' ] || { cat "$TMP_ROOT/out"; fail "a base with a line break in a name: the verdict"; }
+expect_exit 1 bash "$r5/scripts/sdd/check-specs.sh" -C "$r5" --rev "$named"
+grep -q "^- control character in a name: openspec/specs/a $forged b" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "check-specs: a line break in a name not refused"; }
+pass "verify never takes git's warnings for its answer, and refuses control characters in names"
+
 # A commit whose top folder names openspec twice, or a path with a slash, checks out with the last
 # one's files, where git reads the first: a tampered spec beside the faithful tree.
 for how in twice slash; do
