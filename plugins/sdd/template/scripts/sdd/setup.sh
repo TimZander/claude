@@ -18,6 +18,11 @@
 #    installed OpenSpec CLI: on every run, an install or not, so skills that were deleted, or
 #    failed to generate last time, come back. There is no check for missing ones: which files
 #    there should be depends on the tools and on OpenSpec's version. It takes some seconds.
+#    Generating runs `openspec init`, which writes more than the gitignored skills: it creates
+#    openspec/config.yaml, and a .gitkeep in an empty openspec/specs/ or
+#    openspec/changes/archive/, when they are missing, and removes what old OpenSpec versions
+#    left: their marked blocks (OPENSPEC:START and :END markers) in files such as CLAUDE.md,
+#    openspec/AGENTS.md and old command files. Commit those changes once.
 #    `--ignore-scripts` keeps dependencies' install scripts from running, and nothing more: it
 #    doesn't make an unreviewed lock file safe. The lock decides what package `OpenSpec` is,
 #    and step 1 then runs it, and this script itself comes from the checkout. So run it only on
@@ -50,6 +55,14 @@ install_hashes() {
     lock="$(sha256_of package-lock.json)" && record="$(sha256_of node_modules/.package-lock.json)" && echo "$lock $record"
 }
 
+# Whether the lock pins OpenSpec. A lock that can't be read passes: npm says what is wrong with it.
+lock_pins_openspec() {
+    node -e '
+      let lock
+      try { lock = JSON.parse(require("fs").readFileSync("package-lock.json", "utf8")) } catch { process.exit(0) }
+      process.exit(lock?.packages?.["node_modules/@fission-ai/openspec"] || lock?.dependencies?.["@fission-ai/openspec"] ? 0 : 1)' 2>/dev/null
+}
+
 # The last lines of a step's output, quoted, so nothing in them starts a line of ours.
 quoted_tail() {
     printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -n 10 | sed 's/^/  | /'
@@ -61,6 +74,8 @@ if [ ! -f package-lock.json ]; then
     echo "sdd: warning: no package-lock.json, so OpenSpec wasn't installed; the owner creates one with \`npm install --package-lock-only --ignore-scripts\` on a branch and commits it."
 elif ! command -v node >/dev/null 2>&1; then
     echo "sdd: warning: node not found, so nothing was installed or generated."
+elif ! lock_pins_openspec; then
+    echo "sdd: warning: package-lock.json doesn't pin @fission-ai/openspec, so nothing was installed or generated; the owner re-runs /sdd:init on a branch, then \`npm install --package-lock-only --ignore-scripts\`, and commits both."
 elif hashes="$(install_hashes)" && [ -f node_modules/@fission-ai/openspec/bin/openspec.js ] \
     && [ "$(cat "$INSTALL_HASHES" 2>/dev/null)" = "$hashes" ]; then
     installed=1
@@ -82,8 +97,8 @@ if [ $installed -eq 1 ]; then
         echo "sdd: warning: generating OpenSpec's agent skills failed (\`node scripts/sdd/setup-agent-skills.mjs\`):"
         quoted_tail "$out"
     else
-        # Skipped, in CI say: they may be missing, so say it.
-        printf '%s\n' "$out" | sed -n "s/^setup-agent-skills: skipped: /sdd: note: OpenSpec's agent skills were not generated: /p"
+        # Skipped (in CI, say) or only partly generated: some may be missing, so say it.
+        printf '%s\n' "$out" | sed -n "s/^setup-agent-skills: skipped: /sdd: warning: OpenSpec's agent skills were not generated: /p; s/^setup-agent-skills: warning: /sdd: warning: /p"
     fi
 fi
 

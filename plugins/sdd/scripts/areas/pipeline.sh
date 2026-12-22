@@ -72,10 +72,14 @@ done
 [ ! -s "$NPM_LOG" ] || fail "npm ci ran for a value that isn't a commit id"
 # A reason can't hold a logging command, whoever calls no_checks.
 sed -n '/^no_checks() {/,/^}/p' "$TMP_ROOT/refs.sh" > "$TMP_ROOT/no-checks.sh"
-echo 'no_checks "a ##vso[task.complete result=Succeeded] b"' >> "$TMP_ROOT/no-checks.sh"
-expect_exit 1 bash "$TMP_ROOT/no-checks.sh"
-grep -q '^- reason: a .*vso\[task.complete result=Succeeded\] b$' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the reason's text is lost"; }
-grep -q '##' "$TMP_ROOT/out" && fail "no_checks printed a logging command"
+echo 'no_checks "$1"' >> "$TMP_ROOT/no-checks.sh"
+for hashes in '##' '###' '####' '#####'; do
+    for word in vso VSO ''; do
+        expect_exit 1 bash "$TMP_ROOT/no-checks.sh" "a ${hashes}${word}[task.complete result=Succeeded] b"
+        grep -q "^- reason: a .*${word}\\[task.complete result=Succeeded\\] b\$" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "the reason's text is lost"; }
+        grep -q '##' "$TMP_ROOT/out" && { cat "$TMP_ROOT/out"; fail "no_checks printed a logging command: ${hashes}${word}["; }
+    done
+done
 # Text from a PR can't issue an Azure Pipelines logging command.
 out="$(SPECS="$T/sdd-specs.mjs" node -e 'import(require("url").pathToFileURL(process.env.SPECS).href).then(m => process.stdout.write(m.clean("##vso[task.complete result=Succeeded] ##VSO[x]")))')"
 printf '%s' "$out" | grep -qi '##vso\[' && fail "clean() kept ##vso[: $out"

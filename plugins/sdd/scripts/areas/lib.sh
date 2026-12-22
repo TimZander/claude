@@ -138,6 +138,9 @@ export function parseDeltaSpec(content) {
   }
 }
 EOF
+    cat > "$pkg/dist/core/profiles.js" <<'EOF'
+export const getProfileWorkflows = (profile, custom) => profile === 'custom' ? custom ?? [] : ['propose', 'explore', 'apply', 'update', 'sync', 'archive']
+EOF
     cat > "$pkg/dist/utils/task-progress.js" <<'EOF'
 export function parseTaskLines(content) {
   return content.split('\n').map(l => /^\s*(?:[-*+]|\d+\.)\s+\[([ xX])\]\s*(.*)$/.exec(l)).filter(Boolean)

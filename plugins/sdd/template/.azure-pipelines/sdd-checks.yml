@@ -47,8 +47,8 @@ jobs:
       # No check runs without the PR's merge commit and the CLI: when either is missing, every
       # check's verdict line says so, with the reason.
       no_checks() {
-        # With ## broken up, so no reason can hold a logging command (##vso[...]).
-        echo "- reason: ${1//\#\#/# #}"
+        # With every # set apart, so no reason can hold a logging command (##vso[...]).
+        echo "- reason: ${1//\#/# }"
         for check in spec-checks requirements-through-change main-spec-diff archive-mechanical; do
           echo "$check: failure"
         done

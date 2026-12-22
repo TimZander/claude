@@ -391,7 +391,18 @@ changes:
   so after some were deleted it left them out for good, in every repository on the machine.
   `setup-agent-skills.mjs` now gives OpenSpec a private copy of your settings, with the core profile
   where they name none. A narrowed profile saved earlier is still yours, and is kept: if skills or
-  commands stay missing, run `openspec config profile core` and `openspec config set delivery both`.
+  commands stay missing, run `bash scripts/sdd/openspec.sh config profile core` and
+  `bash scripts/sdd/openspec.sh config set delivery both`, then `bash scripts/sdd/setup.sh`.
+  `setup.sh` warns, naming what is left out, for as long as your settings leave out part of the core
+  profile, also when you chose that yourself.
+- **Every `setup.sh` run can change tracked files once.** `openspec init` creates
+  `openspec/config.yaml`, and a `.gitkeep` in an empty `openspec/specs/` or
+  `openspec/changes/archive/`, when they are missing. It also removes what old OpenSpec versions
+  left: blocks between `OPENSPEC:START` and `OPENSPEC:END` markers in files such as `CLAUDE.md`,
+  `openspec/AGENTS.md` and old command files. It did so only after an install before. Commit those
+  changes once and later runs leave the checkout clean.
+- **`setup.sh` warns when `package-lock.json` doesn't pin OpenSpec,** and installs nothing. It said
+  that it had installed it, and ran `npm ci` again every time.
 - **`setup.sh` reinstalls when something else changed `node_modules`,** such as `npm install` on
   another branch. The first run after the upgrade installs once more.
 - **`setup.sh` writes no log file.** Without `mktemp` it used a guessable name in the shared

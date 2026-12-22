@@ -5,8 +5,8 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 # --- optional: the same pin and archive checks against the real OpenSpec CLI -----------------
-# SDD_TEST_OPENSPEC=<dir whose node_modules holds @fission-ai/openspec> runs them; skipped
-# otherwise, so the test stays offline.
+# SDD_TEST_OPENSPEC=<dir whose node_modules holds @fission-ai/openspec> runs them. Without
+# it they are skipped, so the tests stay offline, except in CI, which installs OpenSpec for this.
 if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
     rr="$(fresh_repo)"
     bash "$INIT" --repo "$rr" --no-install >/dev/null
@@ -53,8 +53,12 @@ if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
     rcfg="$TMP_ROOT/real-config" && mkdir -p "$rcfg"
     gen_real() { CI= TF_BUILD= XDG_CONFIG_HOME="$rcfg" APPDATA="$rcfg" node "$rr/scripts/sdd/setup-agent-skills.mjs" >"$TMP_ROOT/gen.log" 2>&1 || { cat "$TMP_ROOT/gen.log"; fail "real: generating the skills"; }; }
     generated() { (cd "$rr/.claude" && find skills commands -type f | LC_ALL=C sort); }
+    before="$(git -C "$rr" status --porcelain -uall)"
     gen_real
     all="$(generated)"
+    # What it writes beside the ignored skills is what setup.sh's header and the README name.
+    others="$(git -C "$rr" status --porcelain -uall | grep -vE '^\?\? openspec/(config\.yaml|specs/\.gitkeep|changes/archive/\.gitkeep)$' || true)"
+    [ "$others" = "$before" ] || { echo "$others"; fail "real: OpenSpec wrote files no text names"; }
     printf '%s\n' "$all" | grep -q 'openspec-propose/SKILL.md' || { printf '%s\n' "$all"; fail "real: no propose skill"; }
     for gone in .claude/skills .claude/commands/opsx .claude/skills/openspec-propose; do
         rm -r "$rr/${gone:?}"
@@ -63,8 +67,27 @@ if [ -n "${SDD_TEST_OPENSPEC:-}" ]; then
         [ "$(generated)" = "$all" ] || { generated || true; fail "real: $gone did not come back"; }
     done
     [ -z "$(find "$rcfg" -type f)" ] || { find "$rcfg" -type f; fail "real: the user's OpenSpec settings were written"; }
+    # A profile the user already has is kept, with a warning whose commands bring the rest back.
+    mkdir -p "$rcfg/openspec"
+    echo '{"profile":"custom","delivery":"commands","workflows":["apply"]}' > "$rcfg/openspec/config.json"
+    gen_real
+    grep '^setup-agent-skills: warning: your OpenSpec settings leave out skills and the workflows ' "$TMP_ROOT/gen.log" > "$TMP_ROOT/narrow" || { cat "$TMP_ROOT/gen.log"; fail "real: a narrowed profile not reported"; }
+    grep -q 'propose' "$TMP_ROOT/narrow" || { cat "$TMP_ROOT/narrow"; fail "real: the missing workflows not named"; }
+    grep -o '`bash scripts/sdd/openspec\.sh [^`]*`' "$TMP_ROOT/narrow" | tr -d '`' > "$TMP_ROOT/remedy"
+    [ "$(grep -c . "$TMP_ROOT/remedy")" = 2 ] || { cat "$TMP_ROOT/narrow"; fail "real: the warning's commands"; }
+    while read -r _ script args; do
+        # shellcheck disable=SC2086 # the words of one command
+        (cd "$rr" && XDG_CONFIG_HOME="$rcfg" APPDATA="$rcfg" bash "$script" $args < /dev/null) >/dev/null || fail "real: $script $args"
+    done < "$TMP_ROOT/remedy"
+    gen_real
+    grep 'warning: your OpenSpec settings' "$TMP_ROOT/gen.log" && fail "real: still reported after the remedy"
+    [ "$(generated)" = "$all" ] || { generated || true; fail "real: the warning's commands don't bring everything back"; }
+    pass "real OpenSpec CLI: a narrowed profile is kept and reported, and the commands given undo it"
     pass "real OpenSpec CLI: missing skills and commands come back, all or some, with the user's settings untouched"
     pass "real OpenSpec CLI: pins, check-specs, a stale pin at archive time, a faithful archive, and ticking every open form"
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # CI installs it for this area (test-sdd-scripts.yml): a skip there would be green and test nothing.
+    fail "SDD_TEST_OPENSPEC isn't set in CI, so nothing was tested against the real OpenSpec CLI"
 else
     echo "skip: real OpenSpec CLI: set SDD_TEST_OPENSPEC to a directory whose node_modules holds @fission-ai/openspec"
 fi

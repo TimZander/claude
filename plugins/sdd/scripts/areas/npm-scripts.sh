@@ -38,6 +38,8 @@ out="$(node "$T/bash.mjs" "$TMP_ROOT/args.sh" a 'b c' '$HOME' '&|<>')" || got=$?
 # Never a bash.exe from the repository the script is in, wherever it is run from.
 if on_windows; then
     mkdir -p "$r3/tools" && cp "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/whoami.exe" "$r3/tools/bash.exe"
+    # With a git.exe beside it, that bash.exe is tried before the real one.
+    cp "$r3/tools/bash.exe" "$r3/tools/git.exe"
     out="$(cd "$TMP_ROOT" && PATH="$r3/tools:$PATH" node "$r3/scripts/sdd/bash.mjs" "$TMP_ROOT/args.sh" own 2>&1)" || true
     [ "$out" = '[own]' ] || { echo "$out"; fail "bash.mjs ran a bash.exe from the repository"; }
 fi

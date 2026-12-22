@@ -8,7 +8,12 @@ set -euo pipefail
 
 r6="$(fresh_repo)"
 bash "$INIT" --repo "$r6" --no-install >/dev/null
-echo '{}' > "$r6/package-lock.json"
+# A lock that pins OpenSpec, with this text in it.
+lock() { echo "{\"packages\":{\"node_modules/@fission-ai/openspec\":{\"version\":\"1.0.0\"}},\"x\":\"$1\"}" > "$r6/package-lock.json"; }
+lock 0
+# Never the settings of whoever runs this.
+export XDG_CONFIG_HOME="$TMP_ROOT/xdg"
+mkdir -p "$XDG_CONFIG_HOME/openspec"
 nfake="$TMP_ROOT/npmbin"
 mkdir -p "$nfake"
 cat > "$nfake/npm" <<'EOF2'
@@ -50,7 +55,7 @@ out="$(ss)"
 touch "$r6/package-lock.json"
 out="$(ss)"
 [ ! -s "$NPM_LOG" ] || fail "setup ran npm ci for a lock that was only touched"
-echo '{"lockfileVersion":3}' > "$r6/package-lock.json"
+lock 1
 touch -t 202001010000 "$r6/package-lock.json"
 out="$(ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "setup did not rerun npm ci after the lock file changed, with an older time"
@@ -61,7 +66,7 @@ pass "setup runs npm ci --ignore-scripts only when the lock file's content chang
 gen="$r6/scripts/sdd/setup-agent-skills.mjs"
 cp "$gen" "$TMP_ROOT/gen.mjs"
 echo 'console.error("no skills today"); process.exit(1)' > "$gen"
-echo '{"lockfileVersion":3,"x":1}' > "$r6/package-lock.json"
+lock 2
 : > "$NPM_LOG"
 for run in first second; do
     out="$(ss)" || fail "setup exited non-zero when the skill generation failed ($run run)"
@@ -90,12 +95,25 @@ out="$(BASH_ENV="$TMP_ROOT/nonpm.env" ss)"
 # A generation that is skipped is said, never silent: the skills may be missing.
 rm -r "$r6/.claude/skills"
 out="$(CI=true TF_BUILD= PATH="$nfake:$PATH" bash "$r6/scripts/sdd/setup.sh" "$r6")"
-printf '%s\n' "$out" | grep -qxF "sdd: note: OpenSpec's agent skills were not generated: CI is set (CI)" || { echo "$out"; fail "a skipped generation not reported"; }
+printf '%s\n' "$out" | grep -qxF "sdd: warning: OpenSpec's agent skills were not generated: CI is set (CI)" || { echo "$out"; fail "a skipped generation not reported"; }
 [ ! -e "$skill" ] || fail "test setup: the skills were generated in CI"
+# Nor are skills that the user's own OpenSpec settings leave out: those are kept, with a warning
+# that says how to get the rest.
+echo '{"profile":"custom","delivery":"commands","workflows":["apply"]}' > "$XDG_CONFIG_HOME/openspec/config.json"
+out="$(ss)"
+printf '%s\n' "$out" | grep -qF 'sdd: warning: your OpenSpec settings leave out skills and the workflows propose, explore, update, sync, archive: ' || { echo "$out"; fail "a narrowed profile not reported"; }
+printf '%s\n' "$out" | grep -qF '`bash scripts/sdd/openspec.sh config profile core`' || { echo "$out"; fail "no remedy for a narrowed profile"; }
+echo '{"profile":"custom","delivery":"skills"}' > "$XDG_CONFIG_HOME/openspec/config.json"
+out="$(ss)"
+printf '%s\n' "$out" | grep -qF 'leave out commands and the workflows propose, explore, apply, update, sync, archive: ' || { echo "$out"; fail "a profile without workflows not reported"; }
+echo '{"profile":"custom","workflows":["archive","sync","update","apply","explore","propose","verify"]}' > "$XDG_CONFIG_HOME/openspec/config.json"
+out="$(ss)"
+[ -z "$out" ] || { echo "$out"; fail "a profile that leaves nothing out was reported"; }
+rm "$XDG_CONFIG_HOME/openspec/config.json"
 # Nothing is generated from an install that failed.
 : > "$STUB_INIT_LOG"
 : > "$NPM_LOG"
-echo '{"lockfileVersion":3,"x":2}' > "$r6/package-lock.json"
+lock 3
 out="$(NPM_FAILS=1 ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "test setup: no install was due"
 printf '%s\n' "$out" | grep -q 'ignore-scripts --include=dev` failed:' || { echo "$out"; fail "the failed install not reported"; }
@@ -112,6 +130,17 @@ echo '{"packages":{"node_modules/other":{}}}' > "$r6/node_modules/.package-lock.
 out="$(ss)"
 grep -qx 'npm ci --ignore-scripts --include=dev --no-audit --no-fund' "$NPM_LOG" || { cat "$NPM_LOG"; fail "setup kept an install that another npm command changed"; }
 pass "setup reinstalls when something else changed node_modules since its install"
+
+# A lock that doesn't pin OpenSpec: an install wouldn't bring it, so none is run or claimed.
+cp "$r6/package-lock.json" "$TMP_ROOT/good-lock.json"
+echo '{"packages":{"node_modules/other":{}}}' > "$r6/package-lock.json"
+: > "$NPM_LOG"
+out="$(ss)"
+printf '%s\n' "$out" | grep -qF "sdd: warning: package-lock.json doesn't pin @fission-ai/openspec, so nothing was installed or generated" || { echo "$out"; fail "a lock without OpenSpec not reported"; }
+printf '%s\n' "$out" | grep -q 'installed the pinned OpenSpec CLI' && fail "setup says it installed an OpenSpec the lock doesn't hold"
+[ ! -s "$NPM_LOG" ] || fail "setup ran npm ci for a lock without OpenSpec"
+cp "$TMP_ROOT/good-lock.json" "$r6/package-lock.json"
+pass "setup warns about a lock that doesn't pin OpenSpec, and installs nothing from it"
 
 add_change "$r6" pending-one
 printf '\nADR detail: learning\n' >> "$r6/CLAUDE.md"

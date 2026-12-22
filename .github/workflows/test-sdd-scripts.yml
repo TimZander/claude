@@ -93,6 +93,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The version sdd-init.sh pins, with the cross-spawn override it writes. Without this the area
+      # fails in CI rather than skip.
+      - name: Install the real OpenSpec CLI
+        if: matrix.area == 'real-cli'
+        run: |
+          version="$(sed -n 's/^openspec_version="\([0-9.]*\)"$/\1/p' plugins/sdd/scripts/sdd-init.sh)"
+          [ -n "$version" ]
+          mkdir "$RUNNER_TEMP/openspec" && cd "$RUNNER_TEMP/openspec"
+          printf '{"private":true,"dependencies":{"@fission-ai/openspec":"%s"},"overrides":{"@fission-ai/openspec":{"cross-spawn":"^7.1.1"}}}' "$version" > package.json
+          npm install --ignore-scripts --no-audit --no-fund
+          echo "SDD_TEST_OPENSPEC=$PWD" >> "$GITHUB_ENV"
       - name: Smoke test
         env:
           AREA: ${{ matrix.area }}
