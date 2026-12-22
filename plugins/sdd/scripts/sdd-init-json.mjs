@@ -35,8 +35,12 @@ const OLD_PREPARE = 'node scripts/sdd/setup-agent-skills.mjs'
 const OPENSPEC = '@fission-ai/openspec'
 const CROSS_SPAWN = '^7.1.1'
 const OVERRIDE = `overrides["${OPENSPEC}"]["cross-spawn"]`
-// The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
-const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
+// The Node.js versions sdd supports, as package.json engines.node: what OpenSpec's dependencies
+// support, without Node 20, which on Windows can run a git.exe from the repository
+// (gitFromPathOnly in sdd-archive.mjs) and has had no fixes since April 2026.
+const NODE_RANGE = '^22.13.0 || >=23.5.0'
+// The range sdd wrote before 0.5.12 (updated below).
+const OLD_NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
 if (!['package', 'settings', 'lock', 'session-hook'].includes(mode) || !file || (mode !== 'lock' && mode !== 'session-hook' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
@@ -167,10 +171,13 @@ if (mode === 'package') {
     ensure(scoped, 'cross-spawn', CROSS_SPAWN, OVERRIDE,
       '; OpenSpec 1.14.1 pins cross-spawn 7.0.6, which has Windows command- and argument-injection advisories fixed in 7.1.1')
   }
-  // The pinned OpenSpec CLI's @inquirer/* dependencies need one of these.
   const engines = field(data, 'engines', 'engines', 'engines.node')
   if (engines !== null) {
-    ensure(engines, 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's @inquirer/* dependencies need it")
+    if (engines.node === OLD_NODE_RANGE) {
+      engines.node = NODE_RANGE
+      console.log('updated engines.node (without Node 20, which sdd\'s scripts refuse on Windows)')
+    }
+    ensure(engines, 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's dependencies and sdd's scripts need it")
   }
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a
   // host given with --host, so a later run doesn't detect it away. GitHub found by default is

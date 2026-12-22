@@ -88,6 +88,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gitFromPathOnly } from './sdd-archive.mjs'
 import { readConfig } from './sdd-config.mjs'
 import { clean } from './sdd-specs.mjs'
 
@@ -934,6 +935,7 @@ function main(args, io) {
  */
 export function run(args, io = processIo()) {
   try {
+    gitFromPathOnly()
     return main(args, io)
   } catch (error) {
     io.err(`sdd-azure: ${error instanceof Error ? error.message : error}`)
@@ -942,9 +944,5 @@ export function run(args, io = processIo()) {
 }
 
 if (isMain()) {
-  if (process.platform === 'win32') {
-    // Without it, git.exe is looked for in the current folder before PATH.
-    process.env.NoDefaultCurrentDirectoryInExePath = '1'
-  }
   process.exit(run(process.argv.slice(2)))
 }

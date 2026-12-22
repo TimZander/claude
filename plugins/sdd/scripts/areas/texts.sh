@@ -110,7 +110,7 @@ eoo="$(eoo_scan "$T"/*.sh "$T"/*.mjs "$P"/hooks/*.sh "$P"/scripts/*.sh "$P"/scri
 pass "every git call given a revision from a variable has --end-of-options before it"
 
 # One Node range everywhere it is stated.
-range='^20.19.0 || ^22.13.0 || >=23.5.0'
+range='^22.13.0 || >=23.5.0'
 for f in "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks/session-report.sh" "$P/README.md" "$P/commands/init.md"; do
     grep -qF -- "$range" "$f" || fail "${f##*/} doesn't state the Node range $range"
 done

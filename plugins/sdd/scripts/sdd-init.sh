@@ -108,7 +108,7 @@ TMPDIR_INIT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_INIT"' EXIT
 
 command -v git >/dev/null || fail "git is required"
-command -v node >/dev/null || fail "node (^20.19.0 || ^22.13.0 || >=23.5.0) is required: OpenSpec runs on it"
+command -v node >/dev/null || fail "node (^22.13.0 || >=23.5.0) is required: OpenSpec runs on it"
 root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || fail "$repo is not inside a git repository"
 cd "$root"
 

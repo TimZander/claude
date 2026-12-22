@@ -58,7 +58,7 @@ node -e '
   delete before.scripts["spec:check"]; delete after.scripts["spec:check"]
   if (before.scripts.prepare !== "node scripts/sdd/setup-agent-skills.mjs" || "prepare" in after.scripts) { throw new Error("prepare: " + before.scripts.prepare + " -> " + after.scripts.prepare) }
   delete before.scripts.prepare
-  if (after.engines?.node !== "^20.19.0 || ^22.13.0 || >=23.5.0") { throw new Error("engines.node: " + JSON.stringify(after.engines)) }
+  if (after.engines?.node !== "^22.13.0 || >=23.5.0") { throw new Error("engines.node: " + JSON.stringify(after.engines)) }
   delete after.engines
   if (JSON.stringify(after.overrides) !== JSON.stringify({ "@fission-ai/openspec": { "cross-spawn": "^7.1.1" } })) { throw new Error("overrides: " + JSON.stringify(after.overrides)) }
   delete after.overrides

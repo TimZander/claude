@@ -179,13 +179,15 @@ and so do the host's own rules in `.claude/sdd-workflow.md`. Plugin-owned files 
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
 - `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
-  `spec:pin`), `engines.node` (`^20.19.0 || ^22.13.0 || >=23.5.0`, which the pinned OpenSpec's
-  `@inquirer/*` dependencies need), `overrides["@fission-ai/openspec"]["cross-spawn"]`
+  `spec:pin`), `engines.node` (`^22.13.0 || >=23.5.0`: what the pinned OpenSpec's
+  dependencies support, without Node 20, which sdd's scripts refuse on Windows),
+  `overrides["@fission-ai/openspec"]["cross-spawn"]`
   (`^7.1.1`, past the Windows command- and argument-injection advisories in the 7.0.6 OpenSpec
   pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
   wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, a `spec:check` still set to
-  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, and the `prepare` script
+  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, an `engines.node`
+  still set to the range sdd wrote before 0.5.12 is updated, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
@@ -374,6 +376,21 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.12
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/`, `engines.node` in `package.json` and `.claude/sdd-version`. What changes:
+
+- **sdd no longer supports Node 20.** `engines.node` is now `^22.13.0 || >=23.5.0`. `/sdd:init`
+  updates the range sdd wrote, and keeps one of your own with a warning. If your repository's own
+  code still runs on Node 20, note that this field describes the whole repository. Node 20 has had
+  no security fixes since April 2026.
+- **On Windows, sdd's scripts refuse Node 20.** They start git by name, and tell Windows not to look
+  for it in the current folder. Node 20 ignores that, so a `git.exe` committed to the repository
+  ran in place of the installed git. `sdd-archive`, `check-specs`, `sdd-specs`, `sdd-azure` and
+  `sdd-azure-pr` now stop before they run git, and name the versions to use. On macOS and Linux
+  the scripts still run on Node 20.
 
 ## Upgrading to 0.5.11
 

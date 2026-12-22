@@ -37,7 +37,7 @@ The installer script does the work; you run it, then report.
    - `skipped OpenSpec's skill setup`: not a warning, but name it: the skills and `/opsx:*`
      commands are not generated until it runs where `CI` and `TF_BUILD` are unset;
    - a git older than 2.30: every sdd check fails until git is updated;
-   - a different `engines.node`: kept; say the pinned OpenSpec needs `^20.19.0 || ^22.13.0 || >=23.5.0`;
+   - a different `engines.node`: kept; say sdd needs `^22.13.0 || >=23.5.0`, and that its scripts refuse Node 20 on Windows;
    - a different pinned OpenSpec version: kept as is. If the
      repo pins an OpenSpec older than 1.14.1, pass on the warning that 1.14.1's strict validation
      fails requirement text over 500 characters: the owner should split long requirements, on
