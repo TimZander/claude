@@ -9,9 +9,17 @@ import { SCRIPTS, tempDir } from './helpers.mjs'
 
 const { findAz, parse, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
 
-const TIP = '1'.repeat(40)
-const HEAD = '2'.repeat(40)
-const SUCCESS = `- compared base ${TIP} with result ${HEAD}\narchive-mechanical: success`
+const SHA_LENGTH = 40
+
+/** Two commits, and what verify prints last when it passes for them. */
+function verified() {
+  const tip = '1'.repeat(SHA_LENGTH)
+  const head = '2'.repeat(SHA_LENGTH)
+  return { tip, head, success: `- compared base ${tip} with result ${head}\narchive-mechanical: success` }
+}
+
+/** @param {string[]} files */
+const only = files => (/** @type {string} */ x) => files.includes(x)
 
 test('parse_AllMergeOptions_ReadsEach', () => {
   // Act
@@ -53,32 +61,76 @@ test('parse_BadArguments_IsAUsageError', () => {
 })
 
 test('waitsFrom_NothingSet_GivesTheDefaults', () => {
-  assert.deepEqual(waitsFrom({ SDD_AZ_POLL: '' }), { poll: 10, merge: 120, policies: 1200, complete: 120 })
+  // Arrange
+  const defaults = { poll: 10, merge: 120, policies: 1200, complete: 120 }
+
+  // Act
+  const waits = waitsFrom({ SDD_AZ_POLL: '' })
+
+  // Assert
+  assert.deepEqual(waits, defaults)
+})
+
+test('waitsFrom_ValuesAtTheLimits_ReadsEachFromItsOwnSetting', () => {
+  // Arrange
+  const least = 1
+  const most = 86400
+  const env = { SDD_AZ_POLL: String(least), SDD_AZ_WAIT_MERGE: '0', SDD_AZ_WAIT_POLICIES: String(most), SDD_AZ_WAIT_COMPLETE: '007' }
+
+  // Act
+  const waits = waitsFrom(env)
+
+  // Assert
+  assert.deepEqual(waits, { poll: least, merge: 0, policies: most, complete: 7 })
 })
 
 test('waitsFrom_OutOfRange_NamesTheSetting', () => {
-  for (const value of ['0', '-1', '1.5', 'x', '86401', '99999999999999999999']) {
-    assert.throws(() => waitsFrom({ SDD_AZ_POLL: value }), /SDD_AZ_POLL must be a whole number of seconds, at least 1 and at most 86400/, value)
+  // Arrange
+  const bad = ['0', '-1', '1.5', 'x', '86401', '99999999999999999999']
+
+  for (const value of bad) {
+    // Act
+    const read = () => waitsFrom({ SDD_AZ_POLL: value })
+
+    // Assert
+    assert.throws(read, /SDD_AZ_POLL must be a whole number of seconds, at least 1 and at most 86400/, value)
   }
 })
 
 test('verifyPassed_ExactSuccessForTheseCommits_IsTrue', () => {
-  assert.equal(verifyPassed(0, `- note: x\n${SUCCESS}\n\n`, TIP, HEAD), true)
+  // Arrange
+  const { tip, head, success } = verified()
+
+  // Act
+  const passed = verifyPassed(0, `- note: x\n${success}\n\n`, tip, head)
+
+  // Assert
+  assert.equal(passed, true)
 })
 
 test('verifyPassed_AnythingElse_IsFalse', () => {
-  assert.equal(verifyPassed(1, SUCCESS, TIP, HEAD), false)
-  assert.equal(verifyPassed(0, SUCCESS, HEAD, TIP), false)
-  assert.equal(verifyPassed(0, `${SUCCESS}\nmore`, TIP, HEAD), false)
-  assert.equal(verifyPassed(0, `${SUCCESS}\r`, TIP, HEAD), false)
-  assert.equal(verifyPassed(0, 'archive-mechanical: success', TIP, HEAD), false)
-  assert.equal(verifyPassed(0, '', TIP, HEAD), false)
+  // Arrange
+  const { tip, head, success } = verified()
+  /** @type {[number, string, string, string][]} */
+  const others = [
+    [1, success, tip, head],
+    [0, success, head, tip],
+    [0, `${success}\nmore`, tip, head],
+    [0, `${success}\r`, tip, head],
+    [0, 'archive-mechanical: success', tip, head],
+    [0, '', tip, head],
+  ]
+
+  for (const args of others) {
+    // Act
+    const passed = verifyPassed(...args)
+
+    // Assert
+    assert.equal(passed, false, JSON.stringify(args))
+  }
 })
 
-/** @param {string[]} files */
-const only = files => (/** @type {string} */ x) => files.includes(x)
-
-test('findAz_InstalledByTheMsi_StartsItsPython', () => {
+test('findAz_InstalledByTheMsi_StartsItsPythonInUtf8Mode', () => {
   // Arrange
   const exists = only(['C:\\Azure CLI\\wbin\\az', 'C:\\Azure CLI\\wbin\\az.cmd', 'C:\\Azure CLI\\python.exe'])
 
@@ -86,7 +138,18 @@ test('findAz_InstalledByTheMsi_StartsItsPython', () => {
   const az = findAz({ platform: 'win32', env: { Path: 'C:\\Windows;"C:\\Azure CLI\\wbin"' }, exists })
 
   // Assert
-  assert.deepEqual(az, { command: 'C:\\Azure CLI\\python.exe', args: ['-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } })
+  assert.deepEqual(az, { command: 'C:\\Azure CLI\\python.exe', args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } })
+})
+
+test('findAz_AnAzExe_StartsIt', () => {
+  // Arrange
+  const exe = 'C:\\tools\\az.exe'
+
+  // Act
+  const az = findAz({ platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([exe]) })
+
+  // Assert
+  assert.deepEqual(az, { command: exe, args: [], env: {} })
 })
 
 test('findAz_OnlyABashScript_RunsItInGitBash', () => {
@@ -98,16 +161,66 @@ test('findAz_OnlyABashScript_RunsItInGitBash', () => {
 
   // Assert
   assert.equal(az.command, 'C:\\Git\\bin\\bash.exe')
+  assert.deepEqual(az.args, ['-c', 'eval "$SDD_AZ_START"'])
   assert.equal(az.script, 'C:/tools/az')
   assert.equal(az.env.MSYS2_ARG_CONV_EXCL, '*')
 })
 
-test('findAz_OnlyInARelativeFolder_IsNotFoundOnWindows', () => {
-  assert.equal(findAz({ platform: 'win32', env: { PATH: '.;tools' }, exists: () => true }), null)
+test('findAz_InstalledButNotStartable_SaysSo', () => {
+  // Arrange
+  const installs = ['C:\\tools\\az', 'C:\\tools\\az.cmd']
+
+  for (const file of installs) {
+    // Act
+    const find = () => findAz({ platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([file]) })
+
+    // Assert
+    assert.throws(find, x => x instanceof Error && x.message.includes(`az is installed (${file}), but can't be started`), file)
+  }
 })
 
-test('findAz_Elsewhere_IsAzFromPath', () => {
-  assert.deepEqual(findAz({ platform: 'linux', env: { PATH: '/bin:/opt/az' }, exists: only(['/opt/az/az']) }), { command: 'az', args: [], env: {} })
-  assert.equal(findAz({ platform: 'linux', env: { PATH: '/bin' }, exists: () => false }), null)
-  assert.equal(findAz({ platform: 'linux', env: {}, exists: only([]) }), null)
+test('findAz_NotStartableThenStartable_StartsTheSecond', () => {
+  // Arrange
+  const exe = 'C:\\b\\az.exe'
+
+  // Act
+  const az = findAz({ platform: 'win32', env: { PATH: 'C:\\a;C:\\b' }, exists: only(['C:\\a\\az.cmd', exe]) })
+
+  // Assert
+  assert.equal(az.command, exe)
+})
+
+test('findAz_OnlyInARelativeFolder_IsNotFoundOnWindows', () => {
+  // Arrange
+  const env = { PATH: '.;tools' }
+
+  // Act
+  const az = findAz({ platform: 'win32', env, exists: () => true })
+
+  // Assert
+  assert.equal(az, null)
+})
+
+test('findAz_OnPathElsewhere_IsAz', () => {
+  // Arrange
+  const env = { PATH: '/bin:/opt/az' }
+
+  // Act
+  const az = findAz({ platform: 'linux', env, exists: only(['/opt/az/az']) })
+
+  // Assert
+  assert.deepEqual(az, { command: 'az', args: [], env: {} })
+})
+
+test('findAz_NotOnPathElsewhere_IsNull', () => {
+  // Arrange
+  const envs = [{ PATH: '/bin' }, {}]
+
+  for (const env of envs) {
+    // Act
+    const az = findAz({ platform: 'linux', env, exists: only([]) })
+
+    // Assert
+    assert.equal(az, null)
+  }
 })

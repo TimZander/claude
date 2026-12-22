@@ -383,16 +383,19 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, on Azure DevO
 - **`sdd-azure-pr.sh` is faster on Windows.** The work is now in
   `scripts/sdd/sdd-azure-pr.mjs`, which `/sdd:init` adds, and `sdd-azure-pr.sh` only starts it.
   On one Windows laptop with endpoint security, a `merge` against a stand-in for `az` went from
-  34-72 seconds to 19-30. The commands, the states and the messages are the same; the next points
-  are what differs.
+  34-72 seconds to 19-30. The commands and the states are the same; the next points
+  are what differs, besides the wording of a few errors and a shorter usage text.
 - **The last reads before completing run at the same time**: the PR, its policies and the branch's
   policy configurations. The default branch's tip and the PR's branch are read from git after them.
 - **On Windows, `az` is started without its launcher script**: the `python.exe` that Azure CLI's
-  installer puts next to it runs directly, as the launcher does. Another kind of install is still
-  run through Git Bash.
-- **A `git status` that fails** ends `failed`; it used to read as a clean checkout.
-- **A signal** ends a merge `failed` once the program running at that moment has ended. Not on
-  Windows, where only Ctrl+C reaches it.
+  installer puts next to it runs directly, as the launcher does, and in UTF-8 mode: a project or
+  repository with a non-ASCII name was refused there. Another kind of install is still run through
+  Git Bash. An `az` that is installed but can't be started is said to be that, not missing.
+- **A `git status` that fails** ends `failed`, with git's reason; it used to read as a clean
+  checkout.
+- **A signal** ends a merge `failed` once the program running at that moment has ended. After the
+  completion was sent, the output says the PR may have merged. On Windows only Ctrl+C is handled so:
+  another signal stops the merge at once, and the output says to check the PR.
 
 ## Upgrading to 0.5.10
 

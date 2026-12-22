@@ -96,6 +96,14 @@ expect_exit 2 apr open --default main --source 'archive/$(id)' --title t --descr
 ado_scenario "$ahead" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
 apr open --default main --source archive/c-one --title '/c/Archive c-one' --description-file "$TMP_ROOT/desc.md" >/dev/null || fail "open with a path-like title"
 body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten: $(cat "$AZ_FIX/create-body.json")"
+# Whatever OSTYPE says: Git Bash's is `msys`, or `cygwin` in newer versions.
+if on_windows; then
+    for ostype in msys cygwin; do
+        ado_scenario "$ahead" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
+        OSTYPE="$ostype" apr open --default main --source archive/c-one --title '/c/Archive c-one' --description-file "$TMP_ROOT/desc.md" >/dev/null || fail "open with OSTYPE=$ostype"
+        body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten with OSTYPE=$ostype: $(cat "$AZ_FIX/create-body.json")"
+    done
+fi
 # A full page of PRs may be cut short: a failure (1), said so, never a pr= line.
 ado_scenario "$ahead"
 node -e 'process.stdout.write(JSON.stringify(Array.from({ length: 1000 }, (_, i) => ({ pullRequestId: i + 1, sourceRefName: "refs/heads/feature", title: "x" }))))' > "$AZ_FIX/list.json"

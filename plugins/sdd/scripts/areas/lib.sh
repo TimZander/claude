@@ -30,8 +30,8 @@ on_windows() {
     case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; *) return 1 ;; esac
 }
 
-# Writes a file that makes one step fail inside sdd-archive.mjs or check-specs.mjs, and sets SHIM to the
-# NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
+# Writes a file that makes one step fail inside sdd-archive.mjs, check-specs.mjs or
+# sdd-azure-pr.mjs, and sets SHIM to the NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
 #   SDD_FAKE_GIT=<words>    a git call whose arguments hold these words fails
 #   SDD_FAKE_SAY=<line>     `git write-tree` prints this line on its error output, then runs
 #   SDD_FAKE_RENAME=<name>  renaming a folder to this name fails

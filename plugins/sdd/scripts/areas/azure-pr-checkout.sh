@@ -96,6 +96,14 @@ expect_exit 1 shimmed 'rev-parse --verify --end-of-options'
 ends failed "git rev-parse failing"
 grep -q 'cannot read the fetched head' "$TMP_ROOT/out" && grep -q '^  | fatal: rev-parse .* refused' "$TMP_ROOT/out" || fail "a failing rev-parse not explained"
 no_patch "git rev-parse failing"
+# Neither is a dirty checkout: git's own reason is given.
+for words in 'rev-parse --verify --quiet' 'status --porcelain'; do
+    ado_scenario "$ahead"
+    expect_exit 1 shimmed "$words"
+    ends failed "git $words failing"
+    grep -q "^  | fatal: $words refused" "$TMP_ROOT/out" && ! grep -q 'clean checkout of' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a failing git $words not explained"; }
+    no_patch "git $words failing"
+done
 expect_exit 2 apr merge --default main
 expect_exit 2 apr merge --default 'main;x' --pr 7
 SDD_AZ_POLL=0 expect_exit 2 bash -c 'cd "$1" && SDD_AZ_POLL=0 bash "$2" merge --default main --pr 7' _ "$awc" "$APR"
@@ -164,5 +172,20 @@ if ! on_windows; then
     [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a stopped merge exited $got"; }
     ends failed "a merge stopped by a signal"
     [ -z "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a stopped merge left its ref"
+    ! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped before the completion says it may have merged"; }
+    no_patch "a merge stopped while it waits"
+    # While az completes the PR: that ends first, and the output says the PR may have merged.
+    ado_scenario "$ahead"
+    sed 's/^            patch)$/            patch) touch "$F\/patching"; sleep 2/' "$azbin/az" > "$TMP_ROOT/slow-az" && cp "$TMP_ROOT/slow-az" "$azbin/az"
+    grep -q patching "$azbin/az" || fail "test setup: az's completion isn't slow"
+    (cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+    merging=$!
+    for _ in $(seq 100); do [ ! -f "$AZ_FIX/patching" ] || break; sleep 0.2; done
+    kill -TERM "$merging"
+    got=0; wait "$merging" || got=$?
+    [ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
+    ends failed "a merge stopped while completing"
+    grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
+    [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
 fi
 pass "sdd-azure-pr merge runs only the lock's OpenSpec from a clean checkout of the tip, stops on a moved tip or failing git, and refuses bad usage"

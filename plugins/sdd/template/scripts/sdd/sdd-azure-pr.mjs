@@ -89,9 +89,13 @@
 //
 // Environment: SDD_AZ_WAIT_MERGE (default 120), SDD_AZ_WAIT_POLICIES (1200) and
 // SDD_AZ_WAIT_COMPLETE (120) are the longest waits in seconds (0: don't wait); SDD_AZ_POLL (10,
-// at least 1) the interval. Each is at most 86400. az runs with PYTHONIOENCODING=utf-8, so
-// non-ASCII names reach the helpers intact on Windows, where az otherwise writes in the
-// console's code page.
+// at least 1) the interval. Each is at most 86400. az is told to write UTF-8 (see findAz and
+// azJson), so non-ASCII names reach the helpers intact on Windows, where it otherwise writes in
+// the system's code page.
+//
+// A signal: the program running at that moment ends first, then the run ends `failed` (1). After
+// the PATCH was sent it says so: the PR may have merged. On Windows only Ctrl+C reaches this
+// file; another signal ends it at once, and sdd-azure-pr.sh says what may have happened.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
@@ -155,8 +159,13 @@ class Ended extends Error {
   }
 }
 
-/** Set by the first signal that arrives. A child is let finish: az may be completing the PR. */
+/**
+ * Set by the first signal that arrives. This never ends a child: az may be completing the PR. (A
+ * Ctrl+C in a terminal reaches the child too, and may.)
+ */
 const stop = new AbortController()
+/** What a request already sent may have done, for a run that a signal then stops. */
+let sent = ''
 
 // --- output ----------------------------------------------------------------------------------
 
@@ -253,7 +262,7 @@ export function waitsFrom(env) {
 
 function stopIfSignalled() {
   if (stop.signal.aborted) {
-    throw new Ended('failed', ['- stopped by a signal'])
+    throw new Ended('failed', ['- stopped by a signal', ...(sent === '' ? [] : [`- ${sent}`])])
   }
 }
 
@@ -304,10 +313,11 @@ const git = (root, args) => run('git', ['-C', root, ...args])
 const lineOf = result => result.out.toString('utf8').replace(/[\r\n]+$/, '')
 
 /**
- * How to start az, or null when it isn't installed. On Windows, az is a batch file and a bash
+ * How to start az, or null when it isn't installed. Throws when it is, but can't be started. On Windows, az is a batch file and a bash
  * script. Node can't run the first without cmd.exe, which would read `%` and `&` in a project's
  * name as its own, so this does what both do: start the python.exe that the installer puts next to
  * them. Another kind of install (pip's, say) has the bash script, which Git Bash runs.
+ * `-X utf8` is this script's own: `-I` makes Python ignore PYTHONIOENCODING.
  * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean }} options
  *   exists: is this a file that can be run?
  * @returns {Launcher | null}
@@ -320,6 +330,7 @@ export function findAz({ platform, env, exists }) {
   }
   // Absolute entries only, as in bash.mjs: never an az committed in the current folder.
   const dirs = path.split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => win32.isAbsolute(x))
+  let unusable = ''
   for (const dir of dirs) {
     const exe = win32.join(dir, 'az.exe')
     if (exists(exe)) {
@@ -327,7 +338,7 @@ export function findAz({ platform, env, exists }) {
     }
     const python = win32.join(dir, '..', 'python.exe')
     if (exists(win32.join(dir, 'az.cmd')) && exists(python)) {
-      return { command: python, args: ['-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } }
+      return { command: python, args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } }
     }
     const script = win32.join(dir, 'az')
     const bash = exists(script) ? findBash({ platform, env, exists }) : null
@@ -338,6 +349,10 @@ export function findAz({ platform, env, exists }) {
         env: { MSYS2_ARG_CONV_EXCL: '*', SDD_AZ_START: FROM_STDIN },
       }
     }
+    unusable ||= [script, win32.join(dir, 'az.cmd')].find(exists) ?? ''
+  }
+  if (unusable !== '') {
+    throw new Ended('failed', [`- az is installed (${unusable}), but can't be started from here: that takes the python.exe Azure CLI's installer puts in the folder above it, or az's bash script and Git Bash (install Git for Windows, or name its bash.exe in SDD_BASH)`])
   }
   return null
 }
@@ -353,8 +368,8 @@ function canRun(file) {
 }
 
 /**
- * az, with JSON output in UTF-8: on Windows it otherwise writes in the console's code page, which
- * mangles or fails on a non-ASCII name.
+ * az, with JSON output in UTF-8: on Windows it otherwise writes in the system's code page, which
+ * mangles or drops a non-ASCII name. (The installer's python.exe takes findAz's option instead.)
  * @param {Launcher} az
  * @param {string[]} args
  */
@@ -497,6 +512,7 @@ async function open(ctx) {
   }
   // A JSON body, so the description reaches Azure DevOps as written, newlines and all.
   const body = { sourceRefName: `refs/heads/${opts.source}`, targetRefName: `refs/heads/${opts.default}`, title: opts.title, description }
+  sent = 'the PR may have been opened: run `find` before opening it again'
   const created = await azRest(ctx, 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
   if (created.status !== 0) {
     throw failure('creating the PR failed:', created.err)
@@ -584,8 +600,14 @@ async function checkCheckout(ctx) {
     throw new Ended('failed', [`- origin has no branch ${opts.default}`])
   }
   const head = await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD'])
+  if (head.status !== 0) {
+    throw failure('cannot read this checkout\'s commit:', head.err)
+  }
   const changes = await git(root, ['status', '--porcelain'])
-  if (lineOf(head) !== tip || changes.status !== 0 || changes.out.length > 0) {
+  if (changes.status !== 0) {
+    throw failure('cannot tell whether this checkout is clean (git status failed):', changes.err)
+  }
+  if (lineOf(head) !== tip || changes.out.length > 0) {
     throw new Ended('failed', [`- run this from a clean checkout of ${opts.default}'s tip (${tip}): its scripts and settings judge the PR`])
   }
   // node_modules is ignored, so a clean checkout can still hold what a PR branch's `npm ci`
@@ -765,6 +787,7 @@ async function completion(ctx, verified, tip) {
   const { remote, opts, tmp } = ctx
   // At the same time: each az call takes seconds to start on Windows, and what they read has to be
   // as fresh as it can be. All of them end before the first failure, in this order, is reported.
+  // az has no lock on its files in ~/.azure, but calls that only read were not seen to write any.
   const reads = await Promise.allSettled([
     readPr(ctx),
     readPolicies(ctx),
@@ -895,6 +918,7 @@ async function merge(ctx, waits, ref) {
   // verified commit is kept unless it ends `completed`.
   stopIfSignalled()
   ref.keep = true
+  sent = 'the completion had been sent, so the PR may have merged: check it on Azure DevOps before running again'
   const patched = await azRest(ctx, 'patch', url, body)
   if (patched.status !== 0) {
     throw new Ended('failed', [...failure('Azure DevOps refused the completion:', patched.err).lines, '- don\'t retry with other options'])

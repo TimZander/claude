@@ -161,9 +161,7 @@ ado_scenario() {
     sha_a="$head" pr_json status '"completed"' lastMergeTargetCommit "{\"commitId\":\"$atip\"}" > "$AZ_FIX/done.json"
 }
 # PYTHONIOENCODING starts as a sentinel, so only the script setting it passes that check.
-# With this shell's own bash: the one on PATH can be Git's bin/bash.exe (it is in CI), a Windows
-# program, for which Git Bash rewrites an argument like `/c/x` before the script even starts.
-apr() { (cd "$awc" && PATH="$azbin:$PATH" PYTHONIOENCODING=sentinel SDD_AZ_POLL=1 SDD_AZ_WAIT_MERGE="${WM:-0}" SDD_AZ_WAIT_POLICIES="${WP:-0}" SDD_AZ_WAIT_COMPLETE="${WC:-0}" "$BASH" "$APR" "$@"); }
+apr() { (cd "$awc" && PATH="$azbin:$PATH" PYTHONIOENCODING=sentinel SDD_AZ_POLL=1 SDD_AZ_WAIT_MERGE="${WM:-0}" SDD_AZ_WAIT_POLICIES="${WP:-0}" SDD_AZ_WAIT_COMPLETE="${WC:-0}" bash "$APR" "$@"); }
 no_patch() { ! grep -q '^rest patch' "$AZ_FIX/rest.log" 2>/dev/null || { cat "$AZ_FIX/rest.log"; fail "$1: the PR was completed"; }; }
 ends() { # state, what: the last line of the last expect_exit's output
     [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-pr: $1" ] || { cat "$TMP_ROOT/out"; fail "$2: not archive-pr: $1"; }
