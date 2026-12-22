@@ -33,17 +33,22 @@ on_windows() {
 # Writes a file that makes one step fail inside sdd-archive.mjs or check-specs.mjs, and sets SHIM to the
 # NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
 #   SDD_FAKE_GIT=<words>    a git call whose arguments hold these words fails
+#   SDD_FAKE_SAY=<line>     `git write-tree` prints this line on its error output, then runs
 #   SDD_FAKE_RENAME=<name>  renaming a folder to this name fails
 #   SDD_FAKE_OPEN=1         opening verify's log file fails
 node_shim() {
     cat > "$TMP_ROOT/shim.cjs" <<'SHIM'
 const childProcess = require('node:child_process')
 const fs = require('node:fs')
-const { SDD_FAKE_GIT: words, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
+const { SDD_FAKE_GIT: words, SDD_FAKE_SAY: line, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
 const { openSync, renameSync } = fs
 for (const how of ['spawnSync', 'spawn']) {
   const real = childProcess[how]
   childProcess[how] = (command, args, options) => {
+    if (command === 'git' && line && args.includes('write-tree')) {
+      const script = 'console.error(process.argv[1]); process.exit(require("child_process").spawnSync("git", process.argv.slice(2), { stdio: "inherit" }).status)'
+      return real(process.execPath, ['-e', script, '--', line, ...args], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })
+    }
     if (command !== 'git' || !words || !` ${args.join(' ')} `.includes(` ${words} `)) { return real(command, args, options) }
     const script = `console.error(${JSON.stringify(`fatal: ${words} refused by the test`)}); process.exit(128)`
     return real(process.execPath, ['-e', script], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })

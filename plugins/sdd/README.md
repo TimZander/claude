@@ -375,7 +375,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.10
+## Upgrading to 0.5.11
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
 It updates `scripts/sdd/`, `.claude/sdd-version` and, on Azure DevOps, the pipeline template. What
@@ -397,6 +397,21 @@ changes:
   uses it.
 - **`sdd-azure-pr.sh` and `/sdd:archive-pr` say that completing deletes only an `archive/` branch,**
   as it has since 0.5.2.
+
+## Upgrading to 0.5.10
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. If you are on 0.5.9, do it before you archive
+again. What changes:
+
+- **A file name can no longer decide `verify`'s verdict.** 0.5.9 took the first line that git
+  printed with an object id as the reproduced `openspec/`, its warnings included. With a folder on
+  the base whose name has line breaks and an id between them, and a `.gitattributes` in it that git
+  warns about, an archive PR with any content under `openspec/` could pass. Such a folder has to be
+  merged first, and Windows can't check one out. Only git's answer is read now. 0.5.8 and earlier
+  don't have this fault.
+- **Every check refuses a control character in a name under `openspec/`,** such as a line break or
+  a tab. Rename such a file first, in a PR of its own.
 
 ## Upgrading to 0.5.9
 
