@@ -40,13 +40,15 @@ function isWsl(file, env) {
 }
 
 /**
- * Is the file or folder this folder, or inside it? Windows paths, in any case.
+ * Is the file or folder this folder, or inside it? Windows paths, in any case, unless `path` is
+ * node's posix.
  * @param {string} file
  * @param {string} parent
+ * @param {import('node:path').PlatformPath} [path]
  */
-function isInside(file, parent) {
-  const rest = win32.relative(parent, file)
-  return rest !== '..' && !rest.startsWith('..\\') && !win32.isAbsolute(rest)
+export function isInside(file, parent, path = win32) {
+  const rest = path.relative(parent, file)
+  return rest !== '..' && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest)
 }
 
 /**

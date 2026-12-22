@@ -67,6 +67,31 @@ printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
 expect_exit 1 apr merge --default main --pr 7
 ends timeout "a build that never finishes"
 no_patch "a running build"
+# The completion was sent, and then something other than a refusal: the PR may have merged.
+maybe_merged() { # what, a line it gives
+    ends failed "$1"
+    grep -qF "$2" "$TMP_ROOT/out" && grep -q 'so the PR may have merged' "$TMP_ROOT/out" && ! grep -q 'refused the completion' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: doesn't say the PR may have merged"; }
+}
+ado_scenario "$ahead" && touch "$AZ_FIX/lost"
+expect_exit 1 apr merge --default main --pr 7
+maybe_merged "a connection lost after the completion" 'the completion call failed:'
+ado_scenario "$ahead" && touch "$AZ_FIX/done.1.fail"
+expect_exit 1 apr merge --default main --pr 7
+maybe_merged "a failing read after the completion" 'az repos pr show failed:'
+ado_scenario "$ahead" && touch "$AZ_FIX/refuse"
+expect_exit 1 apr merge --default main --pr 7
+grep -q 'Azure DevOps refused the completion:' "$TMP_ROOT/out" && ! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a refused completion"; }
+# INT to the starter, as Ctrl+C sends it. On Windows, node itself never gets this one.
+ado_scenario "$ahead" mergeStatus '"queued"'
+set -m # else bash starts it with INT ignored
+(cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 SDD_AZ_WAIT_MERGE=60 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+set +m
+for _ in $(seq 100); do [ ! -s "$AZ_LOG" ] || break; sleep 0.2; done
+got=0; kill -INT "$merging"; wait "$merging" || got=$?
+[ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an INT didn't stop the merge (exit $got)"; }
+ends failed "an interrupted merge"
+no_patch "an interrupted merge"
 # Node ended by a signal: the PR may have merged, and the state line still comes last.
 mkdir -p "$TMP_ROOT/killed" && cp "$APR" "$TMP_ROOT/killed/"
 echo 'console.log("started"); setTimeout(() => process.kill(process.pid, "SIGKILL"), 60000)' > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
@@ -77,4 +102,10 @@ got=0; kill -TERM "$merging"; wait "$merging" || got=$?
 [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a killed merge exited $got"; }
 ends failed "a killed merge"
 grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a killed merge doesn't say the PR may have merged"; }
+# Node alone ended from outside: Windows gives it status 1.
+echo 'process.kill(process.pid, "SIGKILL")' > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
+expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
+grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may have merged"; }
+expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" open --default main
+grep -q 'the PR may be open: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may be open"; }
 pass "sdd-azure-pr merge waits for a merge, a PR's head and a build, and times out"

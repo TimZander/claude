@@ -7,19 +7,18 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { SCRIPTS, tempDir } from './helpers.mjs'
 
-const { findAz, parse, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
-
-const SHA_LENGTH = 40
+const { findAz, isRefusal, parse, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
 
 /** Two commits, and what verify prints last when it passes for them. */
 function verified() {
+  const SHA_LENGTH = 40
   const tip = '1'.repeat(SHA_LENGTH)
   const head = '2'.repeat(SHA_LENGTH)
   return { tip, head, success: `- compared base ${tip} with result ${head}\narchive-mechanical: success` }
 }
 
-/** The repository the script is in, for findAz: files here are never run. */
-const REPO = { repo: 'C:\\repo', real: (/** @type {string} */ x) => x }
+/** The repository the script is in, for findAz: files there are never run. @param {string} repo */
+const inRepo = repo => ({ repo, real: (/** @type {string} */ x) => x })
 
 /** @param {string[]} files */
 const only = files => (/** @type {string} */ x) => files.includes(x)
@@ -138,7 +137,7 @@ test('findAz_InstalledByTheMsi_StartsItsPythonInUtf8Mode', () => {
   const exists = only(['C:\\Azure CLI\\wbin\\az', 'C:\\Azure CLI\\wbin\\az.cmd', 'C:\\Azure CLI\\python.exe'])
 
   // Act
-  const az = findAz({ ...REPO, platform: 'win32', env: { Path: 'C:\\Windows;"C:\\Azure CLI\\wbin"' }, exists })
+  const az = findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { Path: 'C:\\Windows;"C:\\Azure CLI\\wbin"' }, exists })
 
   // Assert
   assert.deepEqual(az, { command: 'C:\\Azure CLI\\python.exe', args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } })
@@ -149,7 +148,7 @@ test('findAz_AnAzExe_StartsIt', () => {
   const exe = 'C:\\tools\\az.exe'
 
   // Act
-  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([exe]) })
+  const az = findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([exe]) })
 
   // Assert
   assert.deepEqual(az, { command: exe, args: [], env: {} })
@@ -160,7 +159,7 @@ test('findAz_OnlyABashScript_RunsItInGitBash', () => {
   const exists = only(['C:\\Git\\cmd\\git.exe', 'C:\\Git\\bin\\bash.exe', 'C:\\tools\\az'])
 
   // Act
-  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\Git\\cmd;C:\\tools' }, exists })
+  const az = findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\Git\\cmd;C:\\tools' }, exists })
 
   // Assert
   assert.equal(az.command, 'C:\\Git\\bin\\bash.exe')
@@ -175,7 +174,7 @@ test('findAz_InstalledButNotStartable_SaysSo', () => {
 
   for (const file of installs) {
     // Act
-    const find = () => findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([file]) })
+    const find = () => findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\tools' }, exists: only([file]) })
 
     // Assert
     assert.throws(find, x => x instanceof Error && x.message.includes(`az is installed (${file}), but can't be started`), file)
@@ -187,7 +186,7 @@ test('findAz_OnlyBashIsInTheRepository_DoesNotRunIt', () => {
   const exists = only(['C:\\tools\\az', 'C:\\repo\\bin\\bash.exe'])
 
   // Act
-  const find = () => findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\repo\\bin;C:\\tools' }, exists })
+  const find = () => findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\repo\\bin;C:\\tools' }, exists })
 
   // Assert
   assert.throws(find, /can't be started from here/)
@@ -198,7 +197,7 @@ test('findAz_NotStartableThenStartable_StartsTheSecond', () => {
   const exe = 'C:\\b\\az.exe'
 
   // Act
-  const az = findAz({ ...REPO, platform: 'win32', env: { PATH: 'C:\\a;C:\\b' }, exists: only(['C:\\a\\az.cmd', exe]) })
+  const az = findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\a;C:\\b' }, exists: only(['C:\\a\\az.cmd', exe]) })
 
   // Assert
   assert.equal(az.command, exe)
@@ -209,10 +208,71 @@ test('findAz_OnlyInARelativeFolder_IsNotFoundOnWindows', () => {
   const env = { PATH: '.;tools' }
 
   // Act
-  const az = findAz({ ...REPO, platform: 'win32', env, exists: () => true })
+  const az = findAz({ ...inRepo('C:\\repo'), platform: 'win32', env, exists: () => true })
 
   // Assert
   assert.equal(az, null)
+})
+
+test('findAz_InTheRepositoryAndElsewhere_StartsTheOther', () => {
+  // Arrange
+  const cases = [
+    { platform: 'win32', repo: 'C:\\repo', path: 'C:\\Repo\\bin;C:\\x\\node_modules\\.bin;C:\\tools', name: 'az.exe', dirs: ['C:\\Repo\\bin', 'C:\\x\\node_modules\\.bin', 'C:\\tools'], want: 'C:\\tools\\az.exe' },
+    { platform: 'linux', repo: '/repo', path: '.::/repo/bin:/x/node_modules/.bin:/tools', name: 'az', dirs: ['/repo/bin', '/x/node_modules/.bin', '/tools'], want: '/tools/az' },
+  ]
+
+  for (const { platform, repo, path, name, dirs, want } of cases) {
+    const sep = platform === 'win32' ? '\\' : '/'
+
+    // Act
+    const az = findAz({ ...inRepo(repo), platform, env: { PATH: path }, exists: only(dirs.map(x => `${x}${sep}${name}`)) })
+
+    // Assert
+    assert.equal(az.command, want)
+  }
+})
+
+test('findAz_OnlyInTheRepository_SaysItIsNeverRun', () => {
+  // Arrange
+  const planted = '/repo/bin/az'
+
+  // Act
+  const find = () => findAz({ ...inRepo('/repo'), platform: 'linux', env: { PATH: '/repo/bin' }, exists: only([planted]) })
+
+  // Assert
+  assert.throws(find, x => x instanceof Error && x.message.includes(`the only az on PATH is ${planted}`))
+})
+
+test('isRefusal_AzureDevOpsSaidNo_IsTrue', () => {
+  // Arrange
+  const refusals = [
+    'ERROR: Conflict({"$id":"1","message":"TF401192: The source branch has been modified","typeKey":"GitPullRequestStaleException"})',
+    'ERROR: Forbidden({"message":"needs approvals","typeKey":"GitPullRequestUpdateRejectedByPolicyException"})',
+  ]
+
+  for (const said of refusals) {
+    // Act
+    const refused = isRefusal(said)
+
+    // Assert
+    assert.equal(refused, true, said)
+  }
+})
+
+test('isRefusal_AnythingElse_IsFalse', () => {
+  // Arrange
+  const others = [
+    '', "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
+    'ERROR: Internal Server Error({"message":"TF400898: An Internal Error Occurred","typeKey":"X"})', 'stopped by SIGKILL\n',
+  ]
+
+  for (const said of others) {
+    // Act
+    const refused = isRefusal(said)
+
+    // Assert
+    assert.equal(refused, false, said)
+  }
 })
 
 test('findAz_OnPathElsewhere_IsAz', () => {
@@ -220,10 +280,10 @@ test('findAz_OnPathElsewhere_IsAz', () => {
   const env = { PATH: '/bin:/opt/az' }
 
   // Act
-  const az = findAz({ ...REPO, platform: 'linux', env, exists: only(['/opt/az/az']) })
+  const az = findAz({ ...inRepo('/repo'), platform: 'linux', env, exists: only(['/opt/az/az']) })
 
   // Assert
-  assert.deepEqual(az, { command: 'az', args: [], env: {} })
+  assert.deepEqual(az, { command: '/opt/az/az', args: [], env: {} })
 })
 
 test('findAz_NotOnPathElsewhere_IsNull', () => {
@@ -232,7 +292,7 @@ test('findAz_NotOnPathElsewhere_IsNull', () => {
 
   for (const env of envs) {
     // Act
-    const az = findAz({ ...REPO, platform: 'linux', env, exists: only([]) })
+    const az = findAz({ ...inRepo('/repo'), platform: 'linux', env, exists: only([]) })
 
     // Assert
     assert.equal(az, null)

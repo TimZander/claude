@@ -96,8 +96,10 @@
 // the system's code page.
 //
 // A signal: the program running at that moment ends first, then the run ends `failed` (1). After
-// the PATCH was sent it says so: the PR may have merged. On Windows only Ctrl+C reaches this
-// file; another signal ends it at once, and sdd-azure-pr.sh says what may have happened.
+// the PATCH was sent it says that the PR may have merged, as every `failed` after it does unless
+// Azure DevOps refused it. sdd-azure-pr.sh notes a signal in a file, SDD_AZURE_PR_STOP_FILE, for
+// one that node misses while it starts. On Windows only Ctrl+C reaches this file; another signal
+// ends it at once, and sdd-azure-pr.sh says what may have happened.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
@@ -107,7 +109,7 @@ import { accessSync, closeSync, constants, openSync, readFileSync, realpathSync,
 import { dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { findBash, realPath } from './bash.mjs'
+import { findBash, isInside, realPath } from './bash.mjs'
 import { linesOf, scratchFolder, writeLine } from './sdd-archive.mjs'
 import { isSafeBranch, run as sddAzure } from './sdd-azure.mjs'
 import { readConfig } from './sdd-config.mjs'
@@ -166,7 +168,9 @@ class Ended extends Error {
  * Ctrl+C in a terminal reaches the child too, and may.)
  */
 const stop = new AbortController()
-/** What a request already sent may have done, for a run that a signal then stops. */
+/** Where sdd-azure-pr.sh notes a signal: a file, empty until then. */
+const STOP_FILE = process.env.SDD_AZURE_PR_STOP_FILE ?? ''
+/** What a request already sent may have done, for a run that then fails. */
 let sent = ''
 
 // --- output ----------------------------------------------------------------------------------
@@ -262,9 +266,17 @@ export function waitsFrom(env) {
 
 // --- child processes ---------------------------------------------------------------------------
 
+function stopNoted() {
+  try {
+    return STOP_FILE !== '' && statSync(STOP_FILE).size > 0
+  } catch {
+    return false
+  }
+}
+
 function stopIfSignalled() {
-  if (stop.signal.aborted) {
-    throw new Ended('failed', ['- stopped by a signal', ...(sent === '' ? [] : [`- ${sent}`])])
+  if (stop.signal.aborted || stopNoted()) {
+    throw new Ended('failed', ['- stopped by a signal'])
   }
 }
 
@@ -315,23 +327,34 @@ const git = (root, args) => run('git', ['-C', root, ...args])
 const lineOf = result => result.out.toString('utf8').replace(/[\r\n]+$/, '')
 
 /**
- * How to start az, or null when it isn't installed. Throws when it is, but can't be started. On Windows, az is a batch file and a bash
- * script. Node can't run the first without cmd.exe, which would read `%` and `&` in a project's
+ * How to start az, or null when it isn't installed. Throws when it is, but can't be started, or
+ * is only in the repository. On Windows, az is a batch file and a bash script. Node can't run the first without cmd.exe, which would read `%` and `&` in a project's
  * name as its own, so this does what both do: start the python.exe that the installer puts next to
  * them. Another kind of install (pip's, say) has the bash script, which Git Bash runs.
  * `-X utf8` is this script's own: `-I` makes Python ignore PYTHONIOENCODING.
  * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean, repo: string, real: (file: string) => string }} options
- *   exists: is this a file that can be run? repo, real: findBash's, which never runs a bash from the repository
+ *   exists: is this a file that can be run? repo, real: findBash's; neither az nor bash is ever run from the repository or a node_modules/.bin
  * @returns {Launcher | null}
  */
 export function findAz({ platform, env, exists, repo, real }) {
   const key = Object.keys(env).find(x => (platform === 'win32' ? x.toUpperCase() : x) === 'PATH')
   const path = key === undefined ? '' : env[key] ?? ''
-  if (platform !== 'win32') {
-    return path.split(':').some(x => exists(posix.join(x || '.', 'az'))) ? { command: 'az', args: [], env: {} } : null
-  }
+  const paths = platform === 'win32' ? win32 : posix
+  const ours = (/** @type {string} */ x) => /[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(paths.normalize(x)) || isInside(x, repo, paths) || isInside(real(x), repo, paths)
   // Absolute entries only, as in bash.mjs: never an az committed in the current folder.
-  const dirs = path.split(';').map(x => x.trim().replace(/^"(.*)"$/, '$1')).filter(x => win32.isAbsolute(x))
+  const all = path.split(paths.delimiter).map(x => (platform === 'win32' ? x.trim().replace(/^"(.*)"$/, '$1') : x)).filter(x => paths.isAbsolute(x))
+  const dirs = all.filter(x => !ours(x))
+  const planted = all.filter(ours).flatMap(x => ['az', 'az.cmd', 'az.exe'].map(y => paths.join(x, y))).find(exists)
+  const none = () => {
+    if (planted !== undefined) {
+      throw new Ended('failed', [`- the only az on PATH is ${planted}, and one in the repository or in a node_modules/.bin is never run: install the Azure CLI (https://aka.ms/azcli), then run again`])
+    }
+    return null
+  }
+  if (platform !== 'win32') {
+    const az = dirs.map(x => posix.join(x, 'az')).find(exists)
+    return az === undefined ? none() : { command: az, args: [], env: {} }
+  }
   let unusable = ''
   for (const dir of dirs) {
     const exe = win32.join(dir, 'az.exe')
@@ -356,7 +379,7 @@ export function findAz({ platform, env, exists, repo, real }) {
   if (unusable !== '') {
     throw new Ended('failed', [`- az is installed (${unusable}), but can't be started from here: that takes the python.exe Azure CLI's installer puts in the folder above it, or az's bash script and Git Bash (install Git for Windows, or name its bash.exe in SDD_BASH)`])
   }
-  return null
+  return none()
 }
 
 /** @param {string} file */
@@ -415,6 +438,13 @@ function azRest({ az, tmp }, method, url, body) {
     '--headers', 'Content-Type=application/json', '--body', `@${file}`])
 }
 
+/**
+ * Did Azure DevOps itself refuse the request? It then did nothing. After any other failure (the
+ * connection lost, a server error) it may have done what was asked.
+ * @param {string} said az's error output
+ */
+export const isRefusal = said => /\bTF\d{5,}\b|"typeKey":/.test(said) && !/^ERROR: (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b/im.test(said)
+
 /** @param {string} file @returns {any} */
 function jsonIn(file) {
   // az on Windows can write a UTF-8 byte order mark first.
@@ -456,7 +486,7 @@ async function prepare(opts, tmp) {
     throw failure('cannot find this checkout\'s top folder:', top.err)
   }
   const root = lineOf(top)
-  const az = findAz({ platform: process.platform, env: process.env, exists: canRun, repo: realPath(dirname(dirname(SCRIPT_DIR))), real: realPath })
+  const az = findAz({ platform: process.platform, env: process.env, exists: canRun, repo: realPath(root), real: realPath })
   if (az === null) {
     throw new Ended('failed', ['- az is not installed: install the Azure CLI (https://aka.ms/azcli), run `az extension add --name azure-devops` and `az login`, then run again'])
   }
@@ -517,6 +547,7 @@ async function open(ctx) {
   sent = 'the PR may have been opened: run `find` before opening it again'
   const created = await azRest(ctx, 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
   if (created.status !== 0) {
+    sent = isRefusal(created.err) ? '' : sent
     throw failure('creating the PR failed:', created.err)
   }
   const file = join(ctx.tmp, 'created.json')
@@ -601,7 +632,7 @@ async function checkCheckout(ctx) {
   if (tip === '') {
     throw new Ended('failed', [`- origin has no branch ${opts.default}`])
   }
-  const head = await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD'])
+  const head = await git(root, ['rev-list', '-1', '--end-of-options', 'HEAD'])
   if (head.status !== 0) {
     throw failure('cannot read this checkout\'s commit:', head.err)
   }
@@ -804,7 +835,7 @@ async function completion(ctx, verified, tip) {
   }
   const pr = prRead.value
   if (pr === null) {
-    throw new Ended('behind', [`- the PR's merge is being recomputed (a push, or ${opts.default} moved): run again`])
+    throw new Ended('behind', [`- the PR's merge is being recomputed (someone pushed to it, say): run again`])
   }
   if (policiesRead.status === 'rejected') {
     throw policiesRead.reason
@@ -867,6 +898,7 @@ async function confirm(ctx, waits, tip, head, strategy) {
       throw new Ended('refused', ['- the PR was abandoned while it was completing'])
     }
     if (FAILED_MERGES.includes(pr?.mergeStatus)) {
+      sent = ''
       throw new Ended('failed', [`- the completion failed: merge status ${pr.mergeStatus}`])
     }
     return { timeout: [`- the completion was still pending after ${waits.complete}s (status ${pr?.status}, merge status ${pr?.mergeStatus}): check the PR`] }
@@ -925,7 +957,9 @@ async function merge(ctx, waits, ref) {
   sent = 'the completion had been sent, so the PR may have merged: check it on Azure DevOps before running again'
   const patched = await azRest(ctx, 'patch', url, body)
   if (patched.status !== 0) {
-    throw new Ended('failed', [...failure('Azure DevOps refused the completion:', patched.err).lines, '- don\'t retry with other options'])
+    const refused = isRefusal(patched.err)
+    sent = refused ? '' : sent
+    throw new Ended('failed', [...failure(refused ? 'Azure DevOps refused the completion:' : 'the completion call failed:', patched.err).lines, '- don\'t retry with other options'])
   }
   return confirm(ctx, waits, tip, pr.head, JSON.parse(body).completionOptions.mergeStrategy)
 }
@@ -971,6 +1005,9 @@ async function runMode(opts, waits) {
     } else {
       say(`stopped: ${messageOf(error)}`)
     }
+    if (state === 'failed' && sent !== '') {
+      say(sent)
+    }
   }
   if (tmp !== '') {
     removeFolder(tmp)
@@ -991,8 +1028,8 @@ async function runMode(opts, waits) {
 async function main(argv) {
   // git here must read this script's own repository, and its commits as they are: not what these
   // name, nor what a refs/replace/ entry shows. The same as cleanEnv() in sdd-archive.mjs. The
-  // last two are sdd-azure-pr.sh's, for this process only.
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'MSYS2_ARG_CONV_EXCL']) {
+  // last three are sdd-azure-pr.sh's, for this process only.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_STOP_FILE', 'MSYS2_ARG_CONV_EXCL']) {
     delete process.env[name]
   }
   process.env.GIT_NO_REPLACE_OBJECTS = '1'
