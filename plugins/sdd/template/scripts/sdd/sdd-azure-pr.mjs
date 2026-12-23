@@ -110,7 +110,7 @@ import { dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findBash, isInside, realPath } from './bash.mjs'
-import { linesOf, scratchFolder, writeLine } from './sdd-archive.mjs'
+import { gitFromPathOnly, linesOf, scratchFolder, writeLine } from './sdd-archive.mjs'
 import { isSafeBranch, run as sddAzure } from './sdd-azure.mjs'
 import { readConfig } from './sdd-config.mjs'
 
@@ -990,6 +990,7 @@ async function runMode(opts, waits) {
   let state = 'failed'
   let tmp = ''
   try {
+    gitFromPathOnly()
     tmp = scratchFolder('sdd-azure-pr-')
     const ctx = await prepare(opts, tmp)
     if (opts.mode === 'merge') {
@@ -1033,10 +1034,6 @@ async function main(argv) {
     delete process.env[name]
   }
   process.env.GIT_NO_REPLACE_OBJECTS = '1'
-  if (process.platform === 'win32') {
-    // Without it, git.exe is looked for in the current folder before PATH.
-    process.env.NoDefaultCurrentDirectoryInExePath = '1'
-  }
   for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
     process.on(signal, () => { stop.abort() })
   }

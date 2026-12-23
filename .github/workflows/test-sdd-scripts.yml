@@ -11,7 +11,8 @@ name: test-sdd-scripts
 # CLI natively there, and git gives C:/ index paths), init and azure-init (the
 # installer, its lock check and the per-host workflow doc), settings (the CI and TF_BUILD skip),
 # session-report (the hook runs in Git Bash there), texts, and installed, archive and verify
-# (sdd-archive.mjs starts git and the CLI natively there), and azure-pr-merge and azure-pr-find
+# (sdd-archive.mjs starts git and the CLI natively there), old-node (only Windows looks for git.exe
+# in the current folder; it also runs there on a real Node 20), and azure-pr-merge and azure-pr-find
 # (sdd-azure-pr.mjs starts az through Git Bash there, unless Azure CLI's installer put it there, which
 # only a unit test covers; and Git Bash rewrites arguments that look like paths). The other areas are too slow under Git Bash to run on every PR.
 on:
@@ -49,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, azure-pr-merge, azure-pr-find]
+        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, old-node, azure-pr-merge, azure-pr-find]
     name: ${{ matrix.area }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15
@@ -65,6 +66,22 @@ jobs:
         env:
           AREA: ${{ matrix.area }}
         run: bash plugins/sdd/scripts/test_sdd.sh "$AREA"
+
+  # The Node.js the scripts refuse, itself: everywhere else old-node only pretends to be one.
+  node-20:
+    name: old-node on Node 20 (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Smoke test
+        run: bash plugins/sdd/scripts/test_sdd.sh old-node
 
   list:
     runs-on: ubuntu-latest

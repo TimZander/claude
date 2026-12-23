@@ -49,7 +49,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cleanEnv, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { cleanEnv, gitFromPathOnly, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
 import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, mayBeInOpenspec, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
@@ -1090,6 +1090,7 @@ export async function main(argv) {
     return usage()
   }
   try {
+    gitFromPathOnly()
     const config = readConfig()
     let repo = opts['-C'] ?? '.'
     if (spec.findsRepo) {
@@ -1212,9 +1213,5 @@ function isMain() {
 }
 
 if (isMain()) {
-  if (process.platform === 'win32') {
-    // Without it, git.exe is looked for in the current folder before PATH.
-    process.env.NoDefaultCurrentDirectoryInExePath = '1'
-  }
   process.exitCode = await main(process.argv.slice(2))
 }

@@ -3,7 +3,8 @@
 // warning for the owner to reconcile. The exceptions undo what sdd itself wrote before: an npm
 // script still holding the `bash scripts/sdd/...` value of sdd before 0.4.7 is moved to
 // `node scripts/sdd/bash.mjs ...`, a `spec:check` sdd wrote before 0.5.5 is moved to
-// `node scripts/sdd/check-specs.mjs` (both printed as `updated ...`), the `prepare` script it added
+// `node scripts/sdd/check-specs.mjs`, the `engines.node` it wrote before 0.5.13 is moved to the
+// current one (all printed as `updated ...`), the `prepare` script it added
 // before 0.5.1 is removed, and so is the SessionStart hook it added to .claude/settings.json
 // before 0.5.0 (both printed as `removed ...`).
 //
@@ -15,9 +16,12 @@
 //       Reads only: warns when the lock file beside it (npm-shrinkwrap.json, else
 //       package-lock.json) gives OpenSpec a cross-spawn that sdd's override replaces, which
 //       `npm ci` refuses as out of sync, or can't be checked.
+//   node sdd-init-json.mjs node
+//       Checks the Node.js it runs on: exits 1 with the reason when sdd's scripts refuse it, and
+//       warns when it is only outside the range sdd supports.
 //
 // Prints one line per edit (`added ...`, `updated ...`, `removed ...`) or conflict (`warning: ...`).
-// Exit status: 0 done, 2 usage error, 3 the file is not valid JSON.
+// Exit status: 0 done, 1 a refused Node.js (node), 2 usage error, 3 the file is not valid JSON.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -35,13 +39,36 @@ const OLD_PREPARE = 'node scripts/sdd/setup-agent-skills.mjs'
 const OPENSPEC = '@fission-ai/openspec'
 const CROSS_SPAWN = '^7.1.1'
 const OVERRIDE = `overrides["${OPENSPEC}"]["cross-spawn"]`
-// The Node.js versions OpenSpec's dependencies support, as package.json engines.node.
-const NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
+// The Node.js versions sdd supports, as package.json engines.node: what OpenSpec's dependencies
+// support, without Node 20, which on Windows can run a git.exe from the repository
+// (gitFromPathOnly in sdd-archive.mjs) and has had no fixes since April 2026.
+const NODE_RANGE = '^22.13.0 || >=23.5.0'
+/** Is this Node.js in NODE_RANGE? Kept beside it. @param {string} text x.y.z */
+const inNodeRange = text => {
+  const [major, minor] = text.split('.').map(Number)
+  return (major === 22 && minor >= 13) || (major === 23 && minor >= 5) || major >= 24
+}
+// The range sdd wrote before 0.5.13 (updated below).
+const OLD_NODE_RANGE = '^20.19.0 || ^22.13.0 || >=23.5.0'
+if (mode === 'node' && file === undefined) {
+  const { gitFromPathOnly } = await import('../template/scripts/sdd/sdd-archive.mjs')
+  try {
+    gitFromPathOnly()
+  } catch (error) {
+    console.error(`sdd-init: ${error.message}`)
+    process.exit(1)
+  }
+  if (!inNodeRange(process.versions.node)) {
+    console.log(`warning: Node.js ${process.versions.node} is outside the range sdd supports (${NODE_RANGE})`)
+  }
+  process.exit(0)
+}
 if (!['package', 'settings', 'lock', 'session-hook'].includes(mode) || !file || (mode !== 'lock' && mode !== 'session-hook' && !arg) || !['github', 'azure-devops'].includes(host) || !['explicit', 'detected'].includes(how)) {
   console.error('usage: sdd-init-json.mjs package <package.json> <openspec-version> [github|azure-devops [explicit|detected]]')
   console.error('       sdd-init-json.mjs settings <settings.json> <marketplace-repo>')
   console.error('       sdd-init-json.mjs lock <package.json>')
   console.error('       sdd-init-json.mjs session-hook <settings.json>   (exit 0: a hook of the repository\'s own runs scripts/sdd/session-start.sh)')
+  console.error('       sdd-init-json.mjs node')
   process.exit(2)
 }
 
@@ -167,10 +194,13 @@ if (mode === 'package') {
     ensure(scoped, 'cross-spawn', CROSS_SPAWN, OVERRIDE,
       '; OpenSpec 1.14.1 pins cross-spawn 7.0.6, which has Windows command- and argument-injection advisories fixed in 7.1.1')
   }
-  // The pinned OpenSpec CLI's @inquirer/* dependencies need one of these.
   const engines = field(data, 'engines', 'engines', 'engines.node')
   if (engines !== null) {
-    ensure(engines, 'node', NODE_RANGE, 'engines.node', "; the pinned OpenSpec CLI's @inquirer/* dependencies need it")
+    if (engines.node === OLD_NODE_RANGE) {
+      engines.node = NODE_RANGE
+      console.log(`updated engines.node to ${NODE_RANGE} (drops Node 20, which sdd's scripts refuse on Windows)`)
+    }
+    ensure(engines, 'node', NODE_RANGE, 'engines.node', "; OpenSpec's dependencies also support Node ^20.19.0, but sdd's scripts refuse Node 20 on Windows")
   }
   // Azure DevOps is written, so every later run and /sdd:archive-pr read the same host; so is a
   // host given with --host, so a later run doesn't detect it away. GitHub found by default is

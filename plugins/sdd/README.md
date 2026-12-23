@@ -179,13 +179,15 @@ and so do the host's own rules in `.claude/sdd-workflow.md`. Plugin-owned files 
 overwritten on every run, so keep project rules in `CLAUDE.md`. The installer only ever adds to
 the other files:
 - `package.json`: the OpenSpec pin, scripts (`openspec`, `spec:validate`, `spec:check`,
-  `spec:pin`), `engines.node` (`^20.19.0 || ^22.13.0 || >=23.5.0`, which the pinned OpenSpec's
-  `@inquirer/*` dependencies need), `overrides["@fission-ai/openspec"]["cross-spawn"]`
+  `spec:pin`), `engines.node` (`^22.13.0 || >=23.5.0`: what the pinned OpenSpec's
+  dependencies support, without Node 20, which sdd's scripts refuse on Windows),
+  `overrides["@fission-ai/openspec"]["cross-spawn"]`
   (`^7.1.1`, past the Windows command- and argument-injection advisories in the 7.0.6 OpenSpec
   pins), and `"sdd": { "host": "azure-devops" }` on Azure DevOps.
   The exceptions to only adding: an npm script still set to the `bash scripts/sdd/...` value sdd
   wrote before 0.4.7 is updated to run through `scripts/sdd/bash.mjs`, a `spec:check` still set to
-  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, and the `prepare` script
+  a value sdd wrote before 0.5.5 is updated to run `scripts/sdd/check-specs.mjs`, an `engines.node`
+  still set to the range sdd wrote before 0.5.13 is updated, and the `prepare` script
   sdd wrote before 0.5.1 (`node scripts/sdd/setup-agent-skills.mjs`, exactly) is removed;
 - `.claude/settings.json`: telemetry off, the plugin enabled. The one removal: the SessionStart
   hook sdd added before 0.5.0, which ran the checkout's `scripts/sdd/session-start.sh` (the
@@ -376,6 +378,31 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.13
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/`, `engines.node` in `package.json` and `package-lock.json`, and
+`.claude/sdd-version`. What changes:
+
+- **sdd no longer supports Node 20.** `engines.node` is now `^22.13.0 || >=23.5.0`. `/sdd:init`
+  updates the range sdd wrote, and keeps one of your own with a warning. Node 20 has had no
+  security fixes since April 2026.
+- **Check what else reads `engines.node` before you merge:** it describes the whole repository, not
+  only sdd. With npm's `engine-strict` setting, `npm ci` fails on Node 20 on every system once the
+  range is updated; without it, npm only warns. Some hosting services pick their Node version
+  from this field.
+- **On Windows, sdd's scripts refuse Node 20.** They start git by name, and tell Windows not to look
+  for it in the current folder. Node 20 ignores that, so a `git.exe` committed to the repository
+  ran in place of the installed git. `sdd-archive`, `check-specs`, `sdd-specs`, `sdd-azure` and
+  `sdd-azure-pr` now stop before they run git, and name the versions to use. On macOS and Linux
+  the scripts still run on Node 20.
+- **`/sdd:init` checks its own Node first.** It changes nothing on one the scripts refuse, and warns
+  on one that is only outside the range. It also stops, instead of assuming GitHub, when it
+  can't tell which host the origin remote is on.
+- **`setup.sh` says when it can't tell which changes are active,** and why. It used to say nothing.
+- **Not covered:** `npm run` puts the repository's `node_modules/.bin` first on `PATH`, so a
+  `git.exe` in that folder still runs, on any Node version.
 
 ## Upgrading to 0.5.12
 
@@ -603,8 +630,8 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
 - **Smaller differences.** A usage error prints a short usage text, and an empty `-C ''` is one. An
   invalid change name with characters beyond printable ASCII is shown as JSON (`"日"`, `"a\nb"`).
   The git and OpenSpec processes it starts don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't
-  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` never run
-  a `git.exe` from the current folder.
+  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` don't run
+  a `git.exe` from the current folder, except on Node 20 (fixed in 0.5.13).
 
 ## Upgrading to 0.5.2
 

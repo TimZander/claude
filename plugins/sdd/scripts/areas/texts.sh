@@ -110,12 +110,17 @@ eoo="$(eoo_scan "$T"/*.sh "$T"/*.mjs "$P"/hooks/*.sh "$P"/scripts/*.sh "$P"/scri
 pass "every git call given a revision from a variable has --end-of-options before it"
 
 # One Node range everywhere it is stated.
-range='^20.19.0 || ^22.13.0 || >=23.5.0'
-for f in "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks/session-report.sh" "$P/README.md" "$P/commands/init.md"; do
+range='^22.13.0 || >=23.5.0'
+for f in "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks/session-report.sh" "$P/README.md" "$P/commands/init.md" "$P/template/scripts/sdd/sdd-archive.mjs"; do
     grep -qF -- "$range" "$f" || fail "${f##*/} doesn't state the Node range $range"
 done
 bad="$(grep -rnE '>= ?20\.19|node \(>=' "$P/scripts/sdd-init.sh" "$P/scripts/sdd-init-json.mjs" "$P/hooks" "$P/README.md" "$P/commands" "$P/template" || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "an old Node minimum is still stated"; }
+# The old range ends with the new one, so it is looked for by itself. It stays where sdd-init
+# recognises it, and in the note on the version that introduced it.
+bad="$(grep -rnF '^20.19.0 ||' "$P" --include='*.sh' --include='*.mjs' --include='*.md' --include='*.yml' --exclude-dir=areas --exclude-dir=node_modules \
+    | grep -vE '/sdd-init-json\.mjs:[0-9]+:const OLD_NODE_RANGE = |/README\.md:[0-9]+:- \*\*`engines\.node` is `' || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "sdd's old Node range is still stated"; }
 pass "the Node range is the same everywhere"
 
 # An archive PR needs no code review once verified mechanical, and the repository's own branch

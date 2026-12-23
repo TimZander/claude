@@ -152,7 +152,7 @@ case "$state" in
     slow)
         echo "sdd: the install check was stopped after ${LIMIT}s (an unusually large lock file or install record), so it isn't known whether the pinned OpenSpec CLI is installed." ;;
     nonode)
-        echo "sdd: node isn't on the PATH, so OpenSpec can't run here; it needs Node.js ^20.19.0 || ^22.13.0 || >=23.5.0." ;;
+        echo "sdd: node isn't on the PATH, so OpenSpec can't run here; sdd needs Node.js ^22.13.0 || >=23.5.0." ;;
     *)
         echo "sdd: the sdd plugin's install check (node $here/install-state.mjs) failed, so it isn't known whether the pinned OpenSpec CLI is installed; rerun that command with this repository's path to see why." ;;
 esac

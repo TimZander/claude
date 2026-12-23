@@ -46,10 +46,11 @@
 # package.json before 0.5.1, which ran OpenSpec on every plain `npm install`, is deleted
 # (its exact value only); and plugin files sdd no longer installs here (session-start.sh,
 # renamed setup.sh in 0.5.2, and on Azure DevOps the GitHub-only scripts), only while they
-# still carry sdd's "Installed by the sdd plugin" header. The two rewrites: an npm script still
+# still carry sdd's "Installed by the sdd plugin" header. The three rewrites: an npm script still
 # set to the `bash scripts/sdd/...` value sdd wrote before 0.4.7 is moved to
-# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows, and a `spec:check` still
-# set to a value sdd wrote before 0.5.5 is moved to `node scripts/sdd/check-specs.mjs`.
+# `node scripts/sdd/bash.mjs ...`, which works from cmd.exe on Windows, a `spec:check` still
+# set to a value sdd wrote before 0.5.5 is moved to `node scripts/sdd/check-specs.mjs`, and an
+# engines.node still set to the range sdd wrote before 0.5.13 is moved to the current one.
 #
 # Nothing installs the pinned OpenSpec CLI at session start: a person does, with
 # `npm ci --ignore-scripts --include=dev` then `node scripts/sdd/setup-agent-skills.mjs`, once
@@ -108,7 +109,10 @@ TMPDIR_INIT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_INIT"' EXIT
 
 command -v git >/dev/null || fail "git is required"
-command -v node >/dev/null || fail "node (^20.19.0 || ^22.13.0 || >=23.5.0) is required: OpenSpec runs on it"
+command -v node >/dev/null || fail "node (^22.13.0 || >=23.5.0) is required: OpenSpec and sdd's scripts run on it"
+# Before anything reads the origin remote or writes a file: a Node.js that sdd's scripts refuse
+# would make every one of them fail, below and later.
+node_warning="$(node "$SCRIPT_DIR/sdd-init-json.mjs" node)" || fail "sdd can't be set up with this Node.js; nothing was changed"
 root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || fail "$repo is not inside a git repository"
 cd "$root"
 
@@ -130,10 +134,16 @@ if [ -n "$host" ]; then
     fi
 elif [ -n "$pkg_host" ]; then
     host="$pkg_host"; host_from="package.json"
-elif node "$TEMPLATE/scripts/sdd/sdd-azure.mjs" remote >/dev/null 2>&1; then
-    host=azure-devops; host_from="the origin remote"
 else
-    host=github; host_from="the default"
+    # 0: an Azure Repos remote. 1, saying so: none, or another host's. Anything else, such as node
+    # itself failing (also 1), is no answer.
+    remote_status=0
+    remote="$(node "$TEMPLATE/scripts/sdd/sdd-azure.mjs" remote 2>&1)" || remote_status=$?
+    case "$remote_status:$remote" in
+        0:*) host=azure-devops; host_from="the origin remote" ;;
+        1:*"- this repository has no origin remote"*|1:*"- origin is not an Azure Repos remote"*) host=github; host_from="the default" ;;
+        *) printf '%s\n' "$remote" >&2; fail "cannot tell whether origin is on Azure DevOps; pass --host to choose" ;;
+    esac
 fi
 case "$host" in
     github|azure-devops) ;;
@@ -182,6 +192,7 @@ if [[ "$(git version)" =~ ([0-9]+)\.([0-9]+) ]] \
     && { [ "${BASH_REMATCH[1]}" -lt 2 ] || { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 30 ]; }; }; then
     note "warning: $(git version) is older than 2.30, which the sdd scripts need (--end-of-options): until git is updated, every check fails with \"... is not a commit\""
 fi
+[ -z "$node_warning" ] || note "$node_warning"
 if [ $switched -eq 1 ]; then
     note "warning: this repository was set up for GitHub, and its origin is Azure Repos: moving it to Azure DevOps. Re-run with --host github to keep it on GitHub"
 fi

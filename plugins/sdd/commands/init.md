@@ -37,7 +37,7 @@ The installer script does the work; you run it, then report.
    - `skipped OpenSpec's skill setup`: not a warning, but name it: the skills and `/opsx:*`
      commands are not generated until it runs where `CI` and `TF_BUILD` are unset;
    - a git older than 2.30: every sdd check fails until git is updated;
-   - a different `engines.node`: kept; say the pinned OpenSpec needs `^20.19.0 || ^22.13.0 || >=23.5.0`;
+   - a different `engines.node`: kept; say sdd needs `^22.13.0 || >=23.5.0`, and that its scripts refuse Node 20 on Windows;
    - a different pinned OpenSpec version: kept as is. If the
      repo pins an OpenSpec older than 1.14.1, pass on the warning that 1.14.1's strict validation
      fails requirement text over 500 characters: the owner should split long requirements, on
@@ -59,6 +59,11 @@ The installer script does the work; you run it, then report.
      already in the repository, and only one sdd wrote itself: `openspec` and `spec:validate` from
      before 0.4.7 now run through `scripts/sdd/bash.mjs`, so they work from cmd.exe on Windows,
      and `spec:check` from before 0.5.5 now runs `scripts/sdd/check-specs.mjs` with no bash;
+   - `updated engines.node …`: not a warning, but name it: sdd dropped Node 20, and the field
+     describes the whole repository. Tell the owner to check which Node.js their CI, their hosting
+     and any `engine-strict` setting use before merging;
+   - Node.js `is outside the range sdd supports`: the setup went on, but the owner should update
+     Node.js here;
    - a different `openspec`, `spec:validate` or `spec:check` script: kept as is, but say that a
      value calling `bash` directly fails from cmd.exe (how npm runs scripts on Windows) or runs
      WSL's bash, so the owner may want sdd's value, which the warning gives.

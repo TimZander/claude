@@ -80,6 +80,8 @@ const WRITE_WAIT_MS = 10
 const STEP_TIMEOUT_MS = 600_000
 // What a write fails with when its reader went away.
 const READER_GONE = ['EPIPE', 'EOF']
+// The first libuv that honours NoDefaultCurrentDirectoryInExePath: Node 22 has it, and no Node 20.
+const PATH_ONLY_UV = [1, 48]
 
 /**
  * @typedef {{ out: (line: string) => void, err: (line: string) => void, signal?: () => number }} Io
@@ -254,6 +256,26 @@ export function cleanEnv() {
   const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
   const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
   return { ...Object.fromEntries(kept), GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
+}
+
+/**
+ * Makes Windows find git on PATH only. By default Node first looks for git.exe in the folder git
+ * is to run in, so one committed to the repository would run. Every script calls this before its
+ * first git. Throws on a Node that would ignore the setting, or whose libuv version can't be
+ * read. Elsewhere it does nothing. It doesn't vet PATH itself: `npm run` puts the repository's
+ * node_modules/.bin first there, and a git.exe in that folder still runs.
+ * @param {{ platform: string, node: string, uv: string | undefined, env: Record<string, string | undefined> }} [on]
+ */
+export function gitFromPathOnly({ platform, node, uv, env } = { platform: process.platform, node: process.version, uv: process.versions.uv, env: process.env }) {
+  if (platform !== 'win32') {
+    return
+  }
+  const [major, minor] = (/^(\d+)\.(\d+)\./.exec(uv ?? '') ?? []).slice(1).map(Number)
+  const honoured = major > PATH_ONLY_UV[0] || (major === PATH_ONLY_UV[0] && minor >= PATH_ONLY_UV[1])
+  if (!honoured) {
+    throw new InternalError(`Node.js ${node} on Windows can run a git.exe from the repository instead of the installed git: use Node.js ^22.13.0 || >=23.5.0`)
+  }
+  env.NoDefaultCurrentDirectoryInExePath = '1'
 }
 
 /** The environment for child processes, with OpenSpec's telemetry off. */
@@ -823,6 +845,7 @@ export async function run(argv, io) {
   let verdict = 'failure'
   let status = 3
   try {
+    gitFromPathOnly()
     if (revs !== null) {
       verdict = await cmdVerify(io, dir, revs.base, revs.result)
       status = verdict === 'failure' ? 1 : 0
@@ -876,10 +899,6 @@ export function writeLine(fd, line) {
  * @param {string[]} argv
  */
 async function main(argv) {
-  if (process.platform === 'win32') {
-    // Without it, git.exe is looked for in the current folder before PATH.
-    process.env.NoDefaultCurrentDirectoryInExePath = '1'
-  }
   let received = 0
   for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
     process.on(signal, (_, number) => { received ||= number })

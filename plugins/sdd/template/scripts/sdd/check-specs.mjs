@@ -43,7 +43,7 @@ import { closeSync, copyFileSync, existsSync, lstatSync, openSync, readFileSync,
 import { constants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AT_TOP, CHECK_OUT, cleanEnv, LIST_FILTERS, neutralise, NO_HOOKS, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
+import { AT_TOP, CHECK_OUT, cleanEnv, gitFromPathOnly, LIST_FILTERS, neutralise, NO_HOOKS, NOT_AT_TOP, run as sddArchive, scratchFolder, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
 import { commitFlaws, listOpenspec, listTop, tracksNodeModules } from './sdd-config.mjs'
 
 /**
@@ -424,10 +424,6 @@ export function oneLine(s) {
  * @returns {Promise<number>} the exit status
  */
 async function main(argv) {
-  if (process.platform === 'win32') {
-    // Without it, git.exe is looked for in the current folder before PATH.
-    process.env.NoDefaultCurrentDirectoryInExePath = '1'
-  }
   for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
     process.on(signal, () => {
       signalled ||= constants.signals[signal]
@@ -446,6 +442,7 @@ async function main(argv) {
   let scratch = ''
   try {
     const opts = parse(argv)
+    gitFromPathOnly()
     scratch = scratchFolder('sdd-check-')
     const ok = await check(opts, scratch)
     if (signalled === 0) {
