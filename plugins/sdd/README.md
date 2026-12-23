@@ -204,7 +204,8 @@ from it, so a repository that deploys from this `package.json` should check the 
 
 Options: `--openspec-version <x.y.z>` (default `1.14.1`), `--host github|azure-devops`,
 `--no-ci`, `--no-install`. Without `--host`, the host is `package.json`'s `sdd.host`, else read
-from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else GitHub.
+from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else GitHub;
+when origin can't be read, it stops and asks for `--host`.
 `sdd.host` is written for an Azure DevOps repository and for any `--host` given, so a later run
 keeps it; a `--host` that contradicts it fails: change the setting first. A repository set up
 before, now with an Azure Repos origin, is moved to Azure DevOps with a warning, or refused while
@@ -378,6 +379,17 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.14
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
+
+- **A git that Node can't start is no longer read as "no origin remote".** On Windows, when the
+  only `git` on `PATH` is a shell script, `/sdd:init` set an Azure DevOps repository up for
+  GitHub. It now stops, changes nothing, and asks for `--host`.
+- **`setup.sh` names the active changes it could read,** also when another one (a folder whose
+  name isn't a valid change name, say) made the list fail.
 
 ## Upgrading to 0.5.13
 
@@ -972,4 +984,5 @@ makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macO
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
 there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
-`installed`, `archive`, `verify`, `azure-pr-merge` and `azure-pr-find`.
+`installed`, `archive`, `verify`, `old-node`, `azure-pr-merge` and `azure-pr-find`. `old-node`
+also runs there on a real Node 20, which the scripts refuse.

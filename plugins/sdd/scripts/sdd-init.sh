@@ -7,7 +7,8 @@
 #
 # The host decides which CI template is installed. Without --host it is package.json's
 # `sdd.host`, else azure-devops when the `origin` remote is an Azure Repos URL (read by the same
-# parser /sdd:archive-pr uses, sdd-azure.mjs remote), else github. An Azure DevOps host, and any
+# parser /sdd:archive-pr uses, sdd-azure.mjs remote), else github; when origin can't be read, it
+# stops and asks for --host. An Azure DevOps host, and any
 # host given with --host, is recorded as `"sdd": { "host": ... }` in package.json, so later
 # runs and /sdd:archive-pr agree on it. A --host that contradicts package.json fails: change
 # the setting first.
@@ -64,6 +65,9 @@
 # Exit status: 0 done, 1 failed, 2 usage error.
 
 set -euo pipefail
+# Set only by the installed scripts' own starters: here it would make sdd-archive.mjs run when it
+# is only imported.
+unset SDD_ARCHIVE_EXIT_BASE
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_DIR="$(dirname "$SCRIPT_DIR")"

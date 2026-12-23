@@ -477,7 +477,7 @@ pass "verify prints only the notes of a gate that passes"
 
 # The scratch folder goes where TMPDIR says, also a relative one from another folder.
 mkdir -p "$TMP_ROOT/elsewhere/rel"
-(cd "$TMP_ROOT/elsewhere" && expect_exit 0 env TMPDIR=rel STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD)
+(cd "$TMP_ROOT/elsewhere" && expect_exit 0 env TMPDIR=rel STUB_DATE=2026-09-09 bash "$rg/scripts/sdd/sdd-archive.sh" verify -C "$rg" --base "$gbase" --result HEAD) || exit 1
 [ -z "$(ls -A "$TMP_ROOT/elsewhere/rel")" ] || fail "a scratch folder left behind in a relative TMPDIR"
 pass "verify works with a relative TMPDIR"
 
@@ -560,7 +560,7 @@ qbase="$(git -C "$rq" rev-parse HEAD)"
 STUB_DATE=2026-05-06 bash "$rq/scripts/sdd/sdd-archive.sh" run -C "$rq" >/dev/null
 git -C "$rq" add -A && git -C "$rq" commit -q -m archive
 cp "$rq/.git/index" "$TMP_ROOT/user-index" && cp "$TMP_ROOT/user-index" "$TMP_ROOT/user-index.before"
-(cd "$TMP_ROOT" && expect_exit 0 env STUB_DATE=2026-05-06 GIT_INDEX_FILE="$TMP_ROOT/user-index" bash "$rq/scripts/sdd/sdd-archive.sh" verify -C "$rq" --base "$qbase" --result HEAD)
+(cd "$TMP_ROOT" && expect_exit 0 env STUB_DATE=2026-05-06 GIT_INDEX_FILE="$TMP_ROOT/user-index" bash "$rq/scripts/sdd/sdd-archive.sh" verify -C "$rq" --base "$qbase" --result HEAD) || exit 1
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'archive-mechanical: success' ] || { cat "$TMP_ROOT/out"; fail "verify in a path with a quote"; }
 ! find "$TMP_ROOT" -name pwned | grep -q . || fail "a quote in the repository's path ran as code in reproduce's cleanup"
 [ "$(git -C "$rq" worktree list | wc -l | tr -d ' ')" = 1 ] || { git -C "$rq" worktree list; fail "reproduce's checkout left behind in a path with a quote"; }

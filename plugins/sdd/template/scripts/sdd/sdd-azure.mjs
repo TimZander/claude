@@ -83,8 +83,9 @@
 //       completes, including anything that changed after these reads. Settings come from this
 //       checkout's package.json (sdd-config.mjs), never a PR's.
 //
-// Exit status: 0 done, 1 refused or not met, 2 usage error, 3 bad input, or (remote) a Node.js on
-// Windows that sdd refuses (gitFromPathOnly in sdd-archive.mjs), 4 wait (pr).
+// Exit status: 0 done, 1 refused or not met, 2 usage error, 3 bad input, or (remote) no git
+// that starts, or a Node.js on Windows that sdd refuses (gitFromPathOnly in sdd-archive.mjs),
+// 4 wait (pr).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -751,8 +752,12 @@ function main(args, io) {
       for (const args of [['remote', 'get-url', 'origin'], ['config', '--get', 'remote.origin.url']]) {
         try {
           urls.push(execFileSync('git', args, { cwd: io.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))
-        } catch {
-          // no such remote, or no such setting
+        } catch (error) {
+          // With an exit status, git ran: no such remote, or no such setting.
+          const { status, message } = /** @type {Error & { status?: number | null }} */ (error)
+          if (typeof status !== 'number') {
+            throw new InputError(`cannot run git, so origin is unknown: ${message}`)
+          }
         }
       }
       if (urls.length === 0) {
@@ -928,8 +933,8 @@ function main(args, io) {
 }
 
 /**
- * The command line: its exit status, with bad input or a refused Node.js (exit 3) reported on
- * io.err. io.cwd is where `remote` asks git for origin, io.root the checkout whose package.json
+ * The command line: its exit status, with bad input, a git that doesn't start or a refused
+ * Node.js (exit 3) reported on io.err. io.cwd is where `remote` asks git for origin, io.root the checkout whose package.json
  * `complete-body` reads (both default to this process's).
  * @param {string[]} args
  * @param {Io} [io]

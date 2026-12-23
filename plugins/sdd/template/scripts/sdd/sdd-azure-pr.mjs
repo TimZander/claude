@@ -496,7 +496,7 @@ async function prepare(opts, tmp) {
   }
   const origin = helper(['remote'], root)
   if (origin.status !== 0) {
-    throw new Ended('failed', origin.out)
+    throw origin.out.length > 0 ? new Ended('failed', origin.out) : helperFailure('remote', origin)
   }
   return { root, tmp, az, remote: JSON.parse(origin.out[0]), opts }
 }

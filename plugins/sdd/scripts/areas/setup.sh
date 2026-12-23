@@ -147,6 +147,15 @@ printf '\nADR detail: learning\n' >> "$r6/CLAUDE.md"
 out="$(ss)"
 printf '%s\n' "$out" | grep -q 'active change(s) on this branch: pending-one' || { echo "$out"; fail "active change not reported"; }
 printf '%s\n' "$out" | grep -q 'learning mode is on' || { echo "$out"; fail "learning mode not reported"; }
+# One it can't read doesn't hide the others.
+mkdir -p "$r6/openspec/changes/Bad Name"
+echo x > "$r6/openspec/changes/Bad Name/proposal.md"
+out="$(ss)"
+printf '%s\n' "$out" | grep -qx 'sdd: active change(s) on this branch: pending-one\.' || { echo "$out"; fail "the change beside an invalid name not reported"; }
+printf '%s\n' "$out" | grep -q '^sdd: warning: not every active change could be read' || { echo "$out"; fail "an invalid change name not warned about"; }
+printf '%s\n' "$out" | grep -qx '  | sdd-archive: not a valid change name: Bad Name' || { echo "$out"; fail "the invalid change name not given as the reason"; }
+printf '%s\n' "$out" | grep -qx '  | pending-one' && { echo "$out"; fail "a change quoted as part of the error"; }
+rm -r "$r6/openspec/changes/Bad Name"
 rm "$r6/.claude/sdd-workflow.md"
 out="$(ss)"
 printf '%s\n' "$out" | grep -q "isn't set up for spec-driven development; ask the owner" || { echo "$out"; fail "unset-up repo not reported"; }

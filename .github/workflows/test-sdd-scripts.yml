@@ -81,6 +81,8 @@ jobs:
         with:
           node-version: 20
       - name: Smoke test
+        env:
+          SDD_TEST_REAL_OLD_NODE: 1 # fail, not pretend, when this isn't a Node.js they refuse
         run: bash plugins/sdd/scripts/test_sdd.sh old-node
 
   list:
