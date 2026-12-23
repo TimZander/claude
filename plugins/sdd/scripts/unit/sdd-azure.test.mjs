@@ -116,6 +116,23 @@ test('run_remoteWithoutArgumentOrOrigin_refused', t => {
   assert.ok(has(c.out, 'no origin remote'), c.all().join('\n'))
 })
 
+test('run_remoteWithNoGitThatStarts_badInput', t => {
+  // Arrange
+  const EXIT_BAD_INPUT = 3
+  const c = captured('', { cwd: remoteRepo(t, [['remote', 'add', 'origin', ORIGIN]]) })
+  const path = process.env.PATH
+  t.after(() => { process.env.PATH = path })
+  process.env.PATH = tempDir(t)
+
+  // Act
+  const code = run(['remote'], c.io)
+
+  // Assert
+  assert.equal(code, EXIT_BAD_INPUT, c.all().join('\n'))
+  assert.ok(has(c.err, 'cannot run git, so origin is unknown'), c.all().join('\n'))
+  assert.deepEqual(c.out, [])
+})
+
 // With no argument: origin as git uses it, then as configured (an insteadOf rewrites the first).
 for (const [what, commands] of [
   ['origin', [['remote', 'add', 'origin', ORIGIN]]],

@@ -76,7 +76,7 @@ test('gitFromPathOnly_EveryScriptThatStartsGit_CallsIt', () => {
   const expected = ['check-specs.mjs', 'sdd-archive.mjs', 'sdd-azure-pr.mjs', 'sdd-azure.mjs', 'sdd-specs.mjs']
   const sources = readdirSync(SCRIPTS).filter(x => x.endsWith('.mjs')).map(x => ({ name: x, code: readFileSync(join(SCRIPTS, x), 'utf8') }))
   // Act
-  const starters = sources.filter(x => /\(\s*(['"`])git(\.exe)?\1\s*[,)]|=\s*(['"`])git(\.exe)?\3/.test(x.code))
+  const starters = sources.filter(x => /\(\s*(['"`])git(\.exe)?\1\s*[,)]|=\s*(['"`])git(\.exe)?\3|\bexec(Sync)?\(\s*['"`]git\b/.test(x.code))
   // Assert
   assert.deepEqual(starters.map(x => x.name).sort(), expected)
   assert.deepEqual(starters.filter(x => !/^ +gitFromPathOnly\(\)$/m.test(x.code)).map(x => x.name), [])

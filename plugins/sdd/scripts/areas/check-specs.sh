@@ -148,12 +148,12 @@ add_change "$rc" a-change
 git -C "$rc" add -A && git -C "$rc" commit -q -m change
 # Run by node directly, as sdd's docs say, from a folder inside the repository. Telemetry is off
 # whatever the environment says (the stub fails when it is on).
-(cd "$rc/openspec" && expect_exit 0 env OPENSPEC_TELEMETRY=1 node "$MJS")
+(cd "$rc/openspec" && expect_exit 0 env OPENSPEC_TELEMETRY=1 node "$MJS") || exit 1
 ends "the .mjs itself" 'spec-validate: success' 'archived-specs: success' 'base-pins: success' 'spec-checks: success'
 expect_exit 0 node "$MJS" -C "$(node_path "$rc/openspec")" --worktree
 ends "--worktree from a subfolder" 'archived-specs: success' 'spec-checks: success'
 if command -v npm >/dev/null 2>&1; then
-    (cd "$rc" && expect_exit 0 npm run spec:check -- --worktree)
+    (cd "$rc" && expect_exit 0 npm run spec:check -- --worktree) || exit 1
     grep -qx 'spec-checks: success' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "npm run spec:check"; }
 else
     echo "skip: npm run spec:check: no npm"
@@ -418,7 +418,7 @@ pass "check-specs explains what it can't do, in git's words, and ends with a ver
 # --- how it is started -----------------------------------------------------------------------------
 expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$BASH" "$CS" -C "$rc"
 ends "no node" '- reason: node is not installed' 'spec-checks: failure'
-(cd "$rc/scripts/sdd" && expect_exit 0 bash check-specs.sh --no-archive)
+(cd "$rc/scripts/sdd" && expect_exit 0 bash check-specs.sh --no-archive) || exit 1
 ends "started from its own folder" 'archived-specs: skipped' 'base-pins: skipped' 'spec-checks: success'
 # Node itself failing is never a pass.
 got=0
@@ -429,7 +429,7 @@ if on_windows; then
     expect_exit 0 bash "$(cygpath -w "$CS")" -C "$rc" --no-archive
     # A git.exe in the current folder, here the repository, isn't the git that runs.
     cp "$(cygpath -u "$SYSTEMROOT")/System32/whoami.exe" "$rc/git.exe"
-    (cd "$rc" && expect_exit 0 env -u NoDefaultCurrentDirectoryInExePath node "$MJS")
+    (cd "$rc" && expect_exit 0 env -u NoDefaultCurrentDirectoryInExePath node "$MJS") || exit 1
     rm "$rc/git.exe"
     ends "a git.exe in the current folder" 'archived-specs: success' 'base-pins: success' 'spec-checks: success'
 else

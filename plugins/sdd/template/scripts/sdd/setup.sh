@@ -103,13 +103,16 @@ if [ $installed -eq 1 ]; then
 fi
 
 # 2. State.
-if active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)"; then
-    active="$(printf '%s' "$active" | tr '\n' ' ' | sed 's/ *$//')"
-    [ -z "$active" ] || echo "sdd: active change(s) on this branch: $active."
-else
-    # Run again for the reason, which is kept out of the names above.
-    echo "sdd: warning: it isn't known which changes are active (\`bash scripts/sdd/sdd-archive.sh active\` failed):"
-    quoted_tail "$(bash scripts/sdd/sdd-archive.sh active 2>&1)"
+active_status=0
+active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)" || active_status=$?
+active="$(printf '%s' "$active" | tr '\n' ' ' | sed 's/ *$//')"
+if [ -n "$active" ]; then
+    echo "sdd: active change(s) on this branch: $active."
+fi
+if [ $active_status -ne 0 ]; then
+    # It prints the changes it could read, so there may be more. Run again for the reason alone.
+    echo "sdd: warning: not every active change could be read (\`bash scripts/sdd/sdd-archive.sh active\` failed):"
+    quoted_tail "$(bash scripts/sdd/sdd-archive.sh active 2>&1 >/dev/null)"
 fi
 if grep -qiE '^[^a-z]*ADR detail: *learning' CLAUDE.md 2>/dev/null; then
     echo "sdd: learning mode is on (ADR detail: learning): record decisions in full and add lessons."

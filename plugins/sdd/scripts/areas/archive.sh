@@ -66,10 +66,10 @@ for command in active run; do
     expect_exit 3 env PATH="$TMP_ROOT/no-such-folder" "$BASH" "$A" "$command" -C "$r"
     [ "$(cat "$TMP_ROOT/out")" = 'sdd-archive: node is not installed' ] || { cat "$TMP_ROOT/out"; fail "$command without node"; }
 done
-(cd "$r/scripts/sdd" && expect_exit 0 bash sdd-archive.sh active)
+(cd "$r/scripts/sdd" && expect_exit 0 bash sdd-archive.sh active) || exit 1
 [ "$(tr '\n' ' ' < "$TMP_ROOT/out")" = 'a-first b-second ' ] || { cat "$TMP_ROOT/out"; fail "started from its own folder"; }
 if on_windows; then
-    (cd "$r" && expect_exit 0 bash 'scripts\sdd\sdd-archive.sh' active)
+    (cd "$r" && expect_exit 0 bash 'scripts\sdd\sdd-archive.sh' active) || exit 1
     expect_exit 0 bash "$(cygpath -w "$A")" active -C "$r"
     # A git.exe in the current folder, here the repository, isn't the git that runs.
     git -C "$r" add -A && git -C "$r" commit -q -m state
