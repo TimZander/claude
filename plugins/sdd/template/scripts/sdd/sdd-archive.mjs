@@ -261,15 +261,18 @@ export function cleanEnv() {
 /**
  * Makes Windows find git on PATH only. By default Node first looks for git.exe in the folder git
  * is to run in, so one committed to the repository would run. Every script calls this before its
- * first git. Throws on a Node that would ignore the setting. Elsewhere it does nothing.
- * @param {{ platform: string, node: string, uv: string, env: Record<string, string | undefined> }} [on]
+ * first git. Throws on a Node that would ignore the setting, or whose libuv version can't be
+ * read. Elsewhere it does nothing. It doesn't vet PATH itself: `npm run` puts the repository's
+ * node_modules/.bin first there, and a git.exe in that folder still runs.
+ * @param {{ platform: string, node: string, uv: string | undefined, env: Record<string, string | undefined> }} [on]
  */
 export function gitFromPathOnly({ platform, node, uv, env } = { platform: process.platform, node: process.version, uv: process.versions.uv, env: process.env }) {
   if (platform !== 'win32') {
     return
   }
-  const [major, minor] = uv.split('.').map(Number)
-  if (major < PATH_ONLY_UV[0] || (major === PATH_ONLY_UV[0] && minor < PATH_ONLY_UV[1])) {
+  const [major, minor] = (/^(\d+)\.(\d+)\./.exec(uv ?? '') ?? []).slice(1).map(Number)
+  const honoured = major > PATH_ONLY_UV[0] || (major === PATH_ONLY_UV[0] && minor >= PATH_ONLY_UV[1])
+  if (!honoured) {
     throw new InternalError(`Node.js ${node} on Windows can run a git.exe from the repository instead of the installed git: use Node.js ^22.13.0 || >=23.5.0`)
   }
   env.NoDefaultCurrentDirectoryInExePath = '1'

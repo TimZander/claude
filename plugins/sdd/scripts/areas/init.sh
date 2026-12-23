@@ -183,10 +183,19 @@ node -e '
 # The range sdd wrote before 0.5.13 is updated, once.
 echo '{"name":"x","engines":{"node":"^20.19.0 || ^22.13.0 || >=23.5.0","npm":">=10"}}' > "$rp5/package.json"
 out="$(bash "$INIT" --repo "$rp5" --no-install)"
-printf '%s\n' "$out" | grep -q '^  updated engines.node ' || { echo "$out"; fail "sdd's old engines.node not updated"; }
+printf '%s\n' "$out" | grep -qxF "  updated engines.node to ^22.13.0 || >=23.5.0 (drops Node 20, which sdd's scripts refuse on Windows)" || { echo "$out"; fail "sdd's old engines.node not updated"; }
 printf '%s\n' "$out" | grep -q 'warning: engines.node' && { echo "$out"; fail "sdd's old engines.node warned about"; }
 node -e 'const e = require(process.argv[1] + "/package.json").engines; if (e.node !== "^22.13.0 || >=23.5.0" || e.npm !== ">=10") throw JSON.stringify(e)' "$rp5" || fail "engines after the update"
-bash "$INIT" --repo "$rp5" --no-install | grep -q 'engines.node' && fail "the engines.node update is not idempotent"
+cp "$rp5/package.json" "$TMP_ROOT/updated.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)" || fail "the run after the engines.node update failed"
+printf '%s\n' "$out" | grep -q 'engines.node' && { echo "$out"; fail "engines.node updated twice"; }
+cmp -s "$TMP_ROOT/updated.json" "$rp5/package.json" || fail "the run after the engines.node update changed package.json"
+# A range of the repository's own that only looks like sdd's old one is kept, with a warning.
+own='^20.19.0 || ^22.13.0 || >=23.5.0 || ^18.20.0'
+printf '{"name":"x","engines":{"node":"%s"}}\n' "$own" > "$rp5/package.json"
+out="$(bash "$INIT" --repo "$rp5" --no-install)"
+printf '%s\n' "$out" | grep -qF "warning: engines.node is \"$own\", kept (sdd expects \"^22.13.0 || >=23.5.0\"; OpenSpec's dependencies also support" || { echo "$out"; fail "a range like sdd's old one not warned about"; }
+[ "$(node -p 'require(process.argv[1]).engines.node' "$(node_path "$rp5")/package.json")" = "$own" ] || fail "a range like sdd's old one changed"
 # Other install scripts that run it, and a ./ path, are warned about too; a value that only
 # looks similar, or isn't a string, is left alone and not reported.
 echo '{"name":"x","scripts":{"prepare":"node ./scripts/sdd/setup-agent-skills.mjs","postinstall":"node scripts/sdd/setup-agent-skills.mjs","preinstall":"./my-setup-agent-skills.sh"}}' > "$rp5/package.json"
@@ -397,7 +406,7 @@ out="$(bash "$INIT" --repo "$ro2" --no-install)"
 printf '%s\n' "$out" | grep -q 'older than 2.30' && { echo "$out"; fail "a current git warned about"; }
 if PATH=/usr/bin:/bin command -v git >/dev/null && ! PATH=/usr/bin:/bin command -v node >/dev/null; then
     expect_exit 1 env PATH=/usr/bin:/bin bash "$INIT" --repo "$ro2" --no-install
-    grep -qF 'node (^22.13.0 || >=23.5.0) is required' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no node not reported with the range"; }
+    grep -qF 'node (^22.13.0 || >=23.5.0) is required: OpenSpec and sdd' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "no node not reported with the range"; }
     pass "init warns about a git older than 2.30, and names the Node range when there is no node"
 else
     pass "init warns about a git older than 2.30 (no PATH without node here to try the other)"

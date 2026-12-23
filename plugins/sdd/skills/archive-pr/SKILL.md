@@ -77,8 +77,9 @@ If the command fails, the settings are invalid: report its message and don't mer
    `bash scripts/sdd/sdd-azure-pr.sh find --default '<default>'` lists them (`pr=<id>`, or
    `pr=none`).
 3. From a clean tree on the updated default branch, run
-   `bash scripts/sdd/sdd-archive.sh active`. If it prints nothing, there's nothing to archive:
-   say so and stop.
+   `bash scripts/sdd/sdd-archive.sh active`. If it exits 0 and prints nothing, there's nothing to
+   archive: say so and stop. If it exits with anything else, it couldn't tell: report its error
+   and stop.
 
 ## Step 2: Archive and open the PR
 

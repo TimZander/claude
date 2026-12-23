@@ -382,17 +382,27 @@ it, so sdd doesn't ship one.
 ## Upgrading to 0.5.13
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
-It updates `scripts/sdd/`, `engines.node` in `package.json` and `.claude/sdd-version`. What changes:
+It updates `scripts/sdd/`, `engines.node` in `package.json` and `package-lock.json`, and
+`.claude/sdd-version`. What changes:
 
 - **sdd no longer supports Node 20.** `engines.node` is now `^22.13.0 || >=23.5.0`. `/sdd:init`
-  updates the range sdd wrote, and keeps one of your own with a warning. If your repository's own
-  code still runs on Node 20, note that this field describes the whole repository. Node 20 has had
-  no security fixes since April 2026.
+  updates the range sdd wrote, and keeps one of your own with a warning. Node 20 has had no
+  security fixes since April 2026.
+- **Check what else reads `engines.node` before you merge:** it describes the whole repository, not
+  only sdd. With npm's `engine-strict` setting, `npm ci` fails on Node 20 on every system once the
+  range is updated; without it, npm only warns. Some hosting services pick their Node version
+  from this field.
 - **On Windows, sdd's scripts refuse Node 20.** They start git by name, and tell Windows not to look
   for it in the current folder. Node 20 ignores that, so a `git.exe` committed to the repository
   ran in place of the installed git. `sdd-archive`, `check-specs`, `sdd-specs`, `sdd-azure` and
   `sdd-azure-pr` now stop before they run git, and name the versions to use. On macOS and Linux
   the scripts still run on Node 20.
+- **`/sdd:init` checks its own Node first.** It changes nothing on one the scripts refuse, and warns
+  on one that is only outside the range. It also stops, instead of assuming GitHub, when it
+  can't tell which host the origin remote is on.
+- **`setup.sh` says when it can't tell which changes are active,** and why. It used to say nothing.
+- **Not covered:** `npm run` puts the repository's `node_modules/.bin` first on `PATH`, so a
+  `git.exe` in that folder still runs, on any Node version.
 
 ## Upgrading to 0.5.12
 
@@ -620,8 +630,8 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes:
 - **Smaller differences.** A usage error prints a short usage text, and an empty `-C ''` is one. An
   invalid change name with characters beyond printable ASCII is shown as JSON (`"日"`, `"a\nb"`).
   The git and OpenSpec processes it starts don't get `GITHUB_TOKEN` or `GH_TOKEN`, and don't
-  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` never run
-  a `git.exe` from the current folder.
+  download LFS files. On Windows, `sdd-archive.mjs`, `sdd-specs.mjs` and `sdd-azure.mjs` don't run
+  a `git.exe` from the current folder, except on Node 20 (fixed in 0.5.13).
 
 ## Upgrading to 0.5.2
 

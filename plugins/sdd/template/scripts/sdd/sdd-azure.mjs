@@ -83,7 +83,8 @@
 //       completes, including anything that changed after these reads. Settings come from this
 //       checkout's package.json (sdd-config.mjs), never a PR's.
 //
-// Exit status: 0 done, 1 refused or not met, 2 usage error, 3 bad input, 4 wait (pr).
+// Exit status: 0 done, 1 refused or not met, 2 usage error, 3 bad input, or (remote) a Node.js on
+// Windows that sdd refuses (gitFromPathOnly in sdd-archive.mjs), 4 wait (pr).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -744,6 +745,7 @@ function main(args, io) {
     /** @type {string[]} */
     let urls = rest.length === 1 ? [rest[0]] : []
     if (rest.length === 0) {
+      gitFromPathOnly()
       // The URL git uses (insteadOf applied), then the one configured: either may be the
       // Azure Repos URL when an alias or a mirror rewrites it.
       for (const args of [['remote', 'get-url', 'origin'], ['config', '--get', 'remote.origin.url']]) {
@@ -926,16 +928,15 @@ function main(args, io) {
 }
 
 /**
- * The command line: its exit status, with bad input (exit 3) reported on io.err. io.cwd is where
- * `remote` asks git for origin, io.root the checkout whose package.json `complete-body` reads
- * (both default to this process's).
+ * The command line: its exit status, with bad input or a refused Node.js (exit 3) reported on
+ * io.err. io.cwd is where `remote` asks git for origin, io.root the checkout whose package.json
+ * `complete-body` reads (both default to this process's).
  * @param {string[]} args
  * @param {Io} [io]
  * @returns {number}
  */
 export function run(args, io = processIo()) {
   try {
-    gitFromPathOnly()
     return main(args, io)
   } catch (error) {
     io.err(`sdd-azure: ${error instanceof Error ? error.message : error}`)

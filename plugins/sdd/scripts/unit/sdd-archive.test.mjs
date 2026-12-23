@@ -33,14 +33,15 @@ function failing(code, failures) {
 }
 
 test('gitFromPathOnly_WindowsNodeThatIgnoresTheSetting_Throws', () => {
-  // Arrange: Node 20's last libuv, and the last one without the setting
-  const tooOld = ['0.10.48', '1.9.1', '1.46.0', '1.47.0']
+  // Arrange: Node 20's libuv, the last without the setting, two that compare wrongly as text or by
+  // minor alone, and versions that can't be read, which count as too old
+  const tooOld = ['1.46.0', '1.47.0', '1.9.1', '0.100.0', 'v1.48.0', '1.48', 'abc', '', undefined]
   for (const uv of tooOld) {
     /** @type {Record<string, string | undefined>} */
     const env = {}
     // Act and assert
-    assert.throws(() => gitFromPathOnly({ platform: 'win32', node: 'v20.20.2', uv, env }), /Node\.js v20\.20\.2 on Windows .* use Node\.js \^22\.13\.0/, uv)
-    assert.deepEqual(env, {}, uv)
+    assert.throws(() => gitFromPathOnly({ platform: 'win32', node: 'v20.20.2', uv, env }), /Node\.js v20\.20\.2 on Windows .* use Node\.js \^22\.13\.0 \|\| >=23\.5\.0$/, String(uv))
+    assert.deepEqual(env, {}, String(uv))
   }
 })
 
@@ -69,12 +70,13 @@ test('gitFromPathOnly_OtherPlatformsWithAnOldNode_DoesNothing', () => {
   }
 })
 
+// Only that a new script isn't forgotten: the smoke test's area old-node runs each of these.
 test('gitFromPathOnly_EveryScriptThatStartsGit_CallsIt', () => {
   // Arrange
   const expected = ['check-specs.mjs', 'sdd-archive.mjs', 'sdd-azure-pr.mjs', 'sdd-azure.mjs', 'sdd-specs.mjs']
   const sources = readdirSync(SCRIPTS).filter(x => x.endsWith('.mjs')).map(x => ({ name: x, code: readFileSync(join(SCRIPTS, x), 'utf8') }))
   // Act
-  const starters = sources.filter(x => /\(\s*'git'\s*,/.test(x.code))
+  const starters = sources.filter(x => /\(\s*(['"`])git(\.exe)?\1\s*[,)]|=\s*(['"`])git(\.exe)?\3/.test(x.code))
   // Assert
   assert.deepEqual(starters.map(x => x.name).sort(), expected)
   assert.deepEqual(starters.filter(x => !/^ +gitFromPathOnly\(\)$/m.test(x.code)).map(x => x.name), [])
