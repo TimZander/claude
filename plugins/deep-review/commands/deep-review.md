@@ -63,7 +63,6 @@ Add a **🎯 Context** line at the very top of your output (before ⚖️ Verdic
 
 **The line is not conditional on the user having passed arguments.** Step 1c resolves a story on a bare `/deep-review` too, and other steps are told to disclose things there — a story found by inference, a story that could not be fetched, a skipped Step 2 fan-out. The line is always present: Step 1b's review mode is stated there on every review, alongside a resolved story, a refused reference, an unreadable PR body, a skipped Step 2 or "no story found" — all things other steps require you to state there. When evaluating Feature Fitness (Step 4), cross-reference the requirements from the context to verify the implementation addresses what was asked for — flag any gaps or scope drift.
 
-<!-- Keep in sync with standards/CLAUDE.md "Code Review Standards" -->
 **Non-negotiable principles:**
 - Assume there are bugs until you have proven otherwise by reading every line.
 - Absence is a defect. Missing error handling, missing tests, missing edge cases, missing logging — all are findings.

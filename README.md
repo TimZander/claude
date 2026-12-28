@@ -57,6 +57,12 @@ Re-run after pulling updates to pick up new hooks, standards or permission rules
    - On Windows PowerShell the file must be UTF-8; setup refuses to rewrite a file in another encoding rather than altering your text.
 3. **Team settings** — Merges `standards/settings.json` into `~/.claude/settings.json`: `ask` rules that prompt even in auto mode (force pushes, `--amend`, flags that write files or print credentials, `az`/`gh` forms that can name another host), and `attribution` turned off for commits and PRs. The team file pre-approves no commands; the team recommends auto mode, where a classifier judges each call. Your own entries are kept, except an `allow` entry with exactly the text of one the team withdrew (`standards/withdrawn-allow.json`), which is removed. To keep such an entry as your own rule, write it in another form, e.g. `Bash(git log *)` instead of `Bash(git log:*)`. Only `~/.claude/settings.json` is cleaned: the same grant in a project's `.claude/settings.json` or `.claude/settings.local.json` stays until you remove it.
 
+### Working with the permission rules
+
+- **`ask` rules prompt in auto and default modes**, even when a skill or your own settings pre-approve the command, and in `dontAsk` mode they deny. You cannot opt out of them personally; the next sync re-adds them.
+- **Every Azure DevOps CLI command asks, reads included.** Without `--org`, `az` picks the organization from the repo's git remotes and sends your credential to that host, unless you pass `--detect false`. Read Azure DevOps through the ADO MCP tools instead. When you do run `az`, pass `--detect false` and leave out `--org`, so it uses only your configured default, which setup sets to the team's organization when you have none.
+- **If you don't use auto mode**, pre-approve the reads you want in your own settings, as a specific subcommand such as `Bash(git log *)`. Never pre-approve a bare `git`, `gh` or `az`, `gh api`, or `git config` without `--get`.
+
 ### Per-repo opt-out
 
 The `pre-push` hook applies globally to all repos on your machine. To allow pushing to `main` in a specific repo (e.g., personal projects), create a `.allow-push-main` file in that repo's root:

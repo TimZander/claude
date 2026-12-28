@@ -21,6 +21,7 @@ on:
       - "scripts/test_merge_settings.py"
       - "scripts/sync-standards.sh"
       - "scripts/test_sync-standards.sh"
+      - "scripts/test_standards-size.sh"
       - "scripts/Sync-TeamStandards.ps1"
       - "scripts/test-sync-teamstandards.ps1"
       - "scripts/diff-preview.awk"
@@ -65,6 +66,8 @@ jobs:
         run: bash scripts/test_git-hooks.sh
       - name: Team-standards splice test (bash)
         run: bash scripts/test_sync-standards.sh
+      - name: Team-standards size limit
+        run: bash scripts/test_standards-size.sh
       - name: Team-standards splice test (pwsh)
         shell: pwsh
         run: ./scripts/test-sync-teamstandards.ps1
