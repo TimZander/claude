@@ -54,7 +54,7 @@ The installer script does the work; you run it, then report.
    - `removed hooks.SessionStart (scripts/sdd/session-start.sh)`: not a warning, but name it: the
      hook sdd added before 0.5.0 ran the checkout's own script (an `npm ci` and OpenSpec) at
      every session start, including in checkouts of unreviewed branches. The plugin's own hook
-     only reports now, so installing is a person's decision (below).
+     only reports now; `/sdd:setup` or a person installs (below).
    - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
      already in the repository, and only one sdd wrote itself: `openspec` and `spec:validate` from
      before 0.4.7 now run through `scripts/sdd/bash.mjs`, so they work from cmd.exe on Windows,

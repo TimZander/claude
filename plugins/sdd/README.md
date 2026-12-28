@@ -32,14 +32,32 @@ and running `/sdd:init` later removes it again.
 
 ### Installing the pinned OpenSpec CLI
 
-Installing is a person's decision, in each checkout: a person runs the two commands below, or
-asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `scripts/sdd/`
-and any `.npmrc` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
-The one exception is `/sdd:archive-pr`, which installs by itself in a clean checkout of the
-default branch's tip, from that tip's lock, reviewed when it merged. A session never installs
-on its own initiative, and nothing installs at session start, because a session can start in a
-checkout of a branch nobody has reviewed yet (a PR worktree for a review, say), and anything run
-from it would run that branch's code with your credentials.
+Every checkout needs its own install, each new git worktree included. `/sdd:setup` does it, and a
+session may run that without asking, because it goes ahead only when what it would run is the
+default branch's, reviewed when it merged:
+
+- it fetches the default branch from origin, then compares `package.json`, the lock files, `.npmrc`
+  and everything in `scripts/sdd/`, as they are on disk (uncommitted, untracked and ignored files
+  included), with that branch's;
+- it refuses a branch with `node_modules` committed, a symlink or submodule that isn't the same on
+  the default branch, a lock file that installs a folder or file of the repository, npm workspaces,
+  and a checkout that is a submodule;
+- it always installs afresh, since a branch checked out earlier may have written into
+  `node_modules`;
+- the comparison is the plugin's own script, never the checkout's, and when anything differs
+  nothing from the checkout runs.
+
+How many commits the branch has, and what else they change, doesn't matter. A branch cut before the
+default branch changed one of those files is refused until the default branch is merged into it.
+
+When `/sdd:setup` says `left-to-person`, installing is a person's decision: a person runs the two
+commands below, or asks a session to, once they have read the branch's `package.json`,
+`package-lock.json`, `scripts/sdd/` and any `.npmrc` (npm obeys a project `.npmrc`: its registry,
+its `git`, its `script-shell`). `/sdd:archive-pr` also installs by itself in a clean checkout of
+the default branch's tip, from that tip's lock. A session never installs any other way on its own
+initiative, and nothing installs at session start, because a session can start in a checkout of a
+branch nobody has reviewed yet (a PR worktree for a review, say), and anything run from it would
+run that branch's code with your credentials.
 
 ```
 npm ci --ignore-scripts --include=dev
@@ -107,8 +125,9 @@ problems show as `WARNING` lines in `/root/setup-script.log`. The default "Trust
 allows the access it needs. It doesn't install a repository's npm packages (its result is cached
 for the whole environment), and nothing else does at session start, so a cloud session in a
 spec-driven repository starts without OpenSpec: the sdd scripts that need it fail, and
-`/opsx:*` is missing. Once you have read the branch, ask the session to run the
-[install step](#installing-the-pinned-openspec-cli); it never does so on its own initiative.
+`/opsx:*` is missing. The session runs `/sdd:setup` when the work needs it; when that leaves it to
+you, read the branch, then ask the session to run the
+[install step](#installing-the-pinned-openspec-cli).
 Commands generated mid-session (`/opsx:*`) appear only in a new session.
 
 ## Decisions and learning mode
@@ -133,6 +152,7 @@ or ask for it on a single change.
 | `/sdd:spec-review <change>` | After proposing, before any code | Fresh-agent, read-only review of the change's meaning: contradictions, dangling references, untestable or ambiguous requirements, coverage, scope, undecided requirements, and three questions the code would otherwise answer by accident (existing requirements that see the new state, cost on the target device, waits that never answer) |
 | `/sdd:conformance-review <change>` | After `/opsx:apply`, before the PR | Fresh-agent review of the code against the spec: every scenario tested, code does what the spec says and nothing unspecified, plus a mutation spot check on the 3 riskiest scenarios. At most 15 findings, each routed to spec, test or code |
 | `/sdd:spec-fix <change>` | On any finding, UAT remark or bug | Triage, then spec delta → check → commit, then failing test, then code |
+| `/sdd:setup` | When OpenSpec isn't installed in a checkout, such as a new worktree | Installs it and generates `/opsx:*`, by itself when the files that decide what runs are the default branch's; else says what differs and leaves it to a person |
 | `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged without code review once it is shown to be mechanical against the current tip, within the repository's branch protection: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
 
 `/sdd:archive-pr` and `/sdd:conformance-review` find the default branch with the plugin's
@@ -379,6 +399,18 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.15
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `.claude/sdd-workflow.md` and `.claude/sdd-version`. What changes:
+
+- **`/sdd:setup` sets a checkout up without asking, when that is safe.** Until now only
+  `/start-work` did, in a checkout exactly at the default branch's tip; a worktree made another way,
+  or with a commit of its own, had no OpenSpec until a person installed it. The new rule compares
+  the files that decide what runs, not the commit
+  ([above](#installing-the-pinned-openspec-cli)). Anything else is still a person's decision.
+- The session hook's line about a missing install names `/sdd:setup`. The hook still only reports.
 
 ## Upgrading to 0.5.14
 

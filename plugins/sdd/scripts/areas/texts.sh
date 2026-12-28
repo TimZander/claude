@@ -70,7 +70,10 @@ for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-sp
     "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.mjs" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
     grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
 done
-grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-workflow.md" || fail "sdd-workflow.md lost the install rule"
+for t in "**Installing is a person's decision, unless \`/sdd:setup\` makes it.**" 'Never install any other way on' 'When it says `left-to-person`, once a person'; do
+    tr '\r\n' '  ' < "$P/template/.claude/sdd-workflow.md" | sed 's/  */ /g' | grep -qF -- "$t" || fail "sdd-workflow.md lost the install rule: $t"
+done
+grep -qF -- 'Never get past `left-to-person` by yourself' "$P/skills/setup/SKILL.md" || fail "/sdd:setup lost its limit"
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
 
 # Every git call given a revision from a variable ends git's options before it, so a value that
