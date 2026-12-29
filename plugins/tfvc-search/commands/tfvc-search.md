@@ -123,17 +123,18 @@ Then proceed with the REST call. If the user acknowledges they don't have a mirr
 - `changeset` prints one tab-separated line: `id\tauthor\tdate\tcomment`.
 - `changeset-files` prints one tab-separated line per changed item: `changeType\tpath`.
 
-Results go to stdout. `grep` also reports on stderr: the number of files it will search, a progress line every 10 seconds, retries and pauses, and a `Done:` total. Its exit code is 0 when it searched everything, 3 when some files could not be read, and 1 or 2 when it could not run.
+Results go to stdout. `grep` also reports on stderr: the number of files it will search, a progress line every 10 seconds, retries and pauses, and a `Done:` total. Its exit code is 0 when it searched everything, 3 when some files could not be read, and 1 or 2 when it could not run or was stopped by an error. After 1 or 2, any matches already printed are only part of the results: tell the user that the search did not finish, and why.
 
 ## Large searches
 
 Over REST, `grep` downloads every file in scope. With the default `--workers` that was about 70 files a second when measured, so a 20,000-file database took about 5 minutes; it is slower when Azure DevOps throttles. A long silence looks like a hang to the user, so:
 
-- **Narrow first.** Use `--scope` for the kind of object (`Tables`, `Functions`, `Views`) and `--file-glob` for names. Search a whole database only when the question needs it. When you don't know how big a scope is, count it first with `ls --recursive ... | wc -l`, which takes seconds.
+- **Narrow first.** Use `--scope` for the kind of object (`Tables`, `Functions`, `Views`) and `--file-glob` for names. Search a whole database only when the question needs it. When you don't know how big a scope is, count its files first with `ls --recursive ... | grep -vc '/$'`, which takes seconds. If `ls` prints an error, ignore the count.
 - **Before a search of more than about 2,000 files**, say in a short message which scope you are searching, how many files it has and roughly how long it will take.
-- **Run `grep` in the foreground with a Bash `timeout` of 600000**, one search at a time. Don't start it in the background and wait in a `sleep` loop.
+- **Run every command in the foreground with a Bash `timeout` of 600000**, one search at a time. Retries can make even `read` and `ls` outlast the default timeout. Don't start it in the background and wait in a `sleep` loop.
 - **Leave stderr visible.** Don't redirect it to a file or `/dev/null`, and don't pipe `2>&1` into `head`. To keep a long result, redirect stdout only.
-- **If it stops because the search is over `--max-files`**, split it by subfolder and run the parts one after another. Don't raise the limit: the default is what fits in the 10-minute timeout.
+- **If it stops because the search is over `--max-files`**, split it by subfolder and run the parts one after another. If one folder is over the limit by itself, split it with several `--file-glob` values that together cover every name, for example `'dbo.[a-m]*'`, `'dbo.[!a-m]*'` and one for each other schema. Don't raise the limit: the default is about what fits in the 10-minute timeout when Azure DevOps isn't throttling.
+- **If the timeout ends a search**, its results are incomplete. Say so, and split the scope.
 - **If it exits with 3**, tell the user that the results are incomplete, and how many files could not be read.
 - In your answer, say which scope you searched and how many files that was.
 

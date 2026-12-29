@@ -15,6 +15,7 @@ Auth: picks up existing `az` CLI credentials via
 
 import argparse
 import concurrent.futures
+import errno
 import http.client
 import json
 import os
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,6 +49,13 @@ QUEUED_FILES_PER_WORKER = 4
 DEFAULT_MAX_FILES = 30000
 PROGRESS_INTERVAL_SECONDS = 10
 MAX_ATTEMPTS = 3
+# Being told to slow down is not a failure, so throttled requests get more attempts.
+MAX_THROTTLED_ATTEMPTS = 20
+MAX_BACKOFF_SECONDS = 30
+# When this many files in a row fail this way, the server or the network is down.
+MAX_FAILURES_IN_A_ROW = 10
+# On Windows, Ctrl-C is handled only between waits, so long waits are split into steps.
+WAIT_STEP_SECONDS = 0.5
 # Azure DevOps measures usage over 5 minutes, so it has no reason to ask for a longer pause.
 MAX_PAUSE_SECONDS = 300
 # Throttling and gateway errors that a later attempt can clear.
@@ -55,6 +64,8 @@ TRANSIENT_HTTP_CODES = (429, 502, 503, 504)
 TRANSIENT_NETWORK_ERRORS = (
     TimeoutError, socket.timeout, ConnectionError, socket.gaierror, ssl.SSLError, http.client.HTTPException,
 )
+# These arrive as a plain OSError, for example while a VPN reconnects.
+TRANSIENT_ERRNOS = (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH)
 # grep's exit code when some files could not be read.
 EXIT_INCOMPLETE = 3
 
@@ -73,14 +84,17 @@ class SearchStopped(Exception):
 
 
 class RequestGate:
-    """Holds back every worker while Azure DevOps asks for a pause, and releases workers
-    that are waiting when the search stops."""
+    """What parallel workers share: a pause that Azure DevOps asked for, the number of
+    failures in a row, and whether the search is over."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._stopped = threading.Event()
         self._resume_at = 0.0
         self._last_retry_note = None
+        self._failures_in_a_row = 0
+        # Why a worker ended the search, or None.
+        self.failure = None
 
     def wait(self):
         """Return when requests may be sent. Raises SearchStopped once the search is over."""
@@ -89,20 +103,29 @@ class RequestGate:
             if left <= 0:
                 break
             self.sleep(left)
+        self.check()
+
+    def check(self):
         if self._stopped.is_set():
             raise SearchStopped()
 
     def sleep(self, seconds):
-        if self._stopped.wait(seconds):
-            raise SearchStopped()
+        end = time.monotonic() + seconds
+        while True:
+            left = end - time.monotonic()
+            if self._stopped.wait(max(0, min(left, WAIT_STEP_SECONDS))):
+                raise SearchStopped()
+            if left <= WAIT_STEP_SECONDS:
+                return
 
     def pause(self, seconds):
         """Send no request for `seconds`, from any worker."""
         now = time.monotonic()
         with self._lock:
-            already_paused = self._resume_at > now
+            # Workers throttled together ask for nearly the same pause: report it once.
+            is_news = now + seconds > max(self._resume_at, now) + 1
             self._resume_at = max(self._resume_at, now + seconds)
-        if seconds and not already_paused:
+        if is_news:
             _log(f"Azure DevOps asked for a pause: waiting {seconds:.0f}s")
 
     def note_retry(self, message):
@@ -114,12 +137,36 @@ class RequestGate:
             self._last_retry_note = now
         _log(message)
 
-    def stop(self):
+    def answered(self):
+        """The server answered a request, so it is not down."""
+        with self._lock:
+            self._failures_in_a_row = 0
+
+    def failed(self):
+        """Count a file given up on. True once the server or the network must be down."""
+        with self._lock:
+            self._failures_in_a_row += 1
+            return self._failures_in_a_row >= MAX_FAILURES_IN_A_ROW
+
+    def stop(self, failure=None):
+        """End the search. `failure` is the error to report, if there was one."""
+        with self._lock:
+            self.failure = self.failure or failure
         self._stopped.set()
 
 
 # main() gives each command its own gate, so stopping one search can't affect the next.
 _gate = RequestGate()
+
+
+def _wait_for(future, seconds=float("inf")):
+    """Wait until `future` is done or `seconds` have passed, in steps short enough for Ctrl-C."""
+    end = time.monotonic() + seconds
+    while not future.done():
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        concurrent.futures.wait([future], timeout=min(left, WAIT_STEP_SECONDS))
 
 
 def _run_az(command):
@@ -139,7 +186,8 @@ def _run_az(command):
             outcome.set_exception(e)
 
     threading.Thread(target=run, daemon=True).start()
-    return outcome.result(timeout=AZ_TIMEOUT_SECONDS)
+    _wait_for(outcome, AZ_TIMEOUT_SECONDS)
+    return outcome.result(timeout=0)
 
 
 @lru_cache(maxsize=1)
@@ -187,10 +235,17 @@ def _tfvc_changeset_url(org, changeset_id):
     )
 
 
-def _current_token():
-    """Return the cached token. The lock stops parallel workers from each starting `az`."""
+def _current_token(gate):
+    """Return the cached token. The lock stops parallel workers from each starting `az`.
+
+    If `az` fails, the search is over: workers in line for the lock must not start it again."""
     with _token_lock:
-        return get_access_token()
+        gate.check()
+        try:
+            return get_access_token()
+        except SystemExit as e:
+            gate.stop(e.code)
+            raise
 
 
 def _discard_token(token):
@@ -209,15 +264,16 @@ def _retry_after(headers):
         return 0
 
 
-def _is_sign_in_page(resp):
-    """True if Azure DevOps answered rejected credentials with a sign-in page, not a 401."""
+def _sign_in_page(resp):
+    """Describe the answer if it is a sign-in page or another host's page. None if it is content."""
     final = urllib.parse.urlsplit(resp.geturl())
     host = final.hostname or ""
-    return (
-        resp.status == 203
-        or "/_signin" in final.path.lower()
-        or not (host == "dev.azure.com" or host.endswith(".visualstudio.com"))
-    )
+    # Azure DevOps can answer rejected credentials with a 203 and a sign-in page, not a 401.
+    if resp.status == 203 or "/_signin" in final.path.lower():
+        return f"{resp.status}, a sign-in page"
+    if not (host == "dev.azure.com" or host.endswith(".visualstudio.com")):
+        return f"{resp.status}, a page from {host}"
+    return None
 
 
 def _error_body(error):
@@ -229,75 +285,94 @@ def _error_body(error):
         return f"(body not readable: {e!r})"
 
 
+def _end_search(gate, message):
+    gate.stop(message)
+    sys.exit(message)
+
+
 def _ado_request(url, accept, *, fatal=True):
     """GET a TFVC URL. Returns response bytes on success, or None on error when fatal=False.
     When fatal=True (default), exits the process on any HTTP/network error.
 
     Throttling, gateway errors, timeouts and dropped connections are retried. Rejected
     credentials get one new token, because a long search can outlive the token it started
-    with. If that is rejected too, the process exits even when fatal=False: no other file
-    could be read either."""
+    with. The process exits even when fatal=False if the credentials are rejected again, or
+    if many files in a row fail: no other file could be read either."""
     gate = _gate
-    rejected_token = None
-    attempt = 1
+    renewed = False
+    attempts = 0
+    throttled = 0
     while True:
+        token = _current_token(gate)
         gate.wait()
-        token = _current_token()
-        if token == rejected_token:
-            sys.exit("Error: Azure DevOps rejected the credentials (401), and 'az' has no newer token. Run 'az login'.")
         req = urllib.request.Request(
             url,
             headers={
-                "Authorization": f"Bearer {token}",
                 "Accept": accept,
                 # Ask for a 401 instead of a redirect to a sign-in page.
                 "X-TFS-FedAuthRedirect": "Suppress",
             },
         )
-        unauthorized = False
+        # Not sent on after a redirect, which could lead to another host.
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+        rejected = None
+        code = None
         try:
             with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
                 content = resp.read()
                 # Azure DevOps also sends Retry-After on successes, before it starts refusing.
                 pause = _retry_after(resp.headers)
-                if not _is_sign_in_page(resp):
+                rejected = _sign_in_page(resp)
+                if rejected is None:
                     gate.pause(pause)
+                    gate.answered()
                     return content
-                unauthorized = True
         except urllib.error.HTTPError as e:
-            unauthorized = e.code == 401
-            retryable = e.code in TRANSIENT_HTTP_CODES
+            code = e.code
             pause = _retry_after(e.headers)
-            reason = f"{e.code} {e.reason}"
+            reason = f"{code} {e.reason}"
+            retryable = code in TRANSIENT_HTTP_CODES
             msg = f"Error: TFVC API call failed: {reason}\nURL: {url}\nResponse: {_error_body(e)}"
+            if code == 401:
+                rejected = reason
             e.close()
         except (OSError, http.client.HTTPException) as e:
             # URLError wraps connection failures; a timeout or dropped connection while
             # reading the body arrives unwrapped.
             reason = e.reason if isinstance(e, urllib.error.URLError) else e
             retryable = (
-                isinstance(reason, TRANSIENT_NETWORK_ERRORS)
-                and not isinstance(reason, ssl.SSLCertVerificationError)
-            )
+                isinstance(reason, TRANSIENT_NETWORK_ERRORS) or getattr(reason, "errno", None) in TRANSIENT_ERRNOS
+            ) and not isinstance(reason, ssl.SSLCertVerificationError)
             pause = 0
             msg = f"Error: TFVC API call failed to reach server: {reason!r}\nURL: {url}"
-        if unauthorized:
-            if rejected_token is not None:
-                sys.exit("Error: Azure DevOps rejected the credentials (401), also with a new token. Run 'az login'.")
-            rejected_token = token
+        gate.pause(pause)
+        if rejected:
+            if renewed:
+                _end_search(gate, f"Error: Azure DevOps rejected the credentials twice ({rejected}). Run 'az login'.")
+            renewed = True
             _discard_token(token)
             continue
-        if not retryable or attempt == MAX_ATTEMPTS:
+        if not retryable:
+            break
+        if code == 429 or pause:
+            throttled += 1
+            tries, limit = throttled, MAX_THROTTLED_ATTEMPTS
+        else:
+            attempts += 1
+            tries, limit = attempts, MAX_ATTEMPTS
+        if tries == limit:
             break
         gate.note_retry(f"Retrying after a failed request ({reason})")
-        if pause:
-            gate.pause(pause)
-        else:
-            gate.sleep(2 ** (attempt - 1))
-        attempt += 1
+        if not pause:
+            gate.sleep(min(2 ** (tries - 1), MAX_BACKOFF_SECONDS))
     if fatal:
         sys.exit(msg)
     _log(msg)
+    # A 403 or 404 is about one file. Anything else can be the server or the network.
+    if code is not None and code < 500 and code != 429:
+        gate.answered()
+    elif gate.failed():
+        _end_search(gate, f"Error: {MAX_FAILURES_IN_A_ROW} files in a row could not be read, so the search stopped.")
     return None
 
 
@@ -396,11 +471,16 @@ def cmd_grep(args):
     with _Progress() as progress:
         try:
             paths, load = _mirror_source(args, progress) or _rest_source(args)
-            progress.total = len(paths)
+            progress.start_search(len(paths))
             for path, content in _load_in_order(paths, load, args.workers):
                 progress.record(None if content is None else _emit_matches(path, content, pattern))
+        except (SearchStopped, SystemExit) as e:
+            if progress.done:
+                _log(f"Warning: stopped after {progress.done} of {progress.total} files, so these results are incomplete")
+            # A worker can be released before the one that failed is reached in file order.
+            sys.exit(_gate.failure if isinstance(e, SearchStopped) else e.code)
         finally:
-            # Workers still waiting to retry would otherwise keep the process alive.
+            # Workers still waiting to retry would otherwise keep going.
             _gate.stop()
     progress.finish()
     if progress.unreadable:
@@ -466,7 +546,7 @@ def _rest_source(args):
         sys.exit(
             f"Error: this search would download {downloads} files, over the limit of {args.max_files}. "
             "Nothing was searched.\n"
-            "Hint: narrow --scope or --file-glob, search one subfolder at a time, or raise --max-files."
+            "Hint: narrow --scope or --file-glob, or search one subfolder at a time."
         )
     _log(f"Searching {len(local_files)} files, {args.workers} at a time ...")
 
@@ -486,9 +566,11 @@ class _Progress:
     def __init__(self):
         self.total = None
         self.done = 0
+        self.searched = 0
         self.matches = 0
         self.unreadable = 0
         self._start = time.monotonic()
+        self._search_start = self._start
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._report_until_stopped, daemon=True)
 
@@ -500,12 +582,17 @@ class _Progress:
         self._stopped.set()
         self._thread.join()
 
+    def start_search(self, total):
+        self._search_start = time.monotonic()
+        self.total = total
+
     def record(self, match_count):
         """Count one finished file. `match_count` is None if it could not be read."""
         self.done += 1
         if match_count is None:
             self.unreadable += 1
         else:
+            self.searched += 1
             self.matches += match_count
 
     def status(self):
@@ -513,12 +600,17 @@ class _Progress:
         if self.total is None:
             return f"Progress: still listing files, {elapsed:.0f}s elapsed"
         done = self.done
-        left = f", about {elapsed / done * (self.total - done):.0f}s left" if done else ""
-        return f"Progress: {done}/{self.total} files, {self.matches} matching lines, {elapsed:.0f}s elapsed{left}"
+        per_file = (time.monotonic() - self._search_start) / done if done else 0
+        left = f", about {per_file * (self.total - done):.0f}s left" if done else ""
+        unreadable = f", {self.unreadable} unreadable" if self.unreadable else ""
+        return (
+            f"Progress: {done}/{self.total} files, {self.matches} matching lines{unreadable}, "
+            f"{elapsed:.0f}s elapsed{left}"
+        )
 
     def finish(self):
         elapsed = time.monotonic() - self._start
-        _log(f"Done: {self.done} files, {self.matches} matching lines, {elapsed:.0f}s")
+        _log(f"Done: {self.searched} files, {self.matches} matching lines, {elapsed:.0f}s")
         if self.unreadable:
             _log(f"Warning: {self.unreadable} files or folders could not be read, so these results are incomplete")
 
@@ -544,6 +636,7 @@ def _load_in_order(paths, load, workers):
             if not pending:
                 return
             path, future = pending.popleft()
+            _wait_for(future)
             yield path, future.result()
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
@@ -602,6 +695,12 @@ def _worker_count(value):
     return int(value)
 
 
+def _file_limit(value):
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return int(value)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="tfvc-search",
@@ -629,7 +728,7 @@ def build_parser():
     p_grep.add_argument("--pattern", required=True, help="Python regex to search for")
     p_grep.add_argument("--file-glob", help="Filter filenames by glob (e.g. '*.sql')")
     p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help=f"Files to fetch at once over REST, 1-{MAX_WORKERS} (default: %(default)s)")
-    p_grep.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
+    p_grep.add_argument("--max-files", type=_file_limit, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
     p_grep.set_defaults(func=cmd_grep)
 
     p_read = sub.add_parser("read", help="Read content of a single TFVC item")
@@ -731,11 +830,44 @@ def main(argv=None):
     args.func(args)
 
 
+def run_process():
+    """Run main() and end the process at once.
+
+    A normal exit waits for every worker, so an error could be followed by a minute of
+    silence while downloads in progress, or a hung `az`, finish."""
+    # A piped stdout on Windows uses the system code page, and one character outside it
+    # would end the whole search with a UnicodeEncodeError. It also turns \n into \r\n.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    code = 1
+    try:
+        main()
+        sys.stdout.flush()
+        code = 0
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            _log(e.code)
+        else:
+            code = e.code or 0
+    except KeyboardInterrupt:
+        _log("Stopped by the user")
+        code = 130
+    except OSError as e:
+        # `| head` closes the pipe early. Windows reports that as EINVAL.
+        if e.errno not in (errno.EPIPE, errno.EINVAL):
+            traceback.print_exc()
+        else:
+            _log("Stopped: the program reading the output closed it")
+    except Exception:
+        traceback.print_exc()
+    try:
+        sys.stdout.flush()
+    except OSError:
+        pass
+    os._exit(code)
+
+
 if __name__ == "__main__":
     if sys.version_info < (3, 9):
         sys.exit("Error: tfvc-search needs Python 3.9 or later.")
-    # A piped stdout on Windows uses the system code page, and one character outside it
-    # would end the whole search with a UnicodeEncodeError.
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
-    main()
+    run_process()

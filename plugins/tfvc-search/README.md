@@ -77,9 +77,10 @@ Output is UTF-8. `grep` also reports on stderr: the number of files it will sear
 |---|---|
 | 0 | Every file was searched (whether or not anything matched) |
 | 3 | Some files could not be read, so the results are incomplete |
-| 1 or 2 | The search could not run, or was stopped by an error |
+| 1 or 2 | The search could not run, or was stopped by an error. Matches already printed are incomplete |
+| 130 | Stopped with Ctrl-C |
 
-Over REST, `grep` downloads every file in scope, 16 at a time (`--workers`, 1 to 32). When measured, a 20,000-file database took about 5 minutes. A search that would download more than 30,000 files stops before it starts (`--max-files`). Throttled requests, timeouts and dropped connections are retried, and all workers pause when Azure DevOps asks for it.
+Over REST, `grep` downloads every file in scope, 16 at a time (`--workers`, 1 to 32). When measured, a 20,000-file database took about 5 minutes. A search that would download more than 30,000 files stops before it starts (`--max-files`). Throttled requests, timeouts and dropped connections are retried, and all workers pause when Azure DevOps asks for it. The search stops when 10 files in a row fail because of the server or the network.
 
 ## Path-escaping note
 
