@@ -100,6 +100,16 @@ Chk (@($script:Output | Where-Object { $_ -like '*Bash(git log `*)*' }).Count -e
 $raw5b = Invoke-Sync $raw5
 Chk ($raw5b.Trim() -ceq $raw5.Trim() -and (Get-Removed).Count -eq 0 -and $null -eq $script:Backup) "old-grant file re-syncs idempotently: nothing removed, no backup"
 
+# 5c. A file synced before the ask rules were withdrawn loses exactly those, in
+#     the same run as the old allow entries, and keeps every other ask rule.
+$raw5c = Invoke-Sync '{ "permissions": { "allow": ["Bash(git log:*)"], "ask": ["Bash(git *--no-index*)", "Bash(git *push *--force*)", "Bash(mine *)"] } }'
+$b5c = $raw5c | ConvertFrom-Json
+$ask5c = @($b5c.permissions.ask)
+Chk ($script:Complete -eq $true -and $ask5c.Count -eq ($TeamAskCount + 1) -and $ask5c -ccontains 'Bash(mine *)') "the withdrawn ask rule goes; team and personal ask rules stay"
+Chk ($ask5c -cnotcontains 'Bash(git *--no-index*)' -and $ask5c -ccontains 'Bash(git *push *--force*)') "only the withdrawn ask rule is removed"
+Chk ($raw5c -match $EmptyAllow) "the old allow entry goes in the same run"
+Chk (@($script:Output | Where-Object { $_ -ceq 'removed withdrawn team ask rule: Bash(git *--no-index*)' }).Count -eq 1) "the ask removal is reported"
+
 # 6. A missing or malformed withdrawn list never blocks the merge: the ask rules
 #    still arrive, nothing is removed, and the sync reports incomplete.
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("itest-list-" + [guid]::NewGuid().ToString('N'))

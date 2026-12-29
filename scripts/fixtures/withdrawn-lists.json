@@ -1,5 +1,5 @@
 {
-  "_comment": "Withdrawn-grants list files that scripts/merge_settings.py (load_withdrawn) and scripts/Remove-WithdrawnGrants.ps1 (Read-WithdrawnGrants) must treat the same. Each case's content is written to a file as UTF-8; valid cases list the entries the loader must return.",
+  "_comment": "Withdrawn-grants list files that scripts/merge_settings.py (load_withdrawn) and scripts/Remove-WithdrawnGrants.ps1 (Read-WithdrawnGrants) must treat the same. Each case's content is written to a file as UTF-8; valid cases list the entries the loader must return for allow (entries) and for ask (askEntries, [] when absent).",
   "cases": [
     {
       "name": "list with a comment key",
@@ -23,6 +23,54 @@
       "entries": [
         "Bash(git log:*)"
       ]
+    },
+    {
+      "name": "allow and ask lists",
+      "content": "{\"allow\": [\"Bash(git log:*)\"], \"ask\": [\"Bash(git *--no-index*)\", \"Bash(git config -f*)\"]}",
+      "valid": true,
+      "entries": [
+        "Bash(git log:*)"
+      ],
+      "askEntries": [
+        "Bash(git *--no-index*)",
+        "Bash(git config -f*)"
+      ]
+    },
+    {
+      "name": "empty ask list",
+      "content": "{\"allow\": [\"Bash(git log:*)\"], \"ask\": []}",
+      "valid": true,
+      "entries": [
+        "Bash(git log:*)"
+      ]
+    },
+    {
+      "name": "ask key in another case is ignored",
+      "content": "{\"allow\": [\"Bash(git log:*)\"], \"Ask\": [\"Bash(git config -f*)\"]}",
+      "valid": true,
+      "entries": [
+        "Bash(git log:*)"
+      ]
+    },
+    {
+      "name": "ask without allow",
+      "content": "{\"ask\": [\"Bash(git config -f*)\"]}",
+      "valid": false
+    },
+    {
+      "name": "ask is a string",
+      "content": "{\"allow\": [], \"ask\": \"Bash(git config -f*)\"}",
+      "valid": false
+    },
+    {
+      "name": "ask is null",
+      "content": "{\"allow\": [], \"ask\": null}",
+      "valid": false
+    },
+    {
+      "name": "ask holds a number",
+      "content": "{\"allow\": [], \"ask\": [1]}",
+      "valid": false
     },
     {
       "name": "allow is a string",

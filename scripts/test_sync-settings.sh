@@ -84,6 +84,17 @@ check "the keep-it hint is printed" grep -q 'Bash(git log \*)' "$TMP/old/err"
 check "the merge is reported on stdout" grep -q "Merged team settings into $target" "$TMP/old/out"
 check "no message leaks into the written file" bash -c '! grep -q "removed withdrawn" "$1"' _ "$target"
 
+echo "3b) a file synced before the ask rules were withdrawn loses exactly those"
+mkdir -p "$TMP/ask"; target="$TMP/ask/settings.json"
+printf '%s\n' '{"permissions": {"allow": ["Bash(git log:*)"], "ask": ["Bash(git *--no-index*)", "Bash(git *push *--force*)", "Bash(mine *)"]}}' > "$target"
+bash "$SYNC" "$TEAM" "$LIST" "$target" >/dev/null 2>"$TMP/ask/err"; code=$?
+check "exit 0" [ "$code" -eq 0 ]
+check "the withdrawn ask rule is gone" bash -c '! grep -qF -e "--no-index" "$1"' _ "$target"
+check "the force-push rule stays" grep -qF 'Bash(git *push *--force*)' "$target"
+check "the personal ask rule stays" [ "$(json_query "$target" ask-count)" -eq "$((TEAM_ASK_COUNT + 1))" ]
+check "the old allow entry goes in the same run" [ -z "$(json_query "$target" allow)" ]
+check "the ask removal is reported" grep -qxF 'removed withdrawn team ask rule: Bash(git *--no-index*)' "$TMP/ask/err"
+
 echo "4) a second run changes nothing"
 cp "$target" "$TMP/old/first"
 rm "$target.team-sync.bak"

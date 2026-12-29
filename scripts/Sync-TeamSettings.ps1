@@ -1,12 +1,12 @@
 # Merges the team settings into the developer's settings.json, then removes
-# the allow entries the team has withdrawn. Dot-sourced by setup-env.ps1 and by
+# the allow and ask entries the team has withdrawn. Dot-sourced by setup-env.ps1 and by
 # the tests (scripts/test-setup-env-integration.ps1). The bash twin is
 # scripts/sync-settings.sh, and the two must behave the same.
 #
 # - No target yet: the team file is copied in as the target.
 # - Otherwise Merge-JsonObjects merges (team = base, the developer's values
 #   win, arrays are unioned) and Remove-WithdrawnGrants drops the withdrawn
-#   allow entries.
+#   entries.
 # - A withdrawn list that is missing or malformed never blocks the merge: the
 #   team ask rules are still written, nothing is removed, and the function
 #   returns $false.
@@ -43,14 +43,17 @@ function Sync-TeamSettings {
 
     $complete = $true
     $removed = @()
+    $removedAsk = @()
     try {
         $withdrawn = Read-WithdrawnGrants -Path $WithdrawnSource
+        $withdrawnAsk = Read-WithdrawnGrants -Path $WithdrawnSource -List ask
         $removed = @(Remove-WithdrawnGrants -Settings $merged -Withdrawn $withdrawn)
+        $removedAsk = @(Remove-WithdrawnGrants -Settings $merged -Withdrawn $withdrawnAsk -List ask)
     }
     catch {
         $complete = $false
         Write-Warning ("could not read the withdrawn-grants list ($($_.Exception.Message)). " +
-            'The team settings were merged, but no withdrawn grant was removed.')
+            'The team settings were merged, but no withdrawn entry was removed.')
     }
 
     $mergedJson = $merged | ConvertTo-Json -Depth 10
@@ -65,7 +68,10 @@ function Sync-TeamSettings {
     foreach ($rule in $removed) {
         Write-Host "removed withdrawn team grant: $rule"
     }
-    if ($removed.Count -gt 0) {
+    foreach ($rule in $removedAsk) {
+        Write-Host "removed withdrawn team ask rule: $rule"
+    }
+    if ($removed.Count + $removedAsk.Count -gt 0) {
         Write-Host 'To keep one as your own rule, re-add it in another form, e.g. Bash(git log *) for Bash(git log:*).'
     }
     return $complete

@@ -55,6 +55,12 @@ $s5 = '{ "permissions": { "allow": [], "ask": ["Bash(git log:*)"], "deny": ["Bas
 $r5 = @(Remove-WithdrawnGrants -Settings $s5 -Withdrawn $withdrawn)
 Assert ($r5.Count -eq 0 -and @($s5.permissions.ask).Count -eq 1 -and @($s5.permissions.deny).Count -eq 1) "ask and deny rules untouched"
 
+# -List ask removes from ask only.
+$s5b = '{ "permissions": { "allow": ["Bash(git log:*)"], "ask": ["Bash(git log:*)", "Bash(mine *)"], "deny": ["Bash(git log:*)"] } }' | ConvertFrom-Json
+$r5b = @(Remove-WithdrawnGrants -Settings $s5b -Withdrawn $withdrawn -List ask)
+Assert ((Test-SameList $r5b @('Bash(git log:*)')) -and (Test-SameList $s5b.permissions.ask @('Bash(mine *)'))) "a withdrawn ask rule is removed from ask, a personal one kept"
+Assert (@($s5b.permissions.allow).Count -eq 1 -and @($s5b.permissions.deny).Count -eq 1) "withdrawing an ask rule leaves allow and deny alone"
+
 # Non-string allow items stay in place; every copy of a withdrawn entry goes.
 $s6 = '{ "permissions": { "allow": [{"a": 1}, "Bash(git log:*)", 7, null, "x", "Bash(git log:*)"] } }' | ConvertFrom-Json
 $r6 = @(Remove-WithdrawnGrants -Settings $s6 -Withdrawn $withdrawn)
@@ -91,10 +97,10 @@ try {
     $listPath = Join-Path $scratch 'list.json'
     foreach ($case in $fixtures) {
         [System.IO.File]::WriteAllText($listPath, [string]$case.content, (New-Object System.Text.UTF8Encoding($false)))
-        $got = $null; $threw = $false
-        try { $got = Read-WithdrawnGrants -Path $listPath } catch { $threw = $true }
+        $got = $null; $gotAsk = $null; $threw = $false
+        try { $got = Read-WithdrawnGrants -Path $listPath; $gotAsk = Read-WithdrawnGrants -Path $listPath -List ask } catch { $threw = $true }
         if ($case.valid) {
-            Assert ((-not $threw) -and $got -is [string[]] -and (Test-SameList $got $case.entries)) "Read-WithdrawnGrants: $($case.name)"
+            Assert ((-not $threw) -and $got -is [string[]] -and (Test-SameList $got $case.entries) -and $gotAsk -is [string[]] -and (Test-SameList $gotAsk @($case.askEntries | Where-Object { $null -ne $_ }))) "Read-WithdrawnGrants: $($case.name)"
         }
         else {
             Assert $threw "Read-WithdrawnGrants: $($case.name)"
@@ -116,6 +122,10 @@ $unique = [System.Collections.Generic.HashSet[string]]::new([string[]]$committed
 Assert ($unique.Count -eq $committed.Count) "withdrawn-allow.json has no duplicates"
 $teamAllow = @((Get-Content -LiteralPath (Join-Path (Join-Path $RepoRoot 'standards') 'settings.json') -Raw | ConvertFrom-Json).permissions.allow)
 Assert (@($teamAllow | Where-Object { $unique.Contains([string]$_) }).Count -eq 0) "no withdrawn entry is still in the team allow list"
+$committedAsk = Read-WithdrawnGrants -Path (Join-Path (Join-Path $RepoRoot 'standards') 'withdrawn-allow.json') -List ask
+Assert ($committedAsk.Count -gt 0) "withdrawn-allow.json lists withdrawn ask rules"
+$teamAsk = @((Get-Content -LiteralPath (Join-Path (Join-Path $RepoRoot 'standards') 'settings.json') -Raw | ConvertFrom-Json).permissions.ask)
+Assert (@($teamAsk | Where-Object { $committedAsk -ccontains $_ }).Count -eq 0) "no withdrawn ask rule is still in the team ask list"
 $s8 = '{ "permissions": { "allow": ["Bash(git log:*)", "mcp__azure-devops__wit_work_item", "Bash(dotnet test *)"] } }' | ConvertFrom-Json
 $r8 = @(Remove-WithdrawnGrants -Settings $s8 -Withdrawn $committed)
 Assert ((Test-SameList $r8 @('Bash(git log:*)', 'mcp__azure-devops__wit_work_item')) -and (Test-SameList $s8.permissions.allow @('Bash(dotnet test *)'))) "committed list strips the old grants and keeps the personal one"

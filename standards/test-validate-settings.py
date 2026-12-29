@@ -440,8 +440,8 @@ class BashTests(unittest.TestCase):
 
 class RequiredAskTests(ValidatorTestCase):
     def setUp(self):
-        # The REQUIRED_ASK rules are also in POLICY_ASK (they cover the withdrawn
-        # allow list), so take them out of POLICY_ASK here to test REQUIRED_ASK alone.
+        # Some REQUIRED_ASK rules are also in POLICY_ASK, so take them out of
+        # POLICY_ASK here to test REQUIRED_ASK alone.
         super().setUp()
         required = {rule for rules in vs.REQUIRED_ASK.values() for rule in rules}
         policy_only = {rule: reason for rule, reason in vs.POLICY_ASK.items() if rule not in required}
@@ -530,14 +530,13 @@ class CommittedSettingsTests(unittest.TestCase):
         # Assert
         self.assertEqual([], unguarded)
 
-    def test_policyAsk_coversEveryRequiredAskRule(self):
-        # Arrange: REQUIRED_ASK fires only while a family is allowed, and the
-        # committed allow list is empty, so POLICY_ASK must carry these rules
-        required = {rule for rules in vs.REQUIRED_ASK.values() for rule in rules}
+    def test_policyAsk_withdrawnAskRules_areNotRequired(self):
+        # Arrange: a rule in both would be demanded by CI and removed by the sync
+        withdrawn = json.loads((HERE / "withdrawn-allow.json").read_text(encoding="utf-8"))["ask"]
         # Act
-        missing = sorted(required - set(vs.POLICY_ASK))
+        conflicting = [rule for rule in withdrawn if rule in vs.POLICY_ASK]
         # Assert
-        self.assertEqual([], missing)
+        self.assertEqual([], conflicting)
 
 
 class PolicyAskTests(ValidatorTestCase):
@@ -712,12 +711,6 @@ class CommittedAskRuleTests(unittest.TestCase):
     def test_askRules_dangerousCommandForms_prompt(self):
         # Arrange
         commands = [
-            "git log --output=x", "git log -p --output x", "git -C . log --output=x",
-            "git --no-pager diff --output x", "git diff-files --output=x", "git range-diff --output=x a b",
-            "git whatchanged --output=x", "git blame --output=x a.txt",
-            "git blame --contents f a.txt", "git blame --cont=f a.txt", "git -C . blame --con f a.txt",
-            "git config --get --file ~/.pypirc pypi.password", "git config -f ~/.x --get k",
-            "git config --get -f ~/.x k", "git config --get --blob HEAD:x k",
             "git config --get remote.origin.url",
             "git config --list", "git config -l", "git config --global --list", "git config --global -l",
             "gh auth status -t", "gh auth status --show-token", "gh auth status -ht",
@@ -727,8 +720,6 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -d origin x", "git push --no-verify origin main",
             "git -C . push --force", "git commit --amend", "git commit --am -m x",
             "git commit -a --amend --no-edit", "git -C . commit --amend",
-            "git diff --no-index /etc/hosts a.txt", "git grep --no-index secret /",
-            "git log -p --ext-diff", "git diff --ext-diff", "git show --textconv HEAD:a.bin",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -736,6 +727,21 @@ class CommittedAskRuleTests(unittest.TestCase):
                 prompted = self.prompts(command)
                 # Assert
                 self.assertTrue(prompted)
+
+    def test_askRules_withdrawnReadFlags_areLeftToTheClassifier(self):
+        # Arrange: these ask rules only covered the old read-only allow entries
+        commands = [
+            "git log --output=x", "git -C . log --output=x", "git blame --contents f a.txt",
+            "git -C . blame --con f a.txt", "git config --get --file ~/.x k", "git config -f ~/.x --get k",
+            "git config --get -f ~/.x k", "git config --get --blob HEAD:x k", "git diff --no-index a b",
+            "git diff --ext-diff", "git show --textconv HEAD:a.bin",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                # Act
+                prompted = self.prompts(command)
+                # Assert
+                self.assertFalse(prompted)
 
     def test_askRules_routineCommands_doNotPrompt(self):
         # Arrange

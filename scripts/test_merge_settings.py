@@ -98,6 +98,13 @@ for shape, label in [({}, "no permissions"), ({"permissions": None}, "null permi
 _, only_ask = drop_withdrawn({"permissions": {"allow": [], "ask": ["Bash(git log:*)"],
                                               "deny": ["Bash(gh pr view:*)"]}}, withdrawn)
 chk(only_ask == [], "an ask or deny rule with the same text is never touched")
+ask_user = {"permissions": {"allow": ["Bash(git log:*)"], "ask": ["Bash(git log:*)", "Bash(mine *)"],
+                            "deny": ["Bash(git log:*)"]}}
+ask_out, ask_removed = drop_withdrawn(ask_user, ["Bash(git log:*)"], "ask")
+chk(ask_removed == ["Bash(git log:*)"] and ask_out["permissions"]["ask"] == ["Bash(mine *)"],
+    "a withdrawn ask rule is removed from ask, a personal one kept")
+chk(ask_out["permissions"]["allow"] == ["Bash(git log:*)"] and ask_out["permissions"]["deny"] == ["Bash(git log:*)"],
+    "withdrawing an ask rule leaves allow and deny entries with the same text alone")
 mixed = {"permissions": {"allow": [{"a": 1}, "Bash(git log:*)", 7, None, "Bash(dotnet test *)"]}}
 mixed_out, mixed_removed = drop_withdrawn(mixed, withdrawn)
 chk(mixed_out["permissions"]["allow"] == [{"a": 1}, 7, None, "Bash(dotnet test *)"]
@@ -134,6 +141,15 @@ chk(len(committed) >= PINNED_COUNT, f"withdrawn-allow.json keeps at least its {P
 pinned_digest = hashlib.sha256("\n".join(committed[:PINNED_COUNT]).encode("utf-8")).hexdigest()
 chk(pinned_digest == PINNED_SHA256,
     "the pinned first entries of withdrawn-allow.json are unchanged (append new ones at the end)")
+committed_ask = load_withdrawn(withdrawn_path, "ask")
+PINNED_ASK = ["Bash(git * --output*)", "Bash(git blame *--con*)", "Bash(git * blame *--con*)",
+              "Bash(git config *--file*)", "Bash(git config -f*)", "Bash(git config * -f*)",
+              "Bash(git config *--blob*)", "Bash(git *--no-index*)", "Bash(git *--ext-diff*)",
+              "Bash(git *--textconv*)"]
+chk(committed_ask[:len(PINNED_ASK)] == PINNED_ASK,
+    "the first withdrawn ask rules are unchanged (append new ones at the end)")
+chk(len(committed_ask) == len(set(committed_ask)), "the withdrawn ask list has no duplicates")
+chk(not set(committed_ask) & set(team_ask), "no withdrawn ask rule is still in the team ask list")
 for rule in old_grants:
     chk(rule in committed, f"withdrawn-allow.json lists the 2026-11 grant {rule}")
 full, full_removed = drop_withdrawn(merge(team, {"permissions": {"allow": old_grants + ["Bash(dotnet test *)"]}}),
@@ -156,7 +172,9 @@ for case in shared_cases:
         case_file.write(case["content"])
     try:
         got = load_withdrawn(case_path)
-        chk(case["valid"] and got == case["entries"], f"load_withdrawn: {case['name']}")
+        got_ask = load_withdrawn(case_path, "ask")
+        chk(case["valid"] and got == case["entries"] and got_ask == case.get("askEntries", []),
+            f"load_withdrawn: {case['name']}")
     except ValueError:
         chk(not case["valid"], f"load_withdrawn: {case['name']}")
 missing_path = os.path.join(scratch, "missing.json")
@@ -199,8 +217,20 @@ chk("removed withdrawn" not in out, "main: removal lines never reach stdout (the
 quiet_user = write_scratch("quiet.json", json.dumps({"permissions": {"allow": ["Bash(dotnet test *)"]}}))
 code, out, err = run_main([team_file, quiet_user, list_file])
 chk(code == 0 and err == "", "main: nothing removed, nothing printed to stderr")
+ask_text = "Bash(git config -f*)"
+ask_user_file = write_scratch("ask-user.json", json.dumps(
+    {"permissions": {"allow": ["Bash(git log:*)"], "ask": [ask_text, "Bash(mine *)"]}}))
+ask_list = write_scratch("ask-list.json", json.dumps({"allow": ["Bash(git log:*)"], "ask": [ask_text]}))
+code, out, err = run_main([team_file, ask_user_file, ask_list])
+result = json.loads(out)
+chk(code == 0 and result["permissions"]["allow"] == [] and result["permissions"]["ask"] == team_ask + ["Bash(mine *)"],
+    "main: removes withdrawn allow and ask entries in one run, keeps every current and personal ask rule")
+chk(err.splitlines()[:2] == ["removed withdrawn team grant: Bash(git log:*)",
+                             f"removed withdrawn team ask rule: {ask_text}"],
+    "main: reports a removed ask rule as an ask rule")
 bad_list = write_scratch("bad.json", '{"allow": "x"}')
-for label, list_arg in [("malformed", bad_list), ("missing", missing_path)]:
+bad_ask_list = write_scratch("bad-ask.json", '{"allow": ["Bash(git log:*)"], "ask": "x"}')
+for label, list_arg in [("malformed", bad_list), ("malformed ask", bad_ask_list), ("missing", missing_path)]:
     code, out, err = run_main([team_file, user_file, list_arg])
     result = json.loads(out)
     chk(code == 3, f"main: {label} withdrawn list exits 3")

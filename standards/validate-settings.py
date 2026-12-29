@@ -29,12 +29,9 @@ fails (exit 1) unless:
   - every allowed command family with a known file-writing, outside-repo-read
     or disclosure flag is paired with the `ask` rules in `REQUIRED_ASK`;
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
-    team policy (no force push, no amend), revoke specific grants removed from
-    the allow list, and cover the dangerous flags of the read-only allow list
-    withdrawn in 2026-11: setup-env removes a withdrawn allow entry
-    (standards/withdrawn-allow.json) only when a developer re-runs it, and
-    until then only an `ask` rule - which Claude Code evaluates before any
-    allow rule - overrides it;
+    team policy (no force push, no amend) and keep commands that can print or
+    send a credential prompting. setup-env removes a withdrawn allow or ask
+    entry (standards/withdrawn-allow.json) only when a developer re-runs it;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -207,7 +204,10 @@ EXACT_ONLY = {
 # Allowed command families with a flag that writes a file or reads outside the
 # repo. An allow entry for the family is valid only if every rule listed here is
 # in `ask` (or `deny`), so that flag keeps prompting. The rules start at `git *`
-# so they also catch global options (`git -C . log --output=x`).
+# so they also catch global options (`git -C . log --output=x`). The committed
+# allow list is empty, so most of these rules are withdrawn from the team file
+# (standards/withdrawn-allow.json). To allow such a family again, write its rules
+# here in another form: the sync removes the withdrawn text.
 _OUTPUT_ASK = "Bash(git * --output*)"
 _GIT_CONFIG_READ_ASK = (
     "Bash(git config *--file*)", "Bash(git config -f*)", "Bash(git config * -f*)",
@@ -227,26 +227,13 @@ REQUIRED_ASK = {
 # Ask rules the team file must always carry, each with the reason. Deleting one
 # reopens what it closes, so CI fails without it.
 POLICY_ASK = {
-    # The read-only allow list withdrawn in 2026-11 (git log/diff/show/blame/
-    # config --get, ...) stays on a machine until its developer re-runs
-    # setup-env, which removes it (standards/withdrawn-allow.json). Those grants
-    # were not revoked with ask rules, which would make the reads prompt even in
-    # auto mode. These rules keep their known file-writing and outside-repo
-    # flags prompting meanwhile. REQUIRED_ASK enforces the
-    # same rules only while a family is allowed, which the empty list never is.
-    "Bash(git * --output*)": "--output writes a file (log, diff, show, blame, ...)",
-    "Bash(git blame *--con*)": "--contents (abbreviated to --con) reads any file",
-    "Bash(git * blame *--con*)": "--contents after global options",
-    "Bash(git config *--file*)": "git config --get --file reads any file",
-    "Bash(git config -f*)": "short form of --file",
-    "Bash(git config * -f*)": "short form of --file after other options",
-    "Bash(git config *--blob*)": "--blob reads any blob",
+    # Ten rules for file-writing and outside-repo git flags (--output, --no-index,
+    # git config --file, ...) used to be here. They covered the read-only allow
+    # list withdrawn in 2026-11 on machines that had not re-synced; the sync now
+    # removes both (standards/withdrawn-allow.json), and the auto-mode classifier
+    # judges those flags. The rules below stay: they can print credentials.
     "Bash(git config *url*)": "remote URLs can embed credentials",
-    "Bash(git *--no-index*)": "git diff/grep --no-index read files outside the repo",
-    "Bash(git *--ext-diff*)": "--ext-diff runs a configured external diff program",
-    "Bash(git *--textconv*)": "--textconv runs a configured conversion program",
-    # Revocations of grants removed from `allow`: setup-env merges by union, so
-    # the old grant stays on machines that synced it until an ask rule wins.
+    # These also override old `allow` grants on machines that have not re-synced.
     "Bash(git config *--list*)": "revokes the removed `git config --list:*` grant (prints credentials)",
     "Bash(git config -l*)": "short form of --list",
     "Bash(git config * -l*)": "short form of --list after other options",

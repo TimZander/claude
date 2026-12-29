@@ -1,5 +1,5 @@
 {
-  "_comment": "Allow entries the team settings file has granted and since withdrawn. setup-env removes exactly these from permissions.allow in ~/.claude/settings.json, because the merge only adds. Append to the end whenever an allow entry leaves standards/settings.json; never delete, edit or reorder an entry (scripts/test_merge_settings.py pins them).",
+  "_comment": "Allow and ask entries the team settings file has held and since withdrawn. setup-env removes exactly these from permissions.allow and permissions.ask in ~/.claude/settings.json, because the merge only adds. Append to the end of the matching list whenever an entry leaves standards/settings.json; never delete, edit or reorder an entry (scripts/test_merge_settings.py pins them).",
   "allow": [
     "Bash(az --version:*)",
     "Bash(az account list:*)",
@@ -106,5 +106,17 @@
     "mcp__newrelic__list_change_events",
     "mcp__newrelic__natural_language_to_nrql_query",
     "mcp__newrelic__search_entity_with_tag"
+  ],
+  "ask": [
+    "Bash(git * --output*)",
+    "Bash(git blame *--con*)",
+    "Bash(git * blame *--con*)",
+    "Bash(git config *--file*)",
+    "Bash(git config -f*)",
+    "Bash(git config * -f*)",
+    "Bash(git config *--blob*)",
+    "Bash(git *--no-index*)",
+    "Bash(git *--ext-diff*)",
+    "Bash(git *--textconv*)"
   ]
 }
