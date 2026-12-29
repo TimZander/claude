@@ -28,3 +28,5 @@ jobs:
         run: python3 scripts/test_check_allowed_tools.py
       - name: Check plugin allowed-tools
         run: python3 scripts/check-allowed-tools.py
+      - name: checkmarx-triage keeps its write tools blocked
+        run: python3 plugins/checkmarx-triage/scripts/test_checkmarx_triage.py

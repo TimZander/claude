@@ -71,10 +71,10 @@ quoted_tail() {
 
 # 1. The pinned OpenSpec CLI, and its agent skills. Output is kept in a variable, never a file.
 installed=0
-if [ ! -f package-lock.json ]; then
+if ! command -v node >/dev/null 2>&1; then
+    echo "sdd: warning: node not found, so nothing was installed or generated, and the active changes weren't read."
+elif [ ! -f package-lock.json ]; then
     echo "sdd: warning: no package-lock.json, so OpenSpec wasn't installed; the owner creates one with \`npm install --package-lock-only --ignore-scripts\` on a branch and commits it."
-elif ! command -v node >/dev/null 2>&1; then
-    echo "sdd: warning: node not found, so nothing was installed or generated."
 elif ! lock_pins_openspec; then
     echo "sdd: warning: package-lock.json doesn't pin @fission-ai/openspec, so nothing was installed or generated; the owner re-runs /sdd:init on a branch, then \`npm install --package-lock-only --ignore-scripts\`, and commits both."
 elif hashes="$(install_hashes)" && [ -f node_modules/@fission-ai/openspec/bin/openspec.js ] \
@@ -103,9 +103,11 @@ if [ $installed -eq 1 ]; then
     fi
 fi
 
-# 2. State.
-active_status=0
-active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)" || active_status=$?
+# 2. State. Without node, the active changes can't be read, and step 1 said so.
+active_status=0 active=""
+if command -v node >/dev/null 2>&1; then
+    active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)" || active_status=$?
+fi
 active="$(printf '%s' "$active" | tr '\n' ' ' | sed 's/ *$//')"
 if [ -n "$active" ]; then
     echo "sdd: active change(s) on this branch: $active."

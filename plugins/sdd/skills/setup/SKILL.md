@@ -13,7 +13,7 @@ that all of it is the default branch's, which was reviewed when it merged.
    - origin is somebody else's fork, or a repository the user doesn't normally work in: its default
      branch was reviewed by nobody the user knows;
    - the repository's `.claude/sdd-workflow.md` doesn't mention `/sdd:setup`. It is from before
-     sdd 0.5.16, and its rule, that a person installs, still holds there;
+     sdd 0.5.17, and its rule, that a person installs, still holds there;
    - the checkout has a `node_modules` that something is using, such as a running dev server. Setup
      replaces the whole folder, and what `npm rebuild` or `npm link` added is gone.
 

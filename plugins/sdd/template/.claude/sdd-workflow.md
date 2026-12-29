@@ -98,7 +98,7 @@ doesn't carry over.
   isn't installed, as in a new worktree, run `/sdd:setup` without asking: it installs only when
   the files that decide what runs are the default branch's, reviewed when they merged. It replaces
   the checkout's whole `node_modules`, so say so first where one is in use. When it isn't there,
-  the sdd plugin is older than 0.5.16: treat that as `left-to-person`. When it
+  the sdd plugin is older than 0.5.17: treat that as `left-to-person`. When it
   says `left-to-person`, once a person has read the branch's `package.json`, `package-lock.json`,
   `scripts/sdd/` and any `.npmrc`, they run `npm ci --ignore-scripts --include=dev`, then
   `node scripts/sdd/setup-agent-skills.mjs`, or ask you to. `--ignore-scripts` only keeps

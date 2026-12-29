@@ -4,6 +4,11 @@
 #
 #   bash sdd-init.sh [--repo <dir>] [--openspec-version <x.y.z>] [--no-ci] [--no-install]
 #                    [--host github|azure-devops] [--marketplace-repo <owner/repo>]
+#                    [--allow-older]
+#
+# A repository whose .claude/sdd-version is newer than this plugin is refused, with nothing
+# changed: this plugin would put older files over newer ones. Update the plugin instead, or pass
+# --allow-older to go back on purpose.
 #
 # The host decides which CI template is installed. Without --host it is package.json's
 # `sdd.host`, else azure-devops when the `origin` remote is an Azure Repos URL (read by the same
@@ -90,6 +95,7 @@ repo="."
 openspec_version="1.14.1"
 ci=1
 install=1
+allow_older=0
 marketplace_repo="TimZander/claude"
 host=""
 while [ $# -gt 0 ]; do
@@ -100,6 +106,7 @@ while [ $# -gt 0 ]; do
         --host) [ $# -ge 2 ] || usage; host="$2"; shift 2 ;;
         --no-ci) ci=0; shift ;;
         --no-install) install=0; shift ;;
+        --allow-older) allow_older=1; shift ;;
         -h|--help) usage ;;
         *) echo "sdd-init: unknown argument: $1" >&2; usage ;;
     esac
@@ -124,6 +131,19 @@ cd "$root"
 
 version="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version || "0.0.0")' \
     "$PLUGIN_DIR/.claude-plugin/plugin.json")"
+if [ $allow_older -eq 0 ]; then
+    # Prints the repository's version when it is newer; one that isn't x.y.z doesn't count.
+    newer="$(node -e '
+        const parts = x => /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/.exec(x.trim())?.slice(1).map(Number)
+        let have
+        try { have = parts(require("fs").readFileSync(".claude/sdd-version", "utf8")) } catch {}
+        const own = parts(process.argv[1])
+        const at = have && own ? have.findIndex((x, i) => x !== own[i]) : -1
+        if (at >= 0 && have[at] > own[at]) {
+            process.stdout.write(have.join("."))
+        }' "$version")"
+    [ -z "$newer" ] || fail "this repository's sdd files are version $newer, newer than this plugin's $version: update the plugin (/plugin update sdd) and restart Claude Code, then run this again, or pass --allow-older to install the older files; nothing was changed"
+fi
 # The host: --host, else package.json's sdd.host, else the origin remote, else github.
 pkg_host="$(node -e '
     try {

@@ -1,6 +1,6 @@
 ---
 description: Set up or update spec-driven development (OpenSpec + the sdd flow) in the current repository
-argument-hint: "[--openspec-version <x.y.z>] [--host github|azure-devops] [--no-ci] [--no-install]"
+argument-hint: "[--openspec-version <x.y.z>] [--host github|azure-devops] [--no-ci] [--no-install] [--allow-older]"
 allowed-tools: Bash, Read, Glob
 ---
 
@@ -15,7 +15,9 @@ The installer script does the work; you run it, then report.
    remains. If none remains, tell the user to reinstall the plugin and stop.
 2. Run `bash <installer> --repo . $ARGUMENTS`.
    Its last line is `sdd-init: done` (possibly with a warning count) or `sdd-init: failed`.
-3. On failure, report the error line and stop.
+3. On failure, report the error line and stop. If it says the repository's sdd files are newer than
+   this plugin's, the plugin needs updating: never add `--allow-older` unless the user asks for the
+   older files.
 4. On success, summarise what it added or updated, grouped as plugin files, repo files and
    settings, and name the host from its first line (`host: …, from …`): it decides which CI
    template was installed. If the host came from "the default" but the repository is on Azure

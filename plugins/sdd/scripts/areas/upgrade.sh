@@ -83,7 +83,7 @@ wf=.github/workflows/sdd-checks.yml
 [ "$(git -C "$ru" show "HEAD:$wf" | sed 's/^\( *run: npm ci --ignore-scripts\)$/\1 --include=dev/')" = "$(cat "$ru/$wf")" ] || { git -C "$ru" diff -- "$wf"; fail "the upgrade changed the GitHub workflow beyond --include=dev"; }
 grep -qx '        run: npm ci --ignore-scripts --include=dev' "$ru/$wf" || fail "the GitHub workflow doesn't run the documented install step"
 [ -z "$changed" ] || { git -C "$ru" status --porcelain; fail "the upgrade changed more than plugin files: $changed"; }
-# 0.5.16 adds one line-ending rule.
+# 0.5.17 adds one line-ending rule.
 [ "$(cat "$ru/.gitattributes")" = 'scripts/sdd/*.sh text eol=lf' ] || { cat "$ru/.gitattributes"; fail "the upgrade wrote something else into .gitattributes"; }
 [ ! -e "$ru/.azure-pipelines" ] || fail "the upgrade installed the Azure Pipelines template"
 pass "a GitHub repository set up by 0.3.6 upgrades with only plugin files changed, and its old session hook removed"

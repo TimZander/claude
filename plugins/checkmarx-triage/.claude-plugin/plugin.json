@@ -1,0 +1,7 @@
+{
+  "name": "checkmarx-triage",
+  "description": "Compare a pull request's Checkmarx findings with your security ledger: says which already have a row and what it decided, and drafts a row for each of the others. Read-only; Azure DevOps pull requests",
+  "author": {
+    "name": "Tim Zander"
+  }
+}

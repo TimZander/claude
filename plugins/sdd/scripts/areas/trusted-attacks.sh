@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sdd smoke test, area trusted-attacks: what a branch, or a checkout that isn't what it seems, could
 # use to make sdd-setup.sh (/sdd:setup) run code nobody reviewed, or answer wrongly. Each of these
-# got through, or gave a wrong answer, before 0.5.16 shipped.
+# got through, or gave a wrong answer, before 0.5.17 shipped.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh trusted-attacks
 set -euo pipefail
 . "$(dirname "$0")/trusted-lib.sh"

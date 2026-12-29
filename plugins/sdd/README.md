@@ -231,8 +231,11 @@ on another Node version, fails on one with `engine-strict`, and some hosts choos
 from it, so a repository that deploys from this `package.json` should check the range.
 
 Options: `--openspec-version <x.y.z>` (default `1.14.1`), `--host github|azure-devops`,
-`--no-ci`, `--no-install`. Without `--host`, the host is `package.json`'s `sdd.host`, else read
-from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else GitHub;
+`--no-ci`, `--no-install`, `--allow-older`. It refuses, changing nothing, when the repository's
+`.claude/sdd-version` is newer than the plugin: update the plugin, or pass `--allow-older` to
+install the older files on purpose. Without `--host`, the host is `package.json`'s `sdd.host`,
+else read from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else
+GitHub;
 when origin can't be read, it stops and asks for `--host`.
 `sdd.host` is written for an Azure DevOps repository and for any `--host` given, so a later run
 keeps it; a `--host` that contradicts it fails: change the setting first. A repository set up
@@ -408,7 +411,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.16
+## Upgrading to 0.5.17
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
 It updates `.claude/sdd-workflow.md`, `scripts/sdd/` and `.claude/sdd-version`. Until that PR has
@@ -426,6 +429,26 @@ first. What changes:
 - **`/sdd:init` adds `scripts/sdd/*.sh text eol=lf` to `.gitattributes`** where the repository's own
   rules don't already give those files Unix line endings. Without it, Git for Windows checks them
   out with Windows ones, and `/sdd:setup` refuses them.
+
+## Upgrading to 0.5.16
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, mostly for `/sdd:archive-pr` on
+Azure DevOps:
+
+- **A run that is killed or crashes says what it had sent.** `sdd-azure-pr.sh` says that a PR may
+  have merged, or may be open, only when `az` had been started to send that request, whatever status
+  node ended with, and not when `az` wasn't signed in. It also deletes the run's scratch files, and
+  its `refs/sdd/` ref unless the completion was being sent. On Windows, a signal now lets the script
+  end by itself instead of killing node.
+- **Fewer wrong "refused" answers.** Only an answer that Azure DevOps itself gives with a refusing
+  status counts as a refusal. After a timeout or a gateway error, the PR may have merged.
+- **An `az` that is a link into the repository is never run.** Until now only its folder was checked.
+- **The waits include the time `az` takes,** so `SDD_AZ_WAIT_*` are close to the real limits.
+- **A `--message` that starts with `--` works.**
+- **`/sdd:init` refuses to put older files over newer ones,** as an outdated plugin would. It changes
+  nothing and asks for the plugin to be updated; `--allow-older` goes back on purpose.
+- **`setup.sh` without node** no longer warns that the active changes couldn't be read as well.
 
 ## Upgrading to 0.5.15
 
@@ -1038,5 +1061,5 @@ makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macO
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
 there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
-`installed`, `archive`, `verify`, `old-node`, `azure-pr-merge` and `azure-pr-find`. `old-node`
+`installed`, `archive`, `verify`, `old-node`, and the `azure-pr-*` ones. `old-node`
 also runs there on a real Node 20, which the scripts refuse.

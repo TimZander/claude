@@ -11,11 +11,11 @@ name: test-sdd-scripts
 # CLI natively there, and git gives C:/ index paths), init and azure-init (the
 # installer, its lock check and the per-host workflow doc), settings (the CI and TF_BUILD skip),
 # session-report (the hook runs in Git Bash there), texts, and installed, archive and verify
-# (sdd-archive.mjs starts git and the CLI natively there), trusted-setup and trusted-attacks (line endings, links and paths
-# differ there), old-node (only Windows looks for git.exe
-# in the current folder; it also runs there on a real Node 20), and azure-pr-merge and azure-pr-find
-# (sdd-azure-pr.mjs starts az through Git Bash there, unless Azure CLI's installer put it there, which
-# only a unit test covers; and Git Bash rewrites arguments that look like paths). The other areas are too slow under Git Bash to run on every PR.
+# (sdd-archive.mjs starts git and the CLI natively there), trusted-setup and
+# trusted-attacks (line endings, links and paths differ there), old-node (only Windows looks for git.exe
+# in the current folder; it also runs there on a real Node 20), and the azure-pr-* areas
+# (sdd-azure-pr.mjs starts az through Git Bash there, or the python.exe of Azure CLI's installer; signals
+# don't reach node; and Git Bash rewrites arguments that look like paths). The other areas are too slow under Git Bash to run on every PR.
 on:
   pull_request:
     paths:
@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, trusted-setup, trusted-attacks, old-node, azure-pr-merge, azure-pr-find]
+        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, trusted-setup, trusted-attacks, old-node, azure-pr-merge, azure-pr-find, azure-pr-attacks, azure-pr-checkout, azure-pr-completion, azure-pr-failures, azure-pr-refusals]
     name: ${{ matrix.area }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15

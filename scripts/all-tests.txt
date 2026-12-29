@@ -60,6 +60,7 @@ run-all-tests            | -       | bash scripts/test_run-all-tests.sh
 wsl-sync                 | -       | bash scripts/test_wsl-sync.sh
 working-tree-patch-pwsh  | pwsh    | pwsh -NoProfile -File scripts/test-new-workingtreepatch.ps1
 invoke-testsinwsl-pwsh   | pwsh    | pwsh -NoProfile -File scripts/test-invoke-testsinwsl.ps1
+checkmarx-triage         | python3 | python3 plugins/checkmarx-triage/scripts/test_checkmarx_triage.py
 
 # --- Not run by CI ---
 setup-env-sh             | -       | bash scripts/test_setup-env.sh
