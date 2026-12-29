@@ -21,7 +21,7 @@ ado_scenario "$ahead"
 SDD_ARCHIVE_EXIT_BASE=100 apr merge --default main --pr 7 --message '/c/Archive c-one' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a path-like message"; }
 body_check "$(cat "$AZ_FIX/body.json")" "b.completionOptions.mergeCommitMessage === '/c/Archive c-one'" || fail "the message was rewritten: $(cat "$AZ_FIX/body.json")"
 ! grep -q 'usage: sdd-archive' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "sdd-archive.mjs's command line ran"; }
-# BgvSites' merge policy, as az repos policy list prints it: no-fast-forward only.
+# A merge policy as az repos policy list prints it: no-fast-forward only.
 ado_scenario "$ahead"
 printf '[%s]' "$(mpol '{"allowNoFastForward":true,"scope":[{"matchKind":"Exact","refName":"refs/heads/main","repositoryId":"r"}]}')" > "$AZ_FIX/merge-policies.json"
 apr merge --default main --pr 7 >/dev/null || fail "a no-fast-forward-only branch"

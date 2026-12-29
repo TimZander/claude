@@ -33,7 +33,7 @@ expect_exit 1 apr merge --default main --pr 7 --bypass-reviewers
 grep -q 'archiveBypassReviewers is not true' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "--bypass-reviewers bypassed without the setting"; }
 ends refused "a bypass without the setting"
 no_patch "a bypass without the setting"
-# A Required reviewers policy still waiting (BgvMore: one approval from a group) is met by an
+# A Required reviewers policy still waiting (one approval from a group) is met by an
 # approval: `review`, saying whose approval and to run again, and never "waiting won't meet it".
 ado_scenario "$ahead"
 printf '[%s,%s]' "$(pol $RR queued)" "$(pol $BUILD approved)" > "$AZ_FIX/policies.json"
