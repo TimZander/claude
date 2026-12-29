@@ -64,39 +64,43 @@ the change was made and any important context.
 
 ### Command
 
-Build a single-line command that commits and then pushes, using `;` to chain the commands. Match the syntax to the detected OS.
+Build a single-line command that commits and then pushes, so that the push runs only if the commit succeeds. Never join the steps with a plain `;`: if a hook rejects the commit, the push would still run and send any earlier unpushed commits. Match the syntax to the detected OS.
 
 **If the OS is `Darwin` (macOS) or `Linux`:**
 
 For subject-only messages:
 ```bash
-git commit -m "Subject line here"; git push
+git commit -m "Subject line here" && git push
 ```
 
 For messages with a body, use `$'...'` quoting with literal `\n` for newlines:
 ```bash
-git commit -m $'Subject line here\n\nBody paragraph here, wrapped at 72 characters. Explains why the change was made and any important context.'; git push
+git commit -m $'Subject line here\n\nBody paragraph here, wrapped at 72 characters. Explains why the change was made and any important context.' && git push
 ```
 
 Copy to clipboard: `echo '...' | pbcopy` (macOS) or `echo '...' | xclip -selection clipboard` (Linux, falls back to `xsel --clipboard --input` if `xclip` is not installed).
 
 **If the OS contains `MINGW`, `MSYS`, or `CYGWIN` (Windows):**
 
+PowerShell 5.1 has no `&&`, so test `$?` after each step instead.
+
 For subject-only messages:
 ```powershell
-git commit -m "Subject line here"; git push
+git commit -m "Subject line here"; if ($?) { git push }
 ```
 
 For messages with a body, use `` `n `` for newlines:
 ```powershell
-git commit -m "Subject line here`n`nBody paragraph here, wrapped at 72 characters. Explains why the change was made and any important context."; git push
+git commit -m "Subject line here`n`nBody paragraph here, wrapped at 72 characters. Explains why the change was made and any important context."; if ($?) { git push }
 ```
 
 **Quoting rule (Windows/PowerShell only):** If the commit message body contains words that need quoting, use single quotes — NEVER double quotes. Double-quote escaping (`""` or `\"`) inside the `-m` string breaks PowerShell argument parsing for `git commit`.
-- Bad: `git commit -m "Fix parsing of ""Critical Issues"" section"; git push`
-- Good: `git commit -m "Fix parsing of 'Critical Issues' section"; git push`
+- Bad: `git commit -m "Fix parsing of ""Critical Issues"" section"; if ($?) { git push }`
+- Good: `git commit -m "Fix parsing of 'Critical Issues' section"; if ($?) { git push }`
 
 Copy to clipboard: `echo '...' | clip`
+
+Keep the outer single quotes: inside double quotes, bash replaces `$?` with a number and the command breaks. Write each single quote in the message as `'\''`.
 
 Then tell the user the command has been copied to their clipboard and they can paste it directly.
 

@@ -17,14 +17,14 @@ Describe a piece of work to stage only the files that belong to it. Use this whe
 2. Leaves out junk files, by the same rules as `/craft-stage`, and lists them.
 3. If you described a piece of work, leaves out files that don't clearly belong to it, and lists those separately.
 4. Writes the message, in the same style as `/craft-commit`.
-5. Copies `git add ...; git commit -m "..."; git push` to the clipboard and prints it. It never force pushes.
+5. Copies `git add ... && git commit -m "..." && git push` to the clipboard and prints it. It never force pushes.
 
 Two things to know:
 
 - **Files you already staged go into the commit**, even when they don't match the work you described. Unstage them first if they don't belong.
-- **The push runs even if the commit fails**, because the commands are joined with `;`. That pushes any earlier commits you hadn't pushed yet.
+- **Each step runs only if the one before it succeeds.** If a hook rejects the commit, nothing is pushed.
 
-On Windows, a command whose message has a body uses PowerShell syntax. Paste it into PowerShell, not Git Bash.
+On Windows, the command uses PowerShell syntax: `git add ...; if ($?) { git commit -m "..."; if ($?) { git push } }`. Paste it into PowerShell, not Git Bash.
 
 ## Requirements
 
