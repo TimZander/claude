@@ -16,7 +16,9 @@ Auth: picks up existing `az` CLI credentials via
 
 import argparse
 import concurrent.futures
+import errno
 import http.client
+import itertools
 import json
 import os
 import re
@@ -28,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +52,13 @@ QUEUED_FILES_PER_WORKER = 4
 DEFAULT_MAX_FILES = 30000
 PROGRESS_INTERVAL_SECONDS = 10
 MAX_ATTEMPTS = 3
+# Being told to slow down is not a failure, so throttled requests get more attempts.
+MAX_THROTTLED_ATTEMPTS = 20
+MAX_BACKOFF_SECONDS = 30
+# When this many files in a row fail this way, the server or the network is down.
+MAX_FAILURES_IN_A_ROW = 10
+# On Windows, Ctrl-C is handled only between waits, so long waits are split into steps.
+WAIT_STEP_SECONDS = 0.5
 # Azure DevOps measures usage over 5 minutes, so it has no reason to ask for a longer pause.
 MAX_PAUSE_SECONDS = 300
 # Throttling and gateway errors that a later attempt can clear.
@@ -57,6 +67,8 @@ TRANSIENT_HTTP_CODES = (429, 502, 503, 504)
 TRANSIENT_NETWORK_ERRORS = (
     TimeoutError, socket.timeout, ConnectionError, socket.gaierror, ssl.SSLError, http.client.HTTPException,
 )
+# These arrive as a plain OSError, for example while a VPN reconnects.
+TRANSIENT_ERRNOS = (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH)
 # grep's exit code when some files could not be read.
 EXIT_INCOMPLETE = 3
 
@@ -75,14 +87,17 @@ class SearchStopped(Exception):
 
 
 class RequestGate:
-    """Holds back every worker while Azure DevOps asks for a pause, and releases workers
-    that are waiting when the search stops."""
+    """What parallel workers share: a pause that Azure DevOps asked for, the number of
+    failures in a row, and whether the search is over."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._stopped = threading.Event()
         self._resume_at = 0.0
         self._last_retry_note = None
+        self._failures_in_a_row = 0
+        # Why a worker ended the search, or None.
+        self.failure = None
 
     def wait(self):
         """Return when requests may be sent. Raises SearchStopped once the search is over."""
@@ -91,20 +106,29 @@ class RequestGate:
             if left <= 0:
                 break
             self.sleep(left)
+        self.check()
+
+    def check(self):
         if self._stopped.is_set():
             raise SearchStopped()
 
     def sleep(self, seconds):
-        if self._stopped.wait(seconds):
-            raise SearchStopped()
+        end = time.monotonic() + seconds
+        while True:
+            left = end - time.monotonic()
+            if self._stopped.wait(max(0, min(left, WAIT_STEP_SECONDS))):
+                raise SearchStopped()
+            if left <= WAIT_STEP_SECONDS:
+                return
 
     def pause(self, seconds):
         """Send no request for `seconds`, from any worker."""
         now = time.monotonic()
         with self._lock:
-            already_paused = self._resume_at > now
+            # Workers throttled together ask for nearly the same pause: report it once.
+            is_news = now + seconds > max(self._resume_at, now) + 1
             self._resume_at = max(self._resume_at, now + seconds)
-        if seconds and not already_paused:
+        if is_news:
             _log(f"Azure DevOps asked for a pause: waiting {seconds:.0f}s")
 
     def note_retry(self, message):
@@ -116,12 +140,36 @@ class RequestGate:
             self._last_retry_note = now
         _log(message)
 
-    def stop(self):
+    def answered(self):
+        """The server answered a request, so it is not down."""
+        with self._lock:
+            self._failures_in_a_row = 0
+
+    def failed(self):
+        """Count a file given up on. True once the server or the network must be down."""
+        with self._lock:
+            self._failures_in_a_row += 1
+            return self._failures_in_a_row >= MAX_FAILURES_IN_A_ROW
+
+    def stop(self, failure=None):
+        """End the search. `failure` is the error to report, if there was one."""
+        with self._lock:
+            self.failure = self.failure or failure
         self._stopped.set()
 
 
 # main() gives each command its own gate, so stopping one search can't affect the next.
 _gate = RequestGate()
+
+
+def _wait_for(future, seconds=float("inf")):
+    """Wait until `future` is done or `seconds` have passed, in steps short enough for Ctrl-C."""
+    end = time.monotonic() + seconds
+    while not future.done():
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        concurrent.futures.wait([future], timeout=min(left, WAIT_STEP_SECONDS))
 
 
 def _run_az(command):
@@ -141,7 +189,8 @@ def _run_az(command):
             outcome.set_exception(e)
 
     threading.Thread(target=run, daemon=True).start()
-    return outcome.result(timeout=AZ_TIMEOUT_SECONDS)
+    _wait_for(outcome, AZ_TIMEOUT_SECONDS)
+    return outcome.result(timeout=0)
 
 
 @lru_cache(maxsize=1)
@@ -189,10 +238,17 @@ def _tfvc_changeset_url(org, changeset_id):
     )
 
 
-def _current_token():
-    """Return the cached token. The lock stops parallel workers from each starting `az`."""
+def _current_token(gate):
+    """Return the cached token. The lock stops parallel workers from each starting `az`.
+
+    If `az` fails, the search is over: workers in line for the lock must not start it again."""
     with _token_lock:
-        return get_access_token()
+        gate.check()
+        try:
+            return get_access_token()
+        except SystemExit as e:
+            gate.stop(e.code)
+            raise
 
 
 def _discard_token(token):
@@ -211,15 +267,16 @@ def _retry_after(headers):
         return 0
 
 
-def _is_sign_in_page(resp):
-    """True if Azure DevOps answered rejected credentials with a sign-in page, not a 401."""
+def _sign_in_page(resp):
+    """Describe the answer if it is a sign-in page or another host's page. None if it is content."""
     final = urllib.parse.urlsplit(resp.geturl())
     host = final.hostname or ""
-    return (
-        resp.status == 203
-        or "/_signin" in final.path.lower()
-        or not (host == "dev.azure.com" or host.endswith(".visualstudio.com"))
-    )
+    # Azure DevOps can answer rejected credentials with a 203 and a sign-in page, not a 401.
+    if resp.status == 203 or "/_signin" in final.path.lower():
+        return f"{resp.status}, a sign-in page"
+    if not (host == "dev.azure.com" or host.endswith(".visualstudio.com")):
+        return f"{resp.status}, a page from {host}"
+    return None
 
 
 def _error_body(error):
@@ -231,75 +288,94 @@ def _error_body(error):
         return f"(body not readable: {e!r})"
 
 
+def _end_search(gate, message):
+    gate.stop(message)
+    sys.exit(message)
+
+
 def _ado_request(url, accept, *, fatal=True):
     """GET a TFVC URL. Returns response bytes on success, or None on error when fatal=False.
     When fatal=True (default), exits the process on any HTTP/network error.
 
     Throttling, gateway errors, timeouts and dropped connections are retried. Rejected
     credentials get one new token, because a long search can outlive the token it started
-    with. If that is rejected too, the process exits even when fatal=False: no other file
-    could be read either."""
+    with. The process exits even when fatal=False if the credentials are rejected again, or
+    if many files in a row fail: no other file could be read either."""
     gate = _gate
-    rejected_token = None
-    attempt = 1
+    renewed = False
+    attempts = 0
+    throttled = 0
     while True:
+        token = _current_token(gate)
         gate.wait()
-        token = _current_token()
-        if token == rejected_token:
-            sys.exit("Error: Azure DevOps rejected the credentials (401), and 'az' has no newer token. Run 'az login'.")
         req = urllib.request.Request(
             url,
             headers={
-                "Authorization": f"Bearer {token}",
                 "Accept": accept,
                 # Ask for a 401 instead of a redirect to a sign-in page.
                 "X-TFS-FedAuthRedirect": "Suppress",
             },
         )
-        unauthorized = False
+        # Not sent on after a redirect, which could lead to another host.
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+        rejected = None
+        code = None
         try:
             with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
                 content = resp.read()
                 # Azure DevOps also sends Retry-After on successes, before it starts refusing.
                 pause = _retry_after(resp.headers)
-                if not _is_sign_in_page(resp):
+                rejected = _sign_in_page(resp)
+                if rejected is None:
                     gate.pause(pause)
+                    gate.answered()
                     return content
-                unauthorized = True
         except urllib.error.HTTPError as e:
-            unauthorized = e.code == 401
-            retryable = e.code in TRANSIENT_HTTP_CODES
+            code = e.code
             pause = _retry_after(e.headers)
-            reason = f"{e.code} {e.reason}"
+            reason = f"{code} {e.reason}"
+            retryable = code in TRANSIENT_HTTP_CODES
             msg = f"Error: TFVC API call failed: {reason}\nURL: {url}\nResponse: {_error_body(e)}"
+            if code == 401:
+                rejected = reason
             e.close()
         except (OSError, http.client.HTTPException) as e:
             # URLError wraps connection failures; a timeout or dropped connection while
             # reading the body arrives unwrapped.
             reason = e.reason if isinstance(e, urllib.error.URLError) else e
             retryable = (
-                isinstance(reason, TRANSIENT_NETWORK_ERRORS)
-                and not isinstance(reason, ssl.SSLCertVerificationError)
-            )
+                isinstance(reason, TRANSIENT_NETWORK_ERRORS) or getattr(reason, "errno", None) in TRANSIENT_ERRNOS
+            ) and not isinstance(reason, ssl.SSLCertVerificationError)
             pause = 0
             msg = f"Error: TFVC API call failed to reach server: {reason!r}\nURL: {url}"
-        if unauthorized:
-            if rejected_token is not None:
-                sys.exit("Error: Azure DevOps rejected the credentials (401), also with a new token. Run 'az login'.")
-            rejected_token = token
+        gate.pause(pause)
+        if rejected:
+            if renewed:
+                _end_search(gate, f"Error: Azure DevOps rejected the credentials twice ({rejected}). Run 'az login'.")
+            renewed = True
             _discard_token(token)
             continue
-        if not retryable or attempt == MAX_ATTEMPTS:
+        if not retryable:
+            break
+        if code == 429 or pause:
+            throttled += 1
+            tries, limit = throttled, MAX_THROTTLED_ATTEMPTS
+        else:
+            attempts += 1
+            tries, limit = attempts, MAX_ATTEMPTS
+        if tries == limit:
             break
         gate.note_retry(f"Retrying after a failed request ({reason})")
-        if pause:
-            gate.pause(pause)
-        else:
-            gate.sleep(2 ** (attempt - 1))
-        attempt += 1
+        if not pause:
+            gate.sleep(min(2 ** (tries - 1), MAX_BACKOFF_SECONDS))
     if fatal:
         sys.exit(msg)
     _log(msg)
+    # A 403 or 404 is about one file. Anything else can be the server or the network.
+    if code is not None and code < 500 and code != 429:
+        gate.answered()
+    elif gate.failed():
+        _end_search(gate, f"Error: {MAX_FAILURES_IN_A_ROW} files in a row could not be read, so the search stopped.")
     return None
 
 
@@ -369,50 +445,98 @@ def mirror_lookup(mirror, mirror_prefix, tfvc_path):
 
 def _cache_dir():
     """Folder of the content cache. ~/.cache is used on Windows too, because a packaged
-    parent app can redirect %LOCALAPPDATA% to a private copy."""
+    parent app can redirect %LOCALAPPDATA% to a private copy.
+
+    Raises ValueError for a relative folder: it could put the cache inside a repository."""
     override = os.environ.get("TFVC_SEARCH_CACHE_DIR")
-    if override:
-        return Path(override)
     base = os.environ.get("XDG_CACHE_HOME")
-    return (Path(base) if base else Path.home() / ".cache") / "tfvc-search"
+    if override:
+        folder = _local_path(override)
+    elif base:
+        folder = _local_path(base) / "tfvc-search"
+    else:
+        # expanduser leaves the "~" in place when there is no home folder.
+        folder = Path(os.path.expanduser("~")) / ".cache" / "tfvc-search"
+    if not folder.is_absolute():
+        raise ValueError(f"no usable cache folder: '{folder}' is not an absolute path")
+    return folder
+
+
+def _local_path(value):
+    """A folder from the environment. Git Bash doesn't convert /c/x to C:/x when
+    MSYS_NO_PATHCONV is set, and Windows would read it as C:/c/x."""
+    if os.name == "nt":
+        value = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", value)
+    return Path(value)
 
 
 class ContentCache:
     """File contents from earlier searches, kept with the changeset that last changed each file.
 
     An entry is used only when its changeset equals the one in the current server listing, so
-    a cached search returns the same results as a fresh one. The cache is optional: any
-    SQLite or disk error turns it off with a warning, and the search downloads instead.
+    a cached search returns the same results as a fresh one. The cache is optional: when it
+    can't be read, the search downloads instead, and when it can't be written, the search
+    still reads it.
     """
 
     FILE_NAME = "content.sqlite3"
     BUSY_TIMEOUT_SECONDS = 10
+    # Raise this when the table or _decode_content changes, so that old entries are dropped.
+    FORMAT = 1
 
     def __init__(self, org):
         self._org = org.lower()
         self._lock = threading.Lock()
         self._versions = {}
         self._db = None
+        self._writable = True
+
+    @property
+    def is_open(self):
+        return self._db is not None
 
     def open(self):
         """Connect and load the known versions. Until then the cache holds nothing."""
         try:
             folder = _cache_dir()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            file = folder / self.FILE_NAME
+            # The folder can exist already, readable by others. SQLite gives its other files the same mode.
+            file.touch(mode=0o600)
             # Autocommit: each file is saved as it arrives, so a stopped search keeps its work.
             self._db = sqlite3.connect(
-                folder / self.FILE_NAME, timeout=self.BUSY_TIMEOUT_SECONDS,
-                isolation_level=None, check_same_thread=False,
+                file, timeout=self.BUSY_TIMEOUT_SECONDS, isolation_level=None, check_same_thread=False,
             )
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
-            self._db.execute(
-                "CREATE TABLE IF NOT EXISTS files (org TEXT, path TEXT, version INTEGER, content TEXT, "
-                "PRIMARY KEY (org, path))"
-            )
+            # Overwrite removed content instead of leaving it in the file.
+            self._db.execute("PRAGMA secure_delete=ON")
+            if self._format() != self.FORMAT:
+                self._create()
             self._versions = dict(self._db.execute("SELECT path, version FROM files WHERE org = ?", (self._org,)))
-        except (sqlite3.Error, OSError) as e:
+        except (sqlite3.Error, OSError, ValueError) as e:
             self._disable(e)
+
+    def _format(self):
+        return self._db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _create(self):
+        self._db.execute("BEGIN IMMEDIATE")
+        # Another search may have created the table while this one waited.
+        if self._format() != self.FORMAT:
+            self._db.execute("DROP TABLE IF EXISTS files")
+            self._db.execute(
+                "CREATE TABLE files (org TEXT, path TEXT, version INTEGER, content TEXT, PRIMARY KEY (org, path))"
+            )
+            self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+        self._db.execute("COMMIT")
+
+    def forget_missing(self, scope, listed_paths):
+        """Remove the entries under `scope` that the server no longer lists."""
+        listed = {x.lower() for x in listed_paths}
+        gone = [x for x in self._versions if x not in listed and _path_is_under(x, scope)]
+        if gone:
+            self._write("DELETE FROM files WHERE org = ? AND path = ?", [(self._org, x) for x in gone])
 
     def has(self, path, version):
         return version is not None and self._versions.get(path.lower()) == version
@@ -436,18 +560,22 @@ class ContentCache:
         return row[0] if row else None
 
     def put(self, path, version, content):
-        if version is None:
-            return
+        if version is not None:
+            self._write(
+                "INSERT OR REPLACE INTO files (org, path, version, content) VALUES (?, ?, ?, ?)",
+                [(self._org, path.lower(), version, content)],
+            )
+
+    def _write(self, statement, rows):
         with self._lock:
-            if self._db is None:
+            if self._db is None or not self._writable:
                 return
             try:
-                self._db.execute(
-                    "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
-                    (self._org, path.lower(), version, content),
-                )
-            except (sqlite3.Error, UnicodeError) as e:
-                self._disable(e)
+                self._db.executemany(statement, rows)
+            except sqlite3.Error as e:
+                # What is already in the cache can still be read.
+                self._writable = False
+                _log(f"Warning: this search saves nothing more in the file cache ({e})")
 
     def close(self):
         with self._lock:
@@ -456,7 +584,10 @@ class ContentCache:
                 self._db = None
 
     def _disable(self, error):
-        _log(f"Warning: file cache is off for this search ({error}). If this repeats, run clear-cache.")
+        # SQLite raises the base class itself for a damaged file, and subclasses for locks and full disks.
+        damaged = type(error) is sqlite3.DatabaseError
+        hint = " Run clear-cache to delete the damaged cache." if damaged else ""
+        _log(f"Warning: file cache is off for this search ({error}).{hint}")
         self._versions = {}
         if self._db is not None:
             self._db.close()
@@ -464,15 +595,17 @@ class ContentCache:
 
 
 def cmd_clear_cache(_args):
-    # SQLite keeps recent writes in -wal and -shm files beside the database.
-    files = [_cache_dir() / (ContentCache.FILE_NAME + x) for x in ("", "-wal", "-shm")]
-    size = sum(x.stat().st_size for x in files if x.exists())
     try:
+        folder = _cache_dir()
+        # SQLite keeps recent writes in -wal and -shm files beside the database.
+        files = [folder / (ContentCache.FILE_NAME + x) for x in ("", "-wal", "-shm")]
+        files = [x for x in files if x.exists()]
+        size = sum(x.stat().st_size for x in files)
         for file in files:
             file.unlink(missing_ok=True)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         sys.exit(f"Error: could not delete the cache: {e}\nHint: wait for running searches to finish, then retry.")
-    print(f"Cleared {size / 1_000_000:.1f} MB from {_cache_dir()}")
+    print(f"Cleared {size / 1_000_000:.1f} MB from {folder}" if files else f"No cache in {folder}")
 
 
 def cmd_ls(args):
@@ -506,12 +639,17 @@ def cmd_grep(args):
     cache = ContentCache(args.org)
     with _Progress() as progress:
         try:
-            paths, load = _mirror_source(args, progress) or _rest_source(args, cache)
-            progress.total = len(paths)
+            paths, load = _mirror_source(args, progress) or _rest_source(args, cache, progress)
+            progress.start_search(len(paths))
             for path, content in _load_in_order(paths, load, args.workers):
                 progress.record(None if content is None else _emit_matches(path, content, pattern))
+        except (SearchStopped, SystemExit) as e:
+            if progress.done:
+                _log(f"Warning: stopped after {progress.done} of {progress.total} files, so these results are incomplete")
+            # A worker can be released before the one that failed is reached in file order.
+            sys.exit(_gate.failure if isinstance(e, SearchStopped) else e.code)
         finally:
-            # Workers still waiting to retry would otherwise keep the process alive.
+            # Workers still waiting to retry would otherwise keep going.
             _gate.stop()
             cache.close()
     progress.finish()
@@ -561,7 +699,7 @@ def _mirror_source(args, progress):
     return files, lambda path: _read_local(files[path])
 
 
-def _rest_source(args, cache):
+def _rest_source(args, cache, progress):
     """Return (TFVC paths, load) for a scope listed over REST.
 
     Each file comes from the mirror when it has a readable copy, then from the cache when it
@@ -577,24 +715,36 @@ def _rest_source(args, cache):
     local_files = {x: mirror_lookup(args.mirror, args.mirror_prefix, x) for x in versions}
     if not args.no_cache:
         cache.open()
+        cache.forget_missing(args.scope, (x["path"] for x in items if x.get("path")))
     cached = sum(local_files[x] is None and cache.has(x, version) for x, version in versions.items())
     downloads = sum(x is None for x in local_files.values()) - cached
     if downloads > args.max_files:
         sys.exit(
             f"Error: this search would download {downloads} files, over the limit of {args.max_files}. "
             "Nothing was searched.\n"
-            "Hint: narrow --scope or --file-glob, search one subfolder at a time, or raise --max-files."
+            "Hint: narrow --scope or --file-glob, or search one subfolder at a time."
         )
-    _log(f"Searching {len(versions)} files ({cached} unchanged in the cache), {args.workers} at a time ...")
+    from_cache = f", {cached} unchanged in the cache" if cache.is_open else ""
+    _log(f"Searching {len(versions)} files ({downloads} to download{from_cache}), {args.workers} at a time ...")
+    progress.downloads = downloads
+    download_numbers = itertools.count(1)
 
     def load(path):
         content = _read_local(local_files[path]) if local_files[path] else None
         if content is None:
             content = cache.get(path, versions[path])
-        if content is None:
-            content = tfvc_item_content(args.org, args.project, path, fatal=False)
-            if content is not None:
-                cache.put(path, versions[path], content)
+        if content is not None:
+            return content
+        # A mirror or cache that fails partway can cause more downloads than were counted.
+        if next(download_numbers) > args.max_files:
+            _end_search(_gate, (
+                f"Error: the search stopped at the limit of {args.max_files} downloads, because files "
+                "in the mirror or the cache could not be read."
+            ))
+        content = tfvc_item_content(args.org, args.project, path, fatal=False)
+        progress.count_download()
+        if content is not None:
+            cache.put(path, versions[path], content)
         return content
 
     return versions, load
@@ -608,10 +758,16 @@ class _Progress:
 
     def __init__(self):
         self.total = None
+        # Files to download, or None for a search of local files only.
+        self.downloads = None
+        self.downloaded = 0
+        self._lock = threading.Lock()
         self.done = 0
+        self.searched = 0
         self.matches = 0
         self.unreadable = 0
         self._start = time.monotonic()
+        self._search_start = self._start
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._report_until_stopped, daemon=True)
 
@@ -623,12 +779,21 @@ class _Progress:
         self._stopped.set()
         self._thread.join()
 
+    def start_search(self, total):
+        self._search_start = time.monotonic()
+        self.total = total
+
+    def count_download(self):
+        with self._lock:
+            self.downloaded += 1
+
     def record(self, match_count):
         """Count one finished file. `match_count` is None if it could not be read."""
         self.done += 1
         if match_count is None:
             self.unreadable += 1
         else:
+            self.searched += 1
             self.matches += match_count
 
     def status(self):
@@ -636,12 +801,19 @@ class _Progress:
         if self.total is None:
             return f"Progress: still listing files, {elapsed:.0f}s elapsed"
         done = self.done
-        left = f", about {elapsed / done * (self.total - done):.0f}s left" if done else ""
-        return f"Progress: {done}/{self.total} files, {self.matches} matching lines, {elapsed:.0f}s elapsed{left}"
+        # Cached files take almost no time, so the estimate follows the downloads.
+        finished, planned = (done, self.total) if self.downloads is None else (self.downloaded, self.downloads)
+        per_file = (time.monotonic() - self._search_start) / finished if finished else 0
+        left = f", about {per_file * (planned - finished):.0f}s left" if 0 < finished <= planned else ""
+        unreadable = f", {self.unreadable} unreadable" if self.unreadable else ""
+        return (
+            f"Progress: {done}/{self.total} files, {self.matches} matching lines{unreadable}, "
+            f"{elapsed:.0f}s elapsed{left}"
+        )
 
     def finish(self):
         elapsed = time.monotonic() - self._start
-        _log(f"Done: {self.done} files, {self.matches} matching lines, {elapsed:.0f}s")
+        _log(f"Done: {self.searched} files, {self.matches} matching lines, {elapsed:.0f}s")
         if self.unreadable:
             _log(f"Warning: {self.unreadable} files or folders could not be read, so these results are incomplete")
 
@@ -667,6 +839,7 @@ def _load_in_order(paths, load, workers):
             if not pending:
                 return
             path, future = pending.popleft()
+            _wait_for(future)
             yield path, future.result()
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
@@ -725,6 +898,12 @@ def _worker_count(value):
     return int(value)
 
 
+def _file_limit(value):
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return int(value)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="tfvc-search",
@@ -752,7 +931,7 @@ def build_parser():
     p_grep.add_argument("--pattern", required=True, help="Python regex to search for")
     p_grep.add_argument("--file-glob", help="Filter filenames by glob (e.g. '*.sql')")
     p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help=f"Files to fetch at once over REST, 1-{MAX_WORKERS} (default: %(default)s)")
-    p_grep.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
+    p_grep.add_argument("--max-files", type=_file_limit, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
     p_grep.add_argument("--no-cache", action="store_true", help="Download every file, and neither read nor write the local cache")
     p_grep.set_defaults(func=cmd_grep)
 
@@ -859,11 +1038,44 @@ def main(argv=None):
     args.func(args)
 
 
+def run_process():
+    """Run main() and end the process at once.
+
+    A normal exit waits for every worker, so an error could be followed by a minute of
+    silence while downloads in progress, or a hung `az`, finish."""
+    # A piped stdout on Windows uses the system code page, and one character outside it
+    # would end the whole search with a UnicodeEncodeError. It also turns \n into \r\n.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    code = 1
+    try:
+        main()
+        sys.stdout.flush()
+        code = 0
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            _log(e.code)
+        else:
+            code = e.code or 0
+    except KeyboardInterrupt:
+        _log("Stopped by the user")
+        code = 130
+    except OSError as e:
+        # `| head` closes the pipe early. Windows reports that as EINVAL.
+        if e.errno not in (errno.EPIPE, errno.EINVAL):
+            traceback.print_exc()
+        else:
+            _log("Stopped: the program reading the output closed it")
+    except Exception:
+        traceback.print_exc()
+    try:
+        sys.stdout.flush()
+    except OSError:
+        pass
+    os._exit(code)
+
+
 if __name__ == "__main__":
     if sys.version_info < (3, 9):
         sys.exit("Error: tfvc-search needs Python 3.9 or later.")
-    # A piped stdout on Windows uses the system code page, and one character outside it
-    # would end the whole search with a UnicodeEncodeError.
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
-    main()
+    run_process()

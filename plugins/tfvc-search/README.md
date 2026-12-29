@@ -79,18 +79,20 @@ Output is UTF-8. `grep` also reports on stderr: the number of files it will sear
 |---|---|
 | 0 | Every file was searched (whether or not anything matched) |
 | 3 | Some files could not be read, so the results are incomplete |
-| 1 or 2 | The search could not run, or was stopped by an error |
+| 1 or 2 | The search could not run, or was stopped by an error. Matches already printed are incomplete |
+| 130 | Stopped with Ctrl-C |
 
-Over REST, `grep` downloads every file in scope that isn't in the [cache](#cache), 16 at a time (`--workers`, 1 to 32). When measured, a 20,000-file database took about 5 minutes. A search that would download more than 30,000 files stops before it starts (`--max-files`). Throttled requests, timeouts and dropped connections are retried, and all workers pause when Azure DevOps asks for it.
+Over REST, `grep` downloads every file in scope that isn't in the [cache](#cache), 16 at a time (`--workers`, 1 to 32). When measured, a 20,000-file database took about 5 minutes. A search that would download more than 30,000 files stops before it starts (`--max-files`). Throttled requests, timeouts and dropped connections are retried, and all workers pause when Azure DevOps asks for it. The search stops when 10 files in a row fail because of the server or the network.
 
 ## Cache
 
 `grep` keeps the files it downloads and reuses each one until its changeset changes. Results stay current, because every search still gets the current file list from the server. When measured on a 20,000-file database, the first search took about 5 minutes, a repeat took 14 seconds, and the cache took 45 MB.
 
-- **Where:** `~/.cache/tfvc-search/content.sqlite3`, or `$XDG_CACHE_HOME/tfvc-search/`. Set `TFVC_SEARCH_CACHE_DIR` to use another folder.
-- **What it holds:** a plain-text copy of every file searched, including files you may lose access to later. Run `clear-cache` to delete it, or use `--no-cache` to search without it.
-- **What uses it:** only `grep`. `read` always downloads the current file.
-- **When it fails:** a damaged or locked cache prints a warning, and the search downloads the files instead.
+- **Where:** `~/.cache/tfvc-search/content.sqlite3`, or `$XDG_CACHE_HOME/tfvc-search/`. Set `TFVC_SEARCH_CACHE_DIR` to an absolute path to use another folder. It must be on a local disk: SQLite's shared mode doesn't work on network drives.
+- **What it holds:** a plain-text copy of every file `grep` downloaded, including files you may lose access to later. When a search finds that a file is gone from the server, its copy is removed. Nothing else is, so the cache grows with the scopes you search. Run `clear-cache` to delete it, or use `--no-cache` to search without it.
+- **What uses it:** only `grep`. `read` never does.
+- **When it fails:** a search that can't read the cache prints a warning and downloads the files instead, up to `--max-files`. If it can't write to the cache, it still uses what is there.
+- **Clearing it:** wait for running searches to finish first. On Windows `clear-cache` refuses while one is running; elsewhere, that search's downloads are not kept.
 
 ## Path-escaping note
 
