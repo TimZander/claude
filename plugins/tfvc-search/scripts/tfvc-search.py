@@ -8,6 +8,7 @@ Subcommands:
     ls                List files/folders under a TFVC path
     changeset         Show metadata for a TFVC changeset (author, date, comment)
     changeset-files   List files changed in a TFVC changeset
+    clear-cache       Delete the file contents that grep has cached on this machine
 
 Auth: picks up existing `az` CLI credentials via
 `az account get-access-token --resource <ADO>`. Run `az login` first if unauthenticated.
@@ -17,11 +18,13 @@ import argparse
 import concurrent.futures
 import errno
 import http.client
+import itertools
 import json
 import os
 import re
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -440,6 +443,171 @@ def mirror_lookup(mirror, mirror_prefix, tfvc_path):
     return local if local.is_file() else None
 
 
+def _cache_dir():
+    """Folder of the content cache. ~/.cache is used on Windows too, because a packaged
+    parent app can redirect %LOCALAPPDATA% to a private copy.
+
+    Raises ValueError for a relative folder: it could put the cache inside a repository."""
+    override = os.environ.get("TFVC_SEARCH_CACHE_DIR")
+    base = os.environ.get("XDG_CACHE_HOME")
+    if override:
+        folder = _local_path(override)
+    elif base:
+        folder = _local_path(base) / "tfvc-search"
+    else:
+        # expanduser leaves the "~" in place when there is no home folder.
+        folder = Path(os.path.expanduser("~")) / ".cache" / "tfvc-search"
+    if not folder.is_absolute():
+        raise ValueError(f"no usable cache folder: '{folder}' is not an absolute path")
+    return folder
+
+
+def _local_path(value):
+    """A folder from the environment. Git Bash doesn't convert /c/x to C:/x when
+    MSYS_NO_PATHCONV is set, and Windows would read it as C:/c/x."""
+    if os.name == "nt":
+        value = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", value)
+    return Path(value)
+
+
+class ContentCache:
+    """File contents from earlier searches, kept with the changeset that last changed each file.
+
+    An entry is used only when its changeset equals the one in the current server listing, so
+    a cached search returns the same results as a fresh one. The cache is optional: when it
+    can't be read, the search downloads instead, and when it can't be written, the search
+    still reads it.
+    """
+
+    FILE_NAME = "content.sqlite3"
+    BUSY_TIMEOUT_SECONDS = 10
+    # Raise this when the table or _decode_content changes, so that old entries are dropped.
+    FORMAT = 1
+
+    def __init__(self, org):
+        self._org = org.lower()
+        self._lock = threading.Lock()
+        self._versions = {}
+        self._db = None
+        self._writable = True
+
+    @property
+    def is_open(self):
+        return self._db is not None
+
+    def open(self):
+        """Connect and load the known versions. Until then the cache holds nothing."""
+        try:
+            folder = _cache_dir()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            file = folder / self.FILE_NAME
+            # The folder can exist already, readable by others. SQLite gives its other files the same mode.
+            file.touch(mode=0o600)
+            # Autocommit: each file is saved as it arrives, so a stopped search keeps its work.
+            self._db = sqlite3.connect(
+                file, timeout=self.BUSY_TIMEOUT_SECONDS, isolation_level=None, check_same_thread=False,
+            )
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            # Overwrite removed content instead of leaving it in the file.
+            self._db.execute("PRAGMA secure_delete=ON")
+            if self._format() != self.FORMAT:
+                self._create()
+            self._versions = dict(self._db.execute("SELECT path, version FROM files WHERE org = ?", (self._org,)))
+        except (sqlite3.Error, OSError, ValueError) as e:
+            self._disable(e)
+
+    def _format(self):
+        return self._db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _create(self):
+        self._db.execute("BEGIN IMMEDIATE")
+        # Another search may have created the table while this one waited.
+        if self._format() != self.FORMAT:
+            self._db.execute("DROP TABLE IF EXISTS files")
+            self._db.execute(
+                "CREATE TABLE files (org TEXT, path TEXT, version INTEGER, content TEXT, PRIMARY KEY (org, path))"
+            )
+            self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+        self._db.execute("COMMIT")
+
+    def forget_missing(self, scope, listed_paths):
+        """Remove the entries under `scope` that the server no longer lists."""
+        listed = {x.lower() for x in listed_paths}
+        gone = [x for x in self._versions if x not in listed and _path_is_under(x, scope)]
+        if gone:
+            self._write("DELETE FROM files WHERE org = ? AND path = ?", [(self._org, x) for x in gone])
+
+    def has(self, path, version):
+        return version is not None and self._versions.get(path.lower()) == version
+
+    def get(self, path, version):
+        """Return the content of `path` as of changeset `version`, or None."""
+        if not self.has(path, version):
+            return None
+        with self._lock:
+            if self._db is None:
+                return None
+            try:
+                # Check the version again: another search may have replaced the row.
+                row = self._db.execute(
+                    "SELECT content FROM files WHERE org = ? AND path = ? AND version = ?",
+                    (self._org, path.lower(), version),
+                ).fetchone()
+            except sqlite3.Error as e:
+                self._disable(e)
+                return None
+        return row[0] if row else None
+
+    def put(self, path, version, content):
+        if version is not None:
+            self._write(
+                "INSERT OR REPLACE INTO files (org, path, version, content) VALUES (?, ?, ?, ?)",
+                [(self._org, path.lower(), version, content)],
+            )
+
+    def _write(self, statement, rows):
+        with self._lock:
+            if self._db is None or not self._writable:
+                return
+            try:
+                self._db.executemany(statement, rows)
+            except sqlite3.Error as e:
+                # What is already in the cache can still be read.
+                self._writable = False
+                _log(f"Warning: this search saves nothing more in the file cache ({e})")
+
+    def close(self):
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
+
+    def _disable(self, error):
+        # SQLite raises the base class itself for a damaged file, and subclasses for locks and full disks.
+        damaged = type(error) is sqlite3.DatabaseError
+        hint = " Run clear-cache to delete the damaged cache." if damaged else ""
+        _log(f"Warning: file cache is off for this search ({error}).{hint}")
+        self._versions = {}
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+
+def cmd_clear_cache(_args):
+    try:
+        folder = _cache_dir()
+        # SQLite keeps recent writes in -wal and -shm files beside the database.
+        files = [folder / (ContentCache.FILE_NAME + x) for x in ("", "-wal", "-shm")]
+        files = [x for x in files if x.exists()]
+        size = sum(x.stat().st_size for x in files)
+        for file in files:
+            file.unlink(missing_ok=True)
+    except (OSError, ValueError) as e:
+        sys.exit(f"Error: could not delete the cache: {e}\nHint: wait for running searches to finish, then retry.")
+    print(f"Cleared {size / 1_000_000:.1f} MB from {folder}" if files else f"No cache in {folder}")
+
+
 def cmd_ls(args):
     items = tfvc_items_list(
         args.org, args.project, args.scope,
@@ -468,9 +636,10 @@ def cmd_grep(args):
     except re.error as e:
         sys.exit(f"Error: invalid regex {args.pattern!r}: {e}")
 
+    cache = ContentCache(args.org)
     with _Progress() as progress:
         try:
-            paths, load = _mirror_source(args, progress) or _rest_source(args)
+            paths, load = _mirror_source(args, progress) or _rest_source(args, cache, progress)
             progress.start_search(len(paths))
             for path, content in _load_in_order(paths, load, args.workers):
                 progress.record(None if content is None else _emit_matches(path, content, pattern))
@@ -482,6 +651,7 @@ def cmd_grep(args):
         finally:
             # Workers still waiting to retry would otherwise keep going.
             _gate.stop()
+            cache.close()
     progress.finish()
     if progress.unreadable:
         sys.exit(EXIT_INCOMPLETE)
@@ -529,32 +699,55 @@ def _mirror_source(args, progress):
     return files, lambda path: _read_local(files[path])
 
 
-def _rest_source(args):
+def _rest_source(args, cache, progress):
     """Return (TFVC paths, load) for a scope listed over REST.
 
-    Each file comes from the mirror when it has a readable copy, and is downloaded otherwise.
+    Each file comes from the mirror when it has a readable copy, then from the cache when it
+    hasn't changed since, and is downloaded otherwise.
     A file that can't be read loads as None — partial results beat total failure."""
     _log(f"Listing files under {args.scope} ...")
     items = tfvc_items_list(args.org, args.project, args.scope, "Full")
-    local_files = {
-        x["path"]: mirror_lookup(args.mirror, args.mirror_prefix, x["path"]) for x in items
+    versions = {
+        x["path"]: x.get("version") for x in items
         if x.get("path") and not x.get("isFolder")
         and (not args.file_glob or fnmatch(Path(x["path"]).name, args.file_glob))
     }
-    downloads = sum(x is None for x in local_files.values())
+    local_files = {x: mirror_lookup(args.mirror, args.mirror_prefix, x) for x in versions}
+    if not args.no_cache:
+        cache.open()
+        cache.forget_missing(args.scope, (x["path"] for x in items if x.get("path")))
+    cached = sum(local_files[x] is None and cache.has(x, version) for x, version in versions.items())
+    downloads = sum(x is None for x in local_files.values()) - cached
     if downloads > args.max_files:
         sys.exit(
             f"Error: this search would download {downloads} files, over the limit of {args.max_files}. "
             "Nothing was searched.\n"
             "Hint: narrow --scope or --file-glob, or search one subfolder at a time."
         )
-    _log(f"Searching {len(local_files)} files, {args.workers} at a time ...")
+    from_cache = f", {cached} unchanged in the cache" if cache.is_open else ""
+    _log(f"Searching {len(versions)} files ({downloads} to download{from_cache}), {args.workers} at a time ...")
+    progress.downloads = downloads
+    download_numbers = itertools.count(1)
 
     def load(path):
         content = _read_local(local_files[path]) if local_files[path] else None
-        return content if content is not None else tfvc_item_content(args.org, args.project, path, fatal=False)
+        if content is None:
+            content = cache.get(path, versions[path])
+        if content is not None:
+            return content
+        # A mirror or cache that fails partway can cause more downloads than were counted.
+        if next(download_numbers) > args.max_files:
+            _end_search(_gate, (
+                f"Error: the search stopped at the limit of {args.max_files} downloads, because files "
+                "in the mirror or the cache could not be read."
+            ))
+        content = tfvc_item_content(args.org, args.project, path, fatal=False)
+        progress.count_download()
+        if content is not None:
+            cache.put(path, versions[path], content)
+        return content
 
-    return local_files, load
+    return versions, load
 
 
 class _Progress:
@@ -565,6 +758,10 @@ class _Progress:
 
     def __init__(self):
         self.total = None
+        # Files to download, or None for a search of local files only.
+        self.downloads = None
+        self.downloaded = 0
+        self._lock = threading.Lock()
         self.done = 0
         self.searched = 0
         self.matches = 0
@@ -586,6 +783,10 @@ class _Progress:
         self._search_start = time.monotonic()
         self.total = total
 
+    def count_download(self):
+        with self._lock:
+            self.downloaded += 1
+
     def record(self, match_count):
         """Count one finished file. `match_count` is None if it could not be read."""
         self.done += 1
@@ -600,8 +801,10 @@ class _Progress:
         if self.total is None:
             return f"Progress: still listing files, {elapsed:.0f}s elapsed"
         done = self.done
-        per_file = (time.monotonic() - self._search_start) / done if done else 0
-        left = f", about {per_file * (self.total - done):.0f}s left" if done else ""
+        # Cached files take almost no time, so the estimate follows the downloads.
+        finished, planned = (done, self.total) if self.downloads is None else (self.downloaded, self.downloads)
+        per_file = (time.monotonic() - self._search_start) / finished if finished else 0
+        left = f", about {per_file * (planned - finished):.0f}s left" if 0 < finished <= planned else ""
         unreadable = f", {self.unreadable} unreadable" if self.unreadable else ""
         return (
             f"Progress: {done}/{self.total} files, {self.matches} matching lines{unreadable}, "
@@ -729,6 +932,7 @@ def build_parser():
     p_grep.add_argument("--file-glob", help="Filter filenames by glob (e.g. '*.sql')")
     p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help=f"Files to fetch at once over REST, 1-{MAX_WORKERS} (default: %(default)s)")
     p_grep.add_argument("--max-files", type=_file_limit, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
+    p_grep.add_argument("--no-cache", action="store_true", help="Download every file, and neither read nor write the local cache")
     p_grep.set_defaults(func=cmd_grep)
 
     p_read = sub.add_parser("read", help="Read content of a single TFVC item")
@@ -753,6 +957,9 @@ def build_parser():
     p_csf = sub.add_parser("changeset-files", help="List files changed in a TFVC changeset")
     add_changeset_args(p_csf)
     p_csf.set_defaults(func=cmd_changeset_files)
+
+    p_clear = sub.add_parser("clear-cache", help="Delete the file contents that grep has cached on this machine")
+    p_clear.set_defaults(func=cmd_clear_cache)
 
     return parser
 
@@ -825,7 +1032,8 @@ def main(argv=None):
     if getattr(args, "mirror", None):
         args.mirror = args.mirror.rstrip("/\\")
 
-    args.org = _normalize_org(args.org)
+    if getattr(args, "org", None):
+        args.org = _normalize_org(args.org)
 
     args.func(args)
 

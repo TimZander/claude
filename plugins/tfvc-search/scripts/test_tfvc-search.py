@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -45,6 +46,12 @@ def setUpModule():
     which = mock.patch("shutil.which", return_value="az")
     which.start()
     unittest.addModuleCleanup(which.stop)
+    # Keep every test away from the developer's real cache.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    environment = mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": folder.name})
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
 
 
 def _fake_token_subprocess():
@@ -1652,6 +1659,23 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(still_running)
         self.assertEqual(len(lines), printed)
 
+    def test_status_with_cached_files_estimates_from_downloads(self):
+        # Arrange: 90 cached files are done at once, and 1 of 10 downloads took 30 seconds.
+        elapsed = 30
+        clock = FakeClock(self)
+        progress = tfvc._Progress()
+        progress.downloads = 10
+        progress.start_search(100)
+        for _ in range(91):
+            progress.record(0)
+        progress.count_download()
+        clock.now += elapsed
+        # Act
+        status = progress.status()
+        # Assert
+        self.assertIn("91/100 files", status)
+        self.assertIn("about 270s left", status)
+
     def test_status_estimates_time_left(self):
         # Arrange
         elapsed = 30
@@ -2044,6 +2068,541 @@ class GrepMirrorTests(unittest.TestCase):
         # Assert
         self.assertEqual(out, "$/S/sub/a.sql:1:hit from server\n")
         self.assertEqual(self.exit_code, success)
+
+
+class CacheTests(unittest.TestCase):
+    PATH = "$/S/a.sql"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name) / "cache"
+        patcher = mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": str(self.folder)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _grep(self, version, content, *flags, org="o"):
+        """Run grep over one file. Returns stdout, stderr and the number of downloads."""
+        self.exit_code = 0
+        items = [{"path": self.PATH, "isFolder": False, "version": version}]
+        with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
+             mock.patch.object(tfvc, "tfvc_item_content", return_value=content) as download, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            try:
+                tfvc.main(["grep", "--org", org, "--project", "p", "--scope", "$/S", "--pattern", "hit", *flags])
+            except SystemExit as e:
+                self.exit_code = e.code
+        return out.getvalue(), err.getvalue(), download.call_count
+
+    def test_grep_unchanged_file_is_not_downloaded_again(self):
+        # Arrange
+        version = 5
+        first, _, _ = self._grep(version, "hit one")
+        # Act
+        out, err, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+        self.assertEqual(out, first)
+        self.assertIn("1 unchanged in the cache", err)
+
+    def test_grep_changed_file_is_downloaded_and_replaces_entry(self):
+        # Arrange
+        old_version, new_version = 5, 6
+        self._grep(old_version, "hit old")
+        # Act
+        out, err, downloads = self._grep(new_version, "hit new")
+        _, _, downloads_after = self._grep(new_version, "not used")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit new", out)
+        self.assertIn("(1 to download, 0 unchanged in the cache)", err)
+        self.assertEqual(downloads_after, 0)
+
+    def test_grep_same_path_in_other_org_is_not_reused(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit one", org="first")
+        # Act
+        out, err, downloads = self._grep(version, "hit two", org="second")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit two", out)
+        self.assertIn("(1 to download, 0 unchanged in the cache)", err)
+
+    def test_grep_failed_download_is_not_cached(self):
+        # Arrange
+        version = 5
+        self._grep(version, None)
+        # Act
+        out, err, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit", out)
+        self.assertIn("(1 to download, 0 unchanged in the cache)", err)
+
+    def _rows(self):
+        db = sqlite3.connect(self.folder / tfvc.ContentCache.FILE_NAME)
+        try:
+            return db.execute("SELECT org, path, version, content FROM files ORDER BY org, path").fetchall()
+        finally:
+            db.close()
+
+    def _cache(self, org="o"):
+        cache = tfvc.ContentCache(org)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            cache.open()
+        self.addCleanup(cache.close)
+        self.open_warning = err.getvalue()
+        return cache
+
+    def test_grep_item_without_version_is_not_cached(self):
+        # Arrange
+        self._grep(None, "hit")
+        # Act
+        _, err, downloads = self._grep(None, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("(1 to download, 0 unchanged in the cache)", err)
+        self.assertEqual(self._rows(), [])
+
+    def test_grep_no_cache_flag_ignores_and_keeps_existing_entry(self):
+        # Arrange
+        version = 5
+        success = 0
+        self._grep(version, "hit cached")
+        # Act
+        out, err, downloads = self._grep(version, "hit fresh", "--no-cache")
+        # Assert
+        self.assertEqual(self.exit_code, success)
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit fresh", out)
+        self.assertIn("(1 to download)", err)
+        self.assertEqual(self._rows(), [("o", self.PATH.lower(), version, "hit cached")])
+
+    def test_grep_no_cache_flag_creates_no_cache(self):
+        # Arrange
+        version = 5
+        # Act
+        _, _, downloads = self._grep(version, "hit", "--no-cache")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertFalse(self.folder.exists())
+
+    def test_grep_lower_version_than_cached_is_downloaded(self):
+        # Arrange
+        newer, older = 6, 5
+        self._grep(newer, "hit newer")
+        # Act
+        out, err, _ = self._grep(older, "hit older")
+        # Assert
+        self.assertIn("(1 to download, 0 unchanged in the cache)", err)
+        self.assertIn("hit older", out)
+
+    def test_grep_two_orgs_keep_their_own_content(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit one", org="first")
+        self._grep(version, "hit two", org="second")
+        # Act
+        first, _, first_downloads = self._grep(version, "not used", org="FIRST")
+        second, _, second_downloads = self._grep(version, "not used", org="second")
+        # Assert
+        self.assertIn("hit one", first)
+        self.assertIn("hit two", second)
+        self.assertEqual((first_downloads, second_downloads), (0, 0))
+
+    def test_grep_cached_content_comes_back_exactly(self):
+        # Arrange
+        version = 5
+        content = "\n\n  hit \u2192\r\nmiss\r\nhit\n\n"
+        first, _, _ = self._grep(version, content)
+        # Act
+        second, _, _ = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(second, first)
+        self.assertEqual(self._rows()[0][-1], content)
+
+    def test_grep_empty_file_is_cached(self):
+        # Arrange
+        version = 5
+        self._grep(version, "")
+        # Act
+        _, _, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+
+    def test_grep_path_in_other_case_is_the_same_file(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit")
+        # Act
+        with mock.patch.object(self, "PATH", "$/S/A.SQL"):
+            out, _, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(out, "$/S/A.SQL:1:hit\n")
+        self.assertEqual(downloads, 0)
+
+    def _grep_files(self, versions, *flags, mirror=None):
+        """Run grep over several files. Returns stdout, stderr and the downloaded paths."""
+        self.exit_code = 0
+        downloaded = []
+
+        def download(_org, _project, path, fatal):
+            downloaded.append(path)
+            return f"hit {path}"
+
+        if mirror:
+            flags = (*flags, "--mirror", str(mirror), "--mirror-prefix", "$/S/m")
+        items = [{"path": x, "version": version} for x, version in versions.items()]
+        with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
+             mock.patch.object(tfvc, "tfvc_item_content", side_effect=download), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            try:
+                tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "hit", *flags])
+            except SystemExit as e:
+                self.exit_code = e.code
+        return out.getvalue(), err.getvalue(), sorted(downloaded)
+
+    def _many(self, count, version=5):
+        return {f"$/S/{x:03}.sql": version for x in range(count)}
+
+    def test_grep_many_files_share_the_cache_between_workers(self):
+        # Arrange
+        files = self._many(200)
+        first, _, _ = self._grep_files(files)
+        # Act
+        second, err, downloaded = self._grep_files(files)
+        # Assert
+        self.assertEqual(second, first)
+        self.assertEqual(downloaded, [])
+        self.assertIn("Searching 200 files (0 to download, 200 unchanged in the cache)", err)
+
+    def test_grep_cache_not_writable_still_reads_it(self):
+        # Arrange: another program holds the write lock.
+        files = self._many(20)
+        self._grep_files(files)
+        changed = {**files, "$/S/000.sql": 6, "$/S/001.sql": 6}
+        success = 0
+        other = sqlite3.connect(self.folder / tfvc.ContentCache.FILE_NAME, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        # Act
+        with mock.patch.object(tfvc.ContentCache, "BUSY_TIMEOUT_SECONDS", 0):
+            out, err, downloaded = self._grep_files(changed, "--max-files", "2")
+        # Assert
+        self.assertEqual(self.exit_code, success)
+        self.assertEqual(downloaded, ["$/S/000.sql", "$/S/001.sql"])
+        self.assertEqual(len(out.splitlines()), len(files))
+        self.assertEqual(err.count("Warning"), 1)
+        self.assertIn("saves nothing more in the file cache (database is locked)", err)
+
+    def _break_reads(self):
+        """Make every read of cached content fail, as with a damaged page."""
+        real_open = tfvc.ContentCache.open
+
+        def open_and_break(cache):
+            real_open(cache)
+            cache._db.execute("ALTER TABLE files RENAME COLUMN content TO lost")
+
+        return mock.patch.object(tfvc.ContentCache, "open", open_and_break)
+
+    def test_grep_cache_read_fails_partway_downloads_with_one_warning(self):
+        # Arrange
+        files = self._many(20)
+        success = 0
+        first, _, _ = self._grep_files(files)
+        # Act
+        with self._break_reads():
+            out, err, downloaded = self._grep_files(files)
+        # Assert
+        self.assertEqual(self.exit_code, success)
+        self.assertEqual(out, first)
+        self.assertEqual(downloaded, sorted(files))
+        self.assertEqual(err.count("file cache is off"), 1)
+
+    def test_grep_cache_read_fails_partway_stops_at_max_files(self):
+        # Arrange
+        files = self._many(20)
+        limit = 3
+        self._grep_files(files)
+        # Act
+        with self._break_reads():
+            _, _, downloaded = self._grep_files(files, "--max-files", str(limit))
+        # Assert
+        self.assertLessEqual(len(downloaded), limit)
+        self.assertIn(f"stopped at the limit of {limit} downloads", self.exit_code)
+
+    def test_grep_mirror_wins_and_is_not_cached(self):
+        # Arrange: the mirrored file is also in the cache, with other content.
+        mirror = self.folder.parent / "mirror"
+        mirror.mkdir()
+        files = {"$/S/m/a.sql": 5, "$/S/b.sql": 5}
+        self._grep_files(files)
+        (mirror / "a.sql").write_text("hit mirror")
+        # Act
+        out, err, _ = self._grep_files(files, mirror=mirror)
+        # Assert
+        self.assertIn("$/S/m/a.sql:1:hit mirror", out)
+        self.assertIn("(0 to download, 1 unchanged in the cache)", err)
+        self.assertNotIn("hit mirror", str(self._rows()))
+
+    def test_grep_file_gone_from_server_is_removed_from_cache(self):
+        # Arrange
+        self._grep_files({"$/S/a.sql": 5, "$/S/b.sql": 5})
+        cache = self._cache()
+        cache.put("$/Sibling/c.sql", 5, "x")
+        cache.close()
+        # Act: the glob hides a.sql from the search, but the server still lists it.
+        self._grep_files({"$/S/a.sql": 5}, "--file-glob", "z*")
+        # Assert
+        self.assertEqual([x[1] for x in self._rows()], ["$/s/a.sql", "$/sibling/c.sql"])
+
+    def test_get_row_replaced_or_removed_by_another_search_is_none(self):
+        # Arrange
+        old, new = 5, 6
+        path = "$/S/a.sql"
+        writer = self._cache()
+        writer.put(path, old, "old")
+        for change in (
+            lambda: writer.put(path, new, "new"),
+            lambda: writer._db.execute("DELETE FROM files"),
+        ):
+            with self.subTest(change):
+                writer.put(path, old, "old")
+                reader = self._cache()
+                change()
+                # Act
+                content = reader.get(path, old)
+                # Assert
+                self.assertIsNone(content)
+
+    def test_open_other_format_starts_over(self):
+        # Arrange: a later version of the script may have another table.
+        self.folder.mkdir()
+        db = sqlite3.connect(self.folder / tfvc.ContentCache.FILE_NAME)
+        db.execute("CREATE TABLE files (something TEXT)")
+        db.execute("PRAGMA user_version=99")
+        db.commit()
+        db.close()
+        version = 5
+        # Act
+        self._grep(version, "hit")
+        _, err, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+        self.assertNotIn("Warning", err)
+
+    def test_open_same_format_keeps_entries(self):
+        # Arrange
+        self._cache().put("$/S/a.sql", 5, "x")
+        # Act
+        content = self._cache().get("$/S/a.sql", 5)
+        # Assert
+        self.assertEqual(content, "x")
+
+    def test_open_folder_unusable_searches_without_advice_to_clear(self):
+        # Arrange: a file is in the way.
+        self.folder.write_text("x")
+        version = 5
+        # Act
+        out, err, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertIn("hit", out)
+        self.assertEqual(downloads, 1)
+        self.assertIn("file cache is off", err)
+        self.assertNotIn("clear-cache", err)
+        self.assertNotIn("unchanged in the cache", err)
+
+    def _cache_dir(self, home=None, **environment):
+        names = ("TFVC_SEARCH_CACHE_DIR", "XDG_CACHE_HOME")
+        kept = {x: y for x, y in os.environ.items() if x not in names}
+        with mock.patch.dict(os.environ, {**kept, **environment}, clear=True), \
+             mock.patch("os.path.expanduser", return_value=home or "~"):
+            return tfvc._cache_dir()
+
+    def test_cache_dir_locations(self):
+        # Arrange
+        home, other = str(self.folder / "home"), str(self.folder / "other")
+        # Act
+        default = self._cache_dir(home)
+        xdg = self._cache_dir(home, XDG_CACHE_HOME=other)
+        override = self._cache_dir(home, XDG_CACHE_HOME=home, TFVC_SEARCH_CACHE_DIR=other)
+        # Assert
+        self.assertEqual(default, Path(home) / ".cache" / "tfvc-search")
+        self.assertEqual(xdg, Path(other) / "tfvc-search")
+        self.assertEqual(override, Path(other))
+
+    def test_cache_dir_relative_or_without_home_is_refused(self):
+        # Arrange
+        cases = ({}, {"XDG_CACHE_HOME": "cache"}, {"TFVC_SEARCH_CACHE_DIR": "cache"})
+        for environment in cases:
+            with self.subTest(environment), self.assertRaises(ValueError):
+                # Act and assert
+                self._cache_dir(**environment)
+
+    @unittest.skipUnless(os.name == "nt", "Git Bash paths exist only on Windows")
+    def test_cache_dir_git_bash_path_is_converted(self):
+        # Act
+        folder = self._cache_dir(TFVC_SEARCH_CACHE_DIR="/c/temp/x")
+        # Assert
+        self.assertEqual(folder, Path("C:/temp/x"))
+
+    def test_grep_without_home_folder_still_searches(self):
+        # Arrange
+        version = 5
+        success = 0
+        # Act
+        with mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": "", "XDG_CACHE_HOME": ""}), \
+             mock.patch("os.path.expanduser", return_value="~"):
+            out, err, _ = self._grep(version, "hit")
+        # Assert
+        self.assertEqual(self.exit_code, success)
+        self.assertIn("hit", out)
+        self.assertIn("file cache is off", err)
+
+    @unittest.skipIf(os.name == "nt", "Windows folders use access lists, not modes")
+    def test_open_cache_is_private_even_in_a_shared_folder(self):
+        # Arrange
+        self.folder.mkdir()
+        self.folder.chmod(0o755)
+        # Act
+        self._cache().put("$/S/a.sql", 5, "x")
+        # Assert
+        modes = {x.name: oct(x.stat().st_mode & 0o777) for x in self.folder.iterdir()}
+        self.assertEqual(set(modes.values()), {"0o600"}, modes)
+
+    def test_read_ignores_the_cache(self):
+        # Arrange
+        self._grep(5, "cached")
+        # Act
+        with mock.patch.object(tfvc, "tfvc_item_content", return_value="fresh"), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["read", "--org", "o", "--project", "p", "--path", self.PATH])
+        # Assert
+        self.assertEqual(out.getvalue(), "fresh")
+
+    def test_open_missing_parent_folders_are_created(self):
+        # Arrange: ~/.cache may not exist yet.
+        folder = self.folder / "a" / "b"
+        # Act
+        with mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": str(folder)}):
+            self._cache()
+        # Assert
+        self.assertEqual(self.open_warning, "")
+        self.assertTrue((folder / tfvc.ContentCache.FILE_NAME).is_file())
+
+    def test_open_two_searches_at_once_both_save(self):
+        # Arrange
+        first, second = self._cache(), self._cache()
+        # Act
+        first.put("$/S/a.sql", 5, "one")
+        second.put("$/S/b.sql", 5, "two")
+        # Assert
+        self.assertEqual([x[3] for x in self._rows()], ["one", "two"])
+
+    def test_grep_corrupt_cache_warns_and_still_searches(self):
+        # Arrange
+        version = 5
+        self.folder.mkdir()
+        (self.folder / tfvc.ContentCache.FILE_NAME).write_bytes(b"not a database" * 100)
+        # Act
+        out, err, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit", out)
+        self.assertIn("file cache is off", err)
+        self.assertIn("Run clear-cache", err)
+
+    def test_clear_cache_repairs_a_damaged_cache(self):
+        # Arrange
+        version = 5
+        self.folder.mkdir()
+        (self.folder / tfvc.ContentCache.FILE_NAME).write_bytes(b"not a database" * 100)
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            tfvc.main(["clear-cache"])
+        self._grep(version, "hit")
+        _, _, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+
+    def test_clear_cache_deletes_leftover_files_and_reports_size(self):
+        # Arrange: a killed search leaves these behind.
+        self.folder.mkdir()
+        for suffix in ("", "-wal", "-shm"):
+            (self.folder / (tfvc.ContentCache.FILE_NAME + suffix)).write_bytes(b"x" * 1_000_000)
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["clear-cache"])
+        # Assert
+        self.assertIn("Cleared 3.0 MB", out.getvalue())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_grep_cached_file_does_not_count_toward_max_files(self):
+        # Arrange
+        version = 5
+        success = 0
+        self._grep(version, "hit")
+        # Act
+        out, _, _ = self._grep(version, "not used", "--max-files", "0")
+        # Assert
+        self.assertIn("hit", out)
+        self.assertEqual(self.exit_code, success)
+
+    def test_grep_stopped_search_keeps_finished_downloads(self):
+        # Arrange: the second file ends the search after the first one was saved.
+        version = 5
+        paths = ("$/S/a.sql", "$/S/b.sql")
+        items = [{"path": x, "version": version} for x in paths]
+
+        def download(_org, _project, path, fatal):
+            if path == paths[1]:
+                raise SystemExit("credentials rejected")
+            return "hit"
+
+        # Act
+        with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
+             mock.patch.object(tfvc, "tfvc_item_content", side_effect=download), \
+             mock.patch("sys.stdout", new_callable=io.StringIO), \
+             mock.patch("sys.stderr", new_callable=io.StringIO), \
+             self.assertRaises(SystemExit):
+            tfvc.main([
+                "grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "hit", "--workers", "1",
+            ])
+        _, _, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+
+    def test_clear_cache_file_in_use_exits_with_hint(self):
+        # Arrange
+        self._grep(5, "hit")
+        # Act
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("in use")), \
+             self.assertRaises(SystemExit) as cm:
+            tfvc.main(["clear-cache"])
+        # Assert
+        self.assertIn("wait for running searches", str(cm.exception))
+
+    def test_clear_cache_deletes_entries(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit")
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["clear-cache"])
+        _, _, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertIn("Cleared", out.getvalue())
+        self.assertEqual(downloads, 1)
+
+    def test_clear_cache_without_cache_succeeds(self):
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["clear-cache"])
+        # Assert
+        self.assertIn(f"No cache in {self.folder}", out.getvalue())
 
 
 class ProcessTests(unittest.TestCase):
