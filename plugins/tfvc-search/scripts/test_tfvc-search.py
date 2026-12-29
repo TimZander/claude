@@ -470,10 +470,10 @@ class CmdReadTests(unittest.TestCase):
     def test_project_with_spaces_is_url_encoded(self, urlopen, run):
         run.return_value = _fake_token_subprocess()
         urlopen.return_value = _http_response(b"")
-        tfvc.main(["read", "--org", "o", "--project", "BGV Databases", "--path", "$/S/F.sql"])
+        tfvc.main(["read", "--org", "o", "--project", "Contoso Databases", "--path", "$/S/F.sql"])
         called_url = urlopen.call_args[0][0].full_url
-        self.assertIn("/BGV%20Databases/", called_url)
-        self.assertNotIn("BGV Databases", called_url)
+        self.assertIn("/Contoso%20Databases/", called_url)
+        self.assertNotIn("Contoso Databases", called_url)
 
 
 # Mock responses are handed out in call order, so these tests use one worker.
@@ -714,19 +714,19 @@ class CmdChangesetTests(unittest.TestCase):
     def test_happy_path_outputs_tab_separated_fields(self, urlopen, run):
         run.return_value = _fake_token_subprocess()
         payload = {
-            "changesetId": 1391,
-            "author": {"displayName": "Joe Brady"},
-            "createdDate": "2026-04-21T17:24:10Z",
-            "comment": "Adding new IsOwnerInActive function",
+            "changesetId": 1234,
+            "author": {"displayName": "Alex Example"},
+            "createdDate": "2026-01-15T09:30:00Z",
+            "comment": "Add GetCustomerOrders function",
         }
         urlopen.return_value = _http_response(json.dumps(payload).encode())
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            tfvc.main(["changeset", "--org", "o", "--project", "p", "--id", "1391"])
+            tfvc.main(["changeset", "--org", "o", "--project", "p", "--id", "1234"])
         line = out.getvalue()
-        self.assertIn("1391", line)
-        self.assertIn("Joe Brady", line)
-        self.assertIn("2026-04-21T17:24:10Z", line)
-        self.assertIn("Adding new IsOwnerInActive function", line)
+        self.assertIn("1234", line)
+        self.assertIn("Alex Example", line)
+        self.assertIn("2026-01-15T09:30:00Z", line)
+        self.assertIn("Add GetCustomerOrders function", line)
 
     @mock.patch("subprocess.run")
     @mock.patch("urllib.request.urlopen")
@@ -848,7 +848,7 @@ class CmdChangesetFilesTests(unittest.TestCase):
         }
         urlopen.return_value = _http_response(json.dumps(payload).encode())
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            tfvc.main(["changeset-files", "--org", "o", "--project", "p", "--id", "1391"])
+            tfvc.main(["changeset-files", "--org", "o", "--project", "p", "--id", "1234"])
         lines = out.getvalue().strip().splitlines()
         self.assertEqual(len(lines), 2)
         self.assertIn("add, edit, encoding", lines[0])

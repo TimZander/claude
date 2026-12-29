@@ -744,7 +744,7 @@ def build_parser():
     def add_changeset_args(p):
         p.add_argument("--org", required=True, help="ADO organization name or full URL")
         p.add_argument("--project", required=True, help="ADO project name (accepted for consistency; changeset endpoints are org-scoped)")
-        p.add_argument("--id", required=True, type=int, help="Changeset ID (e.g. 1391)")
+        p.add_argument("--id", required=True, type=int, help="Changeset ID (e.g. 1234)")
 
     p_cs = sub.add_parser("changeset", help="Show metadata for a TFVC changeset")
     add_changeset_args(p_cs)
