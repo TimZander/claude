@@ -241,11 +241,11 @@ run_sdd_setup() {
     fi
     tip="$(git rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" || true)"
     if [ -z "$tip" ] || [ "$(git rev-parse HEAD)" != "$tip" ]; then
-        echo "sdd: note: setup is left to you, because this checkout isn't at the tip of origin/$default, the default branch, so its $script may be code nobody has reviewed. Once you have read this branch, run \`bash $script\` here to install the OpenSpec CLI and the /opsx:* commands."
+        echo "sdd: note: setup is left to you, because this checkout isn't at the tip of origin/$default, the default branch, so its $script may be code nobody has reviewed. /sdd:setup (sdd 0.5.16 or later) may still do it; otherwise, once you have read this branch, run \`bash $script\` here to install the OpenSpec CLI and the /opsx:* commands."
         return
     fi
     if [ -n "$(git status --porcelain)" ]; then
-        echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. Once you have checked them, run \`bash $script\` here."
+        echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. /sdd:setup (sdd 0.5.16 or later) may still do it; otherwise, once you have checked them, run \`bash $script\` here."
         return
     fi
     echo "sdd: preparing this checkout ($script; npm ci may take a few minutes)..." >&2

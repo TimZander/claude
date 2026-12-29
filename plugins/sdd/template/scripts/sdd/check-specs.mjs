@@ -56,7 +56,7 @@ import { commitFlaws, listOpenspec, listTop, tracksNodeModules } from './sdd-con
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const CLI = ['node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js']
 const USAGE = 'usage: check-specs.mjs [-C <dir>] [--rev <rev> | --worktree] [--no-archive]'
-const NOT_INSTALLED = 'OpenSpec is not installed. Installing is a person\'s decision (.claude/sdd-workflow.md), once they have read the branch\'s package.json, package-lock.json, scripts/sdd/ and any .npmrc: `npm ci --ignore-scripts --include=dev`'
+const NOT_INSTALLED = 'OpenSpec is not installed. Run /sdd:setup, which installs it when that is safe. Otherwise it is a person\'s decision (.claude/sdd-workflow.md), once they have read the branch\'s package.json, package-lock.json, scripts/sdd/ and any .npmrc: `npm ci --ignore-scripts --include=dev`'
 const IDENTITY = { GIT_AUTHOR_NAME: 'sdd', GIT_AUTHOR_EMAIL: 'sdd@localhost', GIT_COMMITTER_NAME: 'sdd', GIT_COMMITTER_EMAIL: 'sdd@localhost' }
 const MS_PER_SECOND = 1000
 const RM_RETRIES = 5

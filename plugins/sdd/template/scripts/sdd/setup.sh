@@ -3,9 +3,9 @@
 # Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 #
 # Sets a checkout up for spec-driven development. A person runs it once they have read the
-# checkout; /start-work runs it only at the default branch's tip with nothing changed, and /sdd:setup
-# only when the files that decide what it runs are the default branch's. It is
-# not a hook: nothing runs it at session start.
+# checkout; /start-work runs it only at the default branch's tip with nothing changed, and
+# /sdd:setup only when the files that decide what it runs are the default branch's. It is not a
+# hook: nothing runs it at session start.
 #
 #   bash scripts/sdd/setup.sh [<repo-dir>]
 #

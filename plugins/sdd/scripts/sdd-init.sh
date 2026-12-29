@@ -19,8 +19,9 @@
 #   Owned by the plugin, overwritten on every run (each says so at its top):
 #     scripts/sdd/*                     OpenSpec runner, archive and spec checks, base pins,
 #                                       settings, the Azure DevOps archive-PR helpers,
-#                                       setup.sh, the setup a person (or /start-work, at the
-#                                       default branch's tip) runs: npm ci --ignore-scripts
+#                                       setup.sh, the setup a person (or /sdd:setup, or
+#                                       /start-work at the default branch's tip) runs:
+#                                       npm ci --ignore-scripts
 #                                       --include=dev, then the skills; and on GitHub only,
 #                                       the CI reporter (sdd-github.mjs) and the CI-log
 #                                       verdict reader (sdd-verdict.sh)
@@ -36,7 +37,8 @@
 # And edits that only ever add: package.json (pinned OpenSpec, scripts, engines.node, the
 # cross-spawn override under OpenSpec, and sdd.host on Azure DevOps or when --host is given),
 # .claude/settings.json (telemetry off, the plugin enabled), .gitignore (a line only where the
-# repository's own .gitignore files don't already ignore what it covers), and
+# repository's own .gitignore files don't already ignore what it covers), .gitattributes (Unix
+# line endings for scripts/sdd/*.sh, unless the repository's rules already give them), and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
 # already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
@@ -346,6 +348,20 @@ node_modules|node_modules/sdd-probe
 .claude/skills/openspec-*/|.claude/skills/openspec-propose/SKILL.md
 .claude/commands/opsx/|.claude/commands/opsx/propose.md
 EOF
+
+# Git for Windows checks text files out with Windows line endings, which break a shell script, and
+# keep /sdd:setup from taking it for the default branch's. The last line that matches a file wins.
+sh_attr='scripts/sdd/*.sh text eol=lf'
+case "$(git check-attr eol -- scripts/sdd/setup.sh)" in
+    *': lf') ;;
+    *)
+        if ! grep -qxF -- "$sh_attr" .gitattributes 2>/dev/null; then
+            [ -z "$(tail -c 1 .gitattributes 2>/dev/null)" ] || echo >> .gitattributes
+            echo "$sh_attr" >> .gitattributes
+            note "added $sh_attr to .gitattributes"
+        fi
+        ;;
+esac
 
 # An earlier opt-out would contradict the workflow import. One pass drops the exact line (not
 # inside a fenced code block), the blank line it leaves behind, and blank lines it leaves at

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prints the repository's default branch, for the sdd skills that need it
-# (/sdd:archive-pr, /sdd:conformance-review). Run from anywhere inside the repository.
+# (/sdd:archive-pr, /sdd:conformance-review) and for sdd-setup.sh (/sdd:setup).
+# Run from anywhere inside the repository.
 #
 #   bash sdd-default-branch.sh
 #

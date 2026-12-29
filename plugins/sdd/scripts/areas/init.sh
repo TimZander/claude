@@ -435,6 +435,19 @@ grep -qxF '.claude/skills/openspec-*/' "$rn/.gitignore" || { cat "$rn/.gitignore
 grep -qxF '.claude/commands/opsx/' "$rn/.gitignore" && { cat "$rn/.gitignore"; fail "a path .claude/** ignores got a line anyway"; }
 pass "init adds only .gitignore lines the repository's own rules don't already cover"
 
+# .gitattributes: Unix line endings for the shell scripts, which Git for Windows would otherwise
+# check out with Windows ones. Only where the repository's own rules don't already give them.
+ra="$(fresh_repo)"
+printf '*.png binary' > "$ra/.gitattributes"
+bash "$INIT" --repo "$ra" --no-install >/dev/null
+bash "$INIT" --repo "$ra" --no-install >/dev/null
+[ "$(cat "$ra/.gitattributes")" = "$(printf '*.png binary\nscripts/sdd/*.sh text eol=lf')" ] || { cat "$ra/.gitattributes"; fail "init didn't add one line-ending rule on a line of its own"; }
+rb="$(fresh_repo)"
+printf '*.sh text eol=lf\n' > "$rb/.gitattributes"
+bash "$INIT" --repo "$rb" --no-install >/dev/null
+[ "$(cat "$rb/.gitattributes")" = '*.sh text eol=lf' ] || { cat "$rb/.gitattributes"; fail "init added a line-ending rule the repository already has"; }
+pass "init gives scripts/sdd/*.sh Unix line endings, unless the repository's rules already do"
+
 # The GitHub-only scripts are not installed on Azure DevOps, and an earlier sdd's copy is
 # removed; a repository's own file of that name is kept. An sdd-installed session-start.sh is
 # removed (renamed setup.sh).
