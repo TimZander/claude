@@ -38,7 +38,8 @@ default branch's, reviewed when it merged:
 
 - it fetches the default branch from origin, then compares `package.json`, the lock files
   (`yarn.lock` too, which npm reads), `.npmrc`, everything in `scripts/sdd/`, and the files that tell
-  a version manager which node to run (`.tool-versions`, `mise.toml`), as they are on disk
+  a version manager which node to run (`.tool-versions`, `mise.toml`) or corepack where to get npm
+  (`.corepack.env`), as they are on disk
   (uncommitted, untracked and ignored files included), with that branch's;
 - it refuses a branch with `node_modules` committed, a symlink or submodule that isn't the same on
   the default branch, committed files where OpenSpec's skills and commands are generated, a lock
@@ -428,7 +429,8 @@ first. What changes:
   `/sdd:setup`. The hook still only reports.
 - **`/sdd:init` adds `scripts/sdd/*.sh text eol=lf` to `.gitattributes`** where the repository's own
   rules don't already give those files Unix line endings. Without it, Git for Windows checks them
-  out with Windows ones, and `/sdd:setup` refuses them.
+  out with Windows ones, and `/sdd:setup` refuses them. A clone made before the rule keeps its
+  Windows line endings until those files are checked out again; `/sdd:setup` says how.
 
 ## Upgrading to 0.5.16
 

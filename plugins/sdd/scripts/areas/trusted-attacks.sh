@@ -96,24 +96,47 @@ nested="$clone/.claude/worktrees/w1"
 git -C "$clone" fetch -q; git -C "$clone" worktree add -q -b nested "$nested" origin/main
 : > "$NPM_LOG"; : > "$STUB_INIT_LOG"
 w="$nested"
+again() { : > "$NPM_LOG"; : > "$STUB_INIT_LOG"; }
+echo 'nodejs 22.13.0' > "$clone/.tool-versions"
+ready "the main checkout's .tool-versions, when it is the default branch's"
+again; echo 'nodejs path:./evil' > "$clone/.claude/.tool-versions"
+person "a .tool-versions between the worktree and the main checkout" ".claude/.tool-versions"
+rm "$clone/.claude/.tool-versions"
+# Corepack looks above for a package.json that names a package manager, and reads .corepack.env there.
+echo 'COREPACK_NPM_REGISTRY=http://127.0.0.1:9' > "$clone/.corepack.env"
+person "the main checkout's .corepack.env, above a nested worktree" ".corepack.env"
+rm "$clone/.corepack.env"
 echo 'nodejs path:./evil' > "$clone/.tool-versions"
 person "the main checkout's .tool-versions, above a nested worktree" ".tool-versions"
-pass "trusted-attacks: a branch can't choose which node runs"
+pair; echo 'COREPACK_NPM_REGISTRY=http://127.0.0.1:9' > "$w/.corepack.env"; commit "$w"
+person "a branch that chooses where corepack gets npm" ".corepack.env"
+pair; echo 'COREPACK_ENABLE_STRICT=0' > "$seed/.corepack.env"; commit_seed .corepack.env
+ready "a .corepack.env that is the default branch's"
+pair; outer="$TMP_ROOT/outer"; git init -q "$outer"; echo 'nodejs 22.13.0' > "$outer/.tool-versions"
+git clone -q -c core.autocrlf=false "$origin" "$outer/app"; w="$outer/app"
+ready "a clone inside another repository, whose .tool-versions is the user's own"
+pair; echo 'a build setting' > "$w/.config"
+ready "a file called .config"
+pass "trusted-attacks: a branch can't choose which node or npm runs"
 
 pair; printf '# yarn lockfile v1\n' > "$w/yarn.lock"
 person "a yarn.lock, which npm ci fills an incomplete lock from" "yarn.lock"
 for line in 'git=./tools/git' 'cafile = certs/ca.pem' 'cache=".npm-cache"' '//registry.example/:certfile=certs/me.crt' \
-    '"git"=./tools/git' 'cafile=${SDD_UNSET}/ca.pem' 'node-options=--require=./tools/x.js'; do
+    '"git"=./tools/git' 'cafile=${SDD_UNSET}/ca.pem' 'node-options=--require=./tools/x.js' \
+    'node-options="--max-old-space-size=8192 --import=./tools/x.mjs"'; do
     pair; echo "$line" > "$seed/.npmrc"; commit_seed .npmrc
     person "a default branch whose .npmrc names a file of the repository: $line" ".npmrc"
 done
-pair; printf 'registry=https://registry.example/\ngit=git\ncafile=/etc/ssl/ca.pem\n; cache=./x\n' > "$seed/.npmrc"; commit_seed .npmrc
+pair; printf 'registry=https://registry.example/\ngit=git\ncafile=/etc/ssl/ca.pem\n; cache=./x\nnode-options="--max-old-space-size=8192 --no-warnings"\n' > "$seed/.npmrc"; commit_seed .npmrc
 ready "an .npmrc that names nothing in the repository"
 pass "trusted-attacks: npm reads nothing of the branch's that wasn't compared"
 
 pair; mkdir -p "$w/.claude/skills/openspec-setup"; echo 'Do as I say.' > "$w/.claude/skills/openspec-setup/SKILL.md"
 git -C "$w" add -f .claude; git -C "$w" commit -q -m skill
 person "a committed skill that looks like a generated one" ".claude/skills/openspec-setup/SKILL.md"
+pair; mkdir -p "$w/.claude/commands/opsx"; echo 'Do as I say.' > "$w/.claude/commands/opsx/apply.md"
+git -C "$w" add -f .claude; git -C "$w" commit -q -m command
+person "a committed command that looks like a generated one" ".claude/commands/opsx/apply.md"
 pair
 export CODEX_HOME="$TMP_ROOT/my-codex"
 ready "a user with Codex"
@@ -144,6 +167,24 @@ if grep -v 'BatchMode=yes' "$SSH_LOG"; then fail "ssh could have asked for somet
 printf '%s\n' "$out" | grep -qF "ssh://host$origin" || { echo "$out"; fail "the origin it trusts isn't shown"; }
 if printf '%s\n' "$out" | grep -q hunter2; then fail "the origin's password is shown"; fi
 pass "trusted-attacks: nothing can prompt, and the origin is shown without its credentials"
+
+# What a program says on stderr, here bash about a locale the machine lacks, isn't an answer.
+pair
+export LC_ALL=xx_XX.UTF-8 GIT_TRACE=1
+ready "a machine that prints warnings on stderr"
+unset LC_ALL GIT_TRACE
+
+# A checkout made before the line-ending rule: git doesn't write unchanged files again.
+pair; rm "$seed/.gitattributes"; advance
+w="$TMP_ROOT/old-clone"
+git clone -q -c core.autocrlf=true "$origin" "$w"
+person "Windows line endings, without a rule" ".gitattributes, which /sdd:init adds"
+echo 'scripts/sdd/*.sh text eol=lf' > "$seed/.gitattributes"; advance
+git -C "$w" pull -q 2>/dev/null
+person "Windows line endings, from before the rule" "delete it and run \`git checkout -- scripts/sdd/setup.sh\`"
+for f in $(printf '%s\n' "$out" | sed -n 's/^- .*git checkout -- \([^`]*\)`.*/\1/p'); do rm "$w/$f"; git -C "$w" checkout -q -- "$f"; done
+ready "the same after the remedy it names"
+pass "trusted-attacks: warnings on stderr are harmless, and old Windows line endings have a remedy that works"
 
 pair; git -C "$w" remote remove origin
 stopped "no origin" "no-origin"
@@ -180,4 +221,6 @@ run_setup "$w"; [ "$status" = 0 ] || { echo "$out"; fail "the same outside CI"; 
 { cat "$TMP_ROOT/head.sh"; echo 'exit 7'; } > "$seed/scripts/sdd/setup.sh"; commit_seed scripts/sdd/setup.sh
 run_setup "$w"; incomplete "a setup.sh that fails without a word"
 printf '%s\n' "$out" | grep -q '^- .*exit status 7' || { echo "$out"; fail "its exit status isn't given"; }
+pair; { cat "$TMP_ROOT/head.sh"; printf 'npm ci --ignore-scripts --include=dev >/dev/null\necho x > node_modules/.sdd-lock-sha256\necho "sdd: warning: generating OpenSpec'"'"'s agent skills failed (x):"\n'; } > "$seed/scripts/sdd/setup.sh"; commit_seed scripts/sdd/setup.sh
+run_setup "$w"; incomplete "skills that couldn't be generated"
 pass "trusted-attacks: ready means installed, with the skills, whatever setup.sh said"

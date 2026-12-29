@@ -87,7 +87,7 @@ done
 grep -qF 'scripts/sdd-setup.sh"' "$P/skills/setup/SKILL.md" || fail "/sdd:setup doesn't run its script"
 bad="$(grep -rnE "OpenSpec is not installed( in [^.]*)?\. " "$P/template" | grep -v 'Run /sdd:setup' || true)"
 [ -z "$bad" ] || { echo "$bad"; fail "an error about a missing OpenSpec doesn't name /sdd:setup"; }
-grep -qF 'installs the pinned OpenSpec CLI, when' "$P/commands/init.md" || fail "/sdd:init's next steps don't name /sdd:setup"
+grep -qF '`/sdd:setup` installs the pinned OpenSpec CLI, when' "$P/commands/init.md" || fail "/sdd:init's next steps don't name /sdd:setup"
 grep -qF -- 'Never get past `left-to-person` by yourself' "$P/skills/setup/SKILL.md" || fail "/sdd:setup lost its limit"
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
 

@@ -17,8 +17,9 @@
 # setup.sh installs with `npm ci`, which replaces the checkout's whole node_modules.
 #
 # Its last line, and exit status:
-#   sdd-setup: ready            0  OpenSpec is installed and its commands generated; a
-#                                  `sdd: warning:` line above is about something else
+#   sdd-setup: ready            0  OpenSpec is installed and its commands generated, those the
+#                                  user's OpenSpec settings ask for; a `sdd: warning:` line above
+#                                  is about something else
 #   sdd-setup: left-to-person   1  not run: the `- ` lines above say what a person has to look at
 #   sdd-setup: incomplete       3  setup.sh ran, and OpenSpec or its commands are missing: the
 #                                  `sdd: warning:` and `- ` lines above say why
@@ -40,6 +41,10 @@ failed() { echo "- $1"; echo "sdd-setup: failed"; exit 3; }
 left_to_person() { echo "- $1"; echo "sdd-setup: left-to-person"; exit 1; }
 # What a program said, on one line, for a `- ` line.
 one_line() { printf '%s' "$1" | tail -n 3 | tr '\r\n\t' '   ' | tr -cd '\40-\176'; }
+# An answer is read from stdout alone: bash warns on stderr of a locale the machine lacks, and git
+# of much else. This is where stderr goes, to be given as the reason of a failure.
+tmp="$(mktemp -d)" || failed "no temporary folder could be made"
+trap 'rm -rf "$tmp"' EXIT
 
 command -v node >/dev/null 2>&1 || failed "node isn't on the PATH; sdd needs Node.js ^22.13.0 || >=23.5.0"
 # The checkout is the nearest folder up with .git, a name no branch can hold. Git isn't asked from
@@ -53,7 +58,7 @@ while [ ! -e "$root/.git" ]; do
     root="$up"
 done
 cd "$root"
-root="$(git rev-parse --show-toplevel 2>&1)" && [ -n "$root" ] || failed "git can't read the checkout at $(pwd): $(one_line "$root")"
+root="$(git rev-parse --show-toplevel 2>"$tmp/err")" && [ -n "$root" ] || failed "git can't read the checkout at $(pwd): $(one_line "$(cat "$tmp/err")")"
 [ -f .claude/sdd-workflow.md ] || failed "this repository isn't set up for spec-driven development"
 
 # On Windows, programs started from here must not run a git.exe or node.exe of the checkout.
@@ -81,7 +86,7 @@ if in_submodule "$common"; then
     left_to_person "this is a submodule (or has core.worktree set), so its origin may be one that another repository's branch names"
 fi
 
-answer="$(bash "$here/sdd-default-branch.sh" 2>&1)" || failed "the default branch couldn't be read: $(one_line "$answer")"
+answer="$(bash "$here/sdd-default-branch.sh" 2>"$tmp/err")" || failed "the default branch couldn't be read: $(one_line "$(cat "$tmp/err")")"
 case "$answer" in
     default=*$'\n'source=origin$'\n'*) default="${answer%%$'\n'*}"; default="${default#default=}" ;;
     *) failed "origin couldn't be asked for its default branch (${answer##*reason=}), so there is nothing to compare this checkout with" ;;
@@ -122,8 +127,7 @@ esac
 
 # openspec init deletes old prompts from the user's own Codex folder when the checkout seems to
 # replace them, so it gets an empty one.
-codex="$(mktemp -d)" || failed "no temporary folder could be made"
-trap 'rm -rf "$codex"' EXIT
+mkdir "$tmp/codex"
 # setup.sh keeps an install whose lock file is current. Not here: on Windows a branch can hold
 # NODE_M~1/, the short name of node_modules, and checking it out writes into an install that is
 # there. Without its record setup.sh runs `npm ci`, which starts from an empty folder. It writes
@@ -136,7 +140,7 @@ from="$(git remote get-url origin 2>/dev/null | sed -E 's#^([A-Za-z0-9+.-]+://)[
 echo "sdd: this checkout's install files are those of $default at $from; running scripts/sdd/setup.sh"
 [ ! -d node_modules ] || echo "sdd: node_modules is installed again from the lock file; if the project needs its packages' install scripts, a person runs \`npm rebuild\`"
 rc=0
-out="$(CODEX_HOME="$codex" bash scripts/sdd/setup.sh "$root" 2>&1 </dev/null)" || rc=$?
+out="$(CODEX_HOME="$tmp/codex" bash scripts/sdd/setup.sh "$root" 2>&1 </dev/null)" || rc=$?
 [ -z "$out" ] || printf '%s\n' "$out"
 
 # setup.sh is the repository's, of any version since 0.5.2. They all exit 0 and write the record

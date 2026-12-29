@@ -34,12 +34,17 @@ that all of it is the default branch's, which was reviewed when it merged.
      until then, read the generated skill's own file in `.claude/skills/openspec-*/`.
    - `sdd-setup: left-to-person`: nothing ran. Tell the user what the `- ` lines say, and what
      settles each:
+     - `mise.local.toml` or another file git ignores that chooses node or npm: it is probably the
+       user's own. They decide whether to move it away, or run `bash scripts/sdd/setup.sh`;
      - a file that differs from the default branch's, or isn't on it: if the branch is only behind,
        merging the default branch in may settle it; offer that. Otherwise the user reads those
        files, and then runs `bash scripts/sdd/setup.sh` or asks you to;
-     - Windows line endings: the line names the fix, which goes to the default branch;
+     - Windows line endings: when the line says to delete the file and check it out again, do
+       that for each file it says so of, and run step 2 again. Nothing is lost: the check showed
+       the file is the default branch's apart from its line endings. When it says the repository
+       needs a rule in `.gitattributes`, that goes to the default branch;
      - the default branch has no `scripts/sdd/setup.sh`: the owner re-runs `/sdd:init` there;
-     - workspaces in a folder above, or a file there that chooses node: a worktree outside that
+     - workspaces in a folder above, or a file there that chooses node or npm: a worktree outside that
        folder isn't affected. Don't run `scripts/sdd/setup.sh` here: npm would use that folder's
        files, too;
      - a submodule, or workspaces, a lock file or an `.npmrc` of the default branch itself: merging
@@ -52,4 +57,5 @@ that all of it is the default branch's, which was reviewed when it merged.
      running.
 
 Never get past `left-to-person` by yourself: don't run the install another way, use another
-checkout's `node_modules`, or restore or edit the files it names to make them match.
+checkout's `node_modules`, or restore or edit the files it names to make them match (line endings
+aside, as above).

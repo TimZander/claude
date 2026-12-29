@@ -372,16 +372,29 @@ EOF
 # Git for Windows checks text files out with Windows line endings, which break a shell script, and
 # keep /sdd:setup from taking it for the default branch's. The last line that matches a file wins.
 sh_attr='scripts/sdd/*.sh text eol=lf'
-case "$(git check-attr eol -- scripts/sdd/setup.sh)" in
-    *': lf') ;;
-    *)
+# Do the repository's own .gitattributes files keep the scripts' Unix line endings? Asked through an
+# empty git folder, so the user's and the machine's attributes, which other clones don't have, and
+# this clone's .git/info/attributes don't count.
+git init -q --template= "$TMPDIR_INIT/no-attributes"
+keeps_unix_endings() {
+    case "$(GIT_ATTR_NOSYSTEM=1 git --git-dir="$TMPDIR_INIT/no-attributes/.git" --work-tree="$root" -c core.attributesFile=/dev/null \
+        check-attr text eol -- scripts/sdd/setup.sh 2>/dev/null)" in
+        *': text: unset'* | *': eol: lf') return 0 ;;
+    esac
+    return 1
+}
+if ! keeps_unix_endings; then
+    if [ -L .gitattributes ]; then
+        note "warning: .gitattributes is a link, which git ignores. Make it a file with the line \`$sh_attr\`, or Git for Windows gives those scripts Windows line endings and /sdd:setup refuses them"
+    else
         if ! grep -qxF -- "$sh_attr" .gitattributes 2>/dev/null; then
             [ -z "$(tail -c 1 .gitattributes 2>/dev/null)" ] || echo >> .gitattributes
             echo "$sh_attr" >> .gitattributes
             note "added $sh_attr to .gitattributes"
         fi
-        ;;
-esac
+        keeps_unix_endings || note "warning: another rule in the repository's .gitattributes files overrides \`$sh_attr\`, so those scripts can get Windows line endings, and /sdd:setup then refuses them"
+    fi
+fi
 
 # An earlier opt-out would contradict the workflow import. One pass drops the exact line (not
 # inside a fenced code block), the blank line it leaves behind, and blank lines it leaves at

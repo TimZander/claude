@@ -97,7 +97,7 @@ doesn't carry over.
   installed from this lock file and which changes are active. When the work needs OpenSpec and it
   isn't installed, as in a new worktree, run `/sdd:setup` without asking: it installs only when
   the files that decide what runs are the default branch's, reviewed when they merged. It replaces
-  the checkout's whole `node_modules`, so say so first where one is in use. When it isn't there,
+  the checkout's whole `node_modules`, so ask first where one is in use. When `/sdd:setup` isn't there,
   the sdd plugin is older than 0.5.17: treat that as `left-to-person`. When it
   says `left-to-person`, once a person has read the branch's `package.json`, `package-lock.json`,
   `scripts/sdd/` and any `.npmrc`, they run `npm ci --ignore-scripts --include=dev`, then

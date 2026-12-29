@@ -9,7 +9,8 @@
 //     its own lock from it): the same, or absent from both;
 //   - scripts/sdd/: the same files, and no others, ignored ones included;
 //   - the files that tell a version manager which node to run (.tool-versions, mise.toml and so
-//     on), here and, for a worktree inside another checkout of the repository, above it.
+//     on), or corepack where to get npm (.corepack.env), here and, for a worktree inside another
+//     checkout of the repository, above it.
 // A file is the same when its bytes are <commit>'s, or are once Windows line endings are undone;
 // a shell script's must be exactly <commit>'s, since bash can read a carriage return as text.
 // It also refuses what could bring other code in, or send what setup writes elsewhere:
@@ -44,14 +45,16 @@ const MAX_GIT_MS = 120_000
 const MAX_SHOWN = 10
 const PROBLEMS_FOUND = 20
 const COULD_NOT_CHECK = 3
-/** What asdf, mise, proto, nodenv and Volta read to choose a node, at the top of a folder. */
-const NODE_CHOOSERS = /^(\.tool-versions|\.?mise(\..+)?\.toml|\.?mise|\.rtx\.toml|\.node-version|\.nvmrc|\.prototools|\.volta)$/i
+/** What asdf, mise, proto, nodenv and Volta read to choose a node, and corepack an npm, at the top of a folder. */
+const NODE_CHOOSERS = /^(\.corepack\.env|\.tool-versions|\.?mise(\..+)?\.toml|\.?mise|\.rtx\.toml|\.node-version|\.nvmrc|\.prototools|\.volta)$/i
 /** The same in a folder's .config/. */
 const NODE_CHOOSERS_IN_CONFIG = /^mise(\..+)?(\.toml)?$/i
 /** Where OpenSpec generates its skills and commands, for any tool. */
 const GENERATED = /(^|\/)(skills\/openspec-[^/]*|(commands|prompts)\/(opsx|openspec)[^/]*)(\/|$)/i
 /** npm settings that hold a path, and those that hold a program: a path only with a slash in it. */
 const NPM_PATHS = ['cache', 'cafile', 'certfile', 'globalconfig', 'init-module', 'init.module', 'keyfile', 'local-prefix', 'logs-dir', 'prefix', 'tmp', 'userconfig']
+/** Node options that can't load a file. Any other in node-options is refused. */
+const HARMLESS_NODE_OPTION = /^--(max-(old|semi)-space-size|stack-trace-limit|dns-result-order|(no-)?(warnings|deprecation)|trace-(warnings|deprecation)|use-(system|openssl|bundled)-ca)(=[\w-]+)?$/
 const NPM_PROGRAMS = ['editor', 'git', 'python', 'script-shell', 'shell', 'viewer']
 const SHA256_LENGTH = 64
 
@@ -83,7 +86,7 @@ function kindOf(rel) {
     }
     return stat.isFile() && stat.size <= MAX_FILE_BYTES ? 'file' : 'other'
   } catch (error) {
-    if (error?.code === 'ENOENT') {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
       return 'absent'
     }
     throw error
@@ -105,9 +108,14 @@ function difference(rel, id) {
   if (bytes === undefined || (blobId(bytes, id) !== id && blobId(withoutCr(bytes), id) !== id)) {
     return "differs from the default branch's"
   }
-  return rel.endsWith('.sh') && blobId(bytes, id) !== id
-    ? 'has Windows line endings here, and is otherwise the default branch\'s: the repository needs `scripts/sdd/*.sh text eol=lf` in .gitattributes, which /sdd:init adds'
-    : ''
+  if (!rel.endsWith('.sh') || blobId(bytes, id) === id) {
+    return ''
+  }
+  const how = "has Windows line endings here, and is otherwise the default branch's: "
+  // Git doesn't write a file again when only the rule for its line endings changed.
+  return git(['check-attr', 'eol', '--', rel]).trimEnd().endsWith(': lf')
+    ? `${how}it is from before .gitattributes gave it Unix ones, so delete it and run \`git checkout -- ${shown(rel)}\``
+    : `${how}the repository needs \`scripts/sdd/*.sh text eol=lf\` in .gitattributes, which /sdd:init adds`
 }
 
 /** Every path under a folder that isn't itself a folder. @param {string} rel @returns {string[]} */
@@ -227,7 +235,7 @@ function checkAbove() {
         for (const path of nodeChoosers(up)) {
           const id = above === folder ? committed().get(path.slice(up.length)) : undefined
           if (id === undefined || difference(path, id) !== '') {
-            problems.push(`${shown(join(above, path.slice(up.length)))}, above this checkout, isn't the default branch's, and may choose which node runs`)
+            problems.push(`${shown(join(above, path.slice(up.length)))}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
           }
         }
       }
@@ -248,7 +256,7 @@ function checkNpmrc() {
     const [, name, raw] = /^\s*([^;#\s[][^=]*?)\s*(?:=\s*(.*?)\s*)?$/.exec(line) ?? []
     const key = unquoted(name?.replace(/\[\]$/, ''))?.replace(/^\/\/.*:/, '').toLowerCase()
     const value = unquoted(raw)?.replace(/^~(?=[\\/])/, homedir())
-    if (key === 'node-options' && value) {
+    if (key === 'node-options' && value && !value.trim().split(/\s+/).every(x => HARMLESS_NODE_OPTION.test(x.replaceAll('_', '-')))) {
       problems.push('.npmrc sets node-options, which can load a file of the repository')
     }
     if (key === undefined || !value || !(NPM_PATHS.includes(key) || (NPM_PROGRAMS.includes(key) && /[\\/]/.test(value)))) {
