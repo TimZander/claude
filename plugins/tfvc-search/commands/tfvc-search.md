@@ -28,12 +28,12 @@ Translate natural-language asks into the right subcommand:
 | *"find procs that reference ColumnX under `$/Foo/Bar`"* | `grep --scope '$/Foo/Bar' --pattern 'ColumnX' --file-glob '*.sql'` |
 | *"show me the body of `$/Foo/Bar/dbo.MyProc.sql`"* | `read --path '$/Foo/Bar/dbo.MyProc.sql'` |
 | *"what's under `$/Foo/Bar`"* | `ls --scope '$/Foo/Bar'` (or add `--recursive` if they ask for the full tree) |
-| *"is there a function called `stc.GetSalesAgents` under `$/BGV/RedGate/Custom`"* | `ls --scope '$/BGV/RedGate/Custom/Functions' --recursive` first, then `read --path '...'` on the hit |
-| *"what's in changeset 1391?"* or *"who made changeset 1391?"* | `changeset --id 1391` |
-| *"what files did changeset 1391 touch?"* | `changeset-files --id 1391` |
+| *"is there a function called `sales.GetCustomerOrders` under `$/Contoso Databases/RedGate/ContosoCustom`"* | `ls --scope '$/Contoso Databases/RedGate/ContosoCustom/Functions' --recursive` first, then `read --path '...'` on the hit |
+| *"what's in changeset 1234?"* or *"who made changeset 1234?"* | `changeset --id 1234` |
+| *"what files did changeset 1234 touch?"* | `changeset-files --id 1234` |
 | *"clear the cache"* | `clear-cache` |
 
-When the user names a SQL object by schema-qualified name (e.g. `stc.GetSalesAgents`), the RedGate SQL Source Control layout is `$/<Project>/RedGate/<Db>/{Stored Procedures,Functions,Views,Tables,Synonyms,Security/Schemas}/<schema>.<Name>.sql`. Narrow the `--scope` by kind when you can (`Functions/` vs `Stored Procedures/`) — much faster than recursive grep over the whole DB.
+When the user names a SQL object by schema-qualified name (e.g. `sales.GetCustomerOrders`), the RedGate SQL Source Control layout is `$/<Project>/RedGate/<Db>/{Stored Procedures,Functions,Views,Tables,Synonyms,Security/Schemas}/<schema>.<Name>.sql`. Narrow the `--scope` by kind when you can (`Functions/` vs `Stored Procedures/`) — much faster than recursive grep over the whole DB.
 
 ## Invocation
 
@@ -62,10 +62,10 @@ MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' changes
 
 ## Path-escaping footgun
 
-TFVC paths start with `$` and often contain spaces — e.g. `$/BGV Databases/RedGate/BGVTSWCustom`. In Bash:
+TFVC paths start with `$` and often contain spaces — e.g. `$/Contoso Databases/RedGate/ContosoCustom`. In Bash:
 
-- **Always single-quote the path:** `'$/BGV Databases/RedGate/BGVTSWCustom'`. Double-quoting will make the shell try to expand `$/...` as a variable.
-- **On Git Bash / MSYS, always prefix with `MSYS_NO_PATHCONV=1`** (as shown in the invocation block above). MSYS silently rewrites args that start with `/` into Windows-style paths *before* Python receives them — so `'$/BGV Databases/...'` becomes `'$C:/Program Files/Git/BGV Databases/...'` and the ADO API rejects it with `InvalidPathException`. The env var is harmless on non-MSYS shells.
+- **Always single-quote the path:** `'$/Contoso Databases/RedGate/ContosoCustom'`. Double-quoting will make the shell try to expand `$/...` as a variable.
+- **On Git Bash / MSYS, always prefix with `MSYS_NO_PATHCONV=1`** (as shown in the invocation block above). MSYS silently rewrites args that start with `/` into Windows-style paths *before* Python receives them — so `'$/Contoso Databases/...'` becomes `'$C:/Program Files/Git/Contoso Databases/...'` and the ADO API rejects it with `InvalidPathException`. The env var is harmless on non-MSYS shells.
 
 ## Local mirror (optional, much faster)
 
@@ -73,8 +73,8 @@ TFVC paths start with `$` and often contain spaces — e.g. `$/BGV Databases/Red
 
 Look for a section headed `## TFVC Mirror` (or similar) with two pieces of information:
 
-- A **mirror path** — a local directory containing a checked-out copy of some TFVC subtree (e.g. `C:/temp/bgvtsw-tfvc-readonly` or `/c/temp/bgvtsw-tfvc-readonly`).
-- A **mirror prefix** — the TFVC path that the mirror's root corresponds to (e.g. `$/BGV Databases/RedGate/BGVTSWCustom`).
+- A **mirror path** — a local directory containing a checked-out copy of some TFVC subtree (e.g. `C:/temp/contoso-tfvc-readonly` or `/c/temp/contoso-tfvc-readonly`).
+- A **mirror prefix** — the TFVC path that the mirror's root corresponds to (e.g. `$/Contoso Databases/RedGate/ContosoCustom`).
 
 If both are present in CLAUDE.md, **always pass `--mirror` and `--mirror-prefix` on every `grep`, `read` and `ls`** — no need to ask the user or mention it. Project-level CLAUDE.md wins over the user-global one if they disagree. If only one of the two values is documented, treat the mirror as absent and fall back to REST.
 
@@ -82,11 +82,11 @@ Full invocation with mirror:
 
 ```bash
 MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' grep \
-  --org bgvone --project "BGV Databases" \
-  --scope '$/BGV Databases/RedGate/BGVTSWCustom' \
+  --org <ORG> --project "<PROJECT>" \
+  --scope '<TFVC_PATH>' \
   --pattern 'ColumnX' --file-glob '*.sql' \
-  --mirror '/c/temp/bgvtsw-tfvc-readonly' \
-  --mirror-prefix '$/BGV Databases/RedGate/BGVTSWCustom'
+  --mirror '<MIRROR_PATH>' \
+  --mirror-prefix '<MIRROR_PREFIX>'
 ```
 
 When the mirror covers the full scope, the script skips REST entirely and walks the local filesystem — orders of magnitude faster and works offline. `read` also prefers the mirror on a per-file basis. The two flags must be given together or the script errors out.
@@ -98,8 +98,8 @@ When the mirror covers the full scope, the script skips REST entirely and walks 
 > ```markdown
 > ## TFVC Mirror
 >
-> - Mirror path: <local directory, e.g. /c/temp/bgvtsw-tfvc-readonly>
-> - Mirror prefix: <TFVC path that directory mirrors, e.g. $/BGV Databases/RedGate/BGVTSWCustom>
+> - Mirror path: <local directory, e.g. /c/temp/contoso-tfvc-readonly>
+> - Mirror prefix: <TFVC path that directory mirrors, e.g. $/Contoso Databases/RedGate/ContosoCustom>
 > ```
 
 Then proceed with the REST call. If the user acknowledges they don't have a mirror / don't want one, drop the tip entirely.

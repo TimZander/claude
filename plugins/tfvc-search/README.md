@@ -50,15 +50,15 @@ python path/to/tfvc-search.py clear-cache
 
 ## Optional: local mirror
 
-If your team keeps a read-only local mirror of the TFVC subtree (e.g. `C:/temp/bgvtsw-tfvc-readonly/`), the skill can use it automatically instead of REST — orders of magnitude faster, works offline, and avoids any org policy against reaching live TFVC during investigation.
+If your team keeps a read-only local mirror of the TFVC subtree (e.g. `C:/temp/contoso-tfvc-readonly/`), the skill can use it automatically instead of REST — orders of magnitude faster, works offline, and avoids any org policy against reaching live TFVC during investigation.
 
 **Setup (one-time):** add a `## TFVC Mirror` block to your `~/.claude/CLAUDE.md` with your mirror path and the TFVC scope it mirrors. The skill's command markdown instructs Claude to pick these up on every invocation — no flags needed after that.
 
 ```markdown
 ## TFVC Mirror
 
-- Mirror path: /c/temp/bgvtsw-tfvc-readonly
-- Mirror prefix: $/BGV Databases/RedGate/BGVTSWCustom
+- Mirror path: /c/temp/contoso-tfvc-readonly
+- Mirror prefix: $/Contoso Databases/RedGate/ContosoCustom
 ```
 
 Once that's in place, `/tfvc-search find procs referencing ColumnX` will walk the local mirror instead of hitting ADO. No per-call flags, no re-explaining the mirror each session.
@@ -98,13 +98,13 @@ Over REST, `grep` downloads every file in scope that isn't in the [cache](#cache
 
 TFVC paths start with `$` and often contain spaces. Two rules on Bash:
 
-1. **Always single-quote the path:** `'$/BGV Databases/RedGate/BGVTSWCustom'`. Double quotes will make the shell try to expand `$/…` as a variable.
+1. **Always single-quote the path:** `'$/Contoso Databases/RedGate/ContosoCustom'`. Double quotes will make the shell try to expand `$/…` as a variable.
 2. **On Git Bash / MSYS, always prefix the command with `MSYS_NO_PATHCONV=1`.** Without it, MSYS rewrites `'$/Foo/Bar'` into `'$C:/Program Files/Git/Foo/Bar'` before Python receives the arg, and ADO rejects the call. The variable is harmless on non-MSYS shells, so you can always include it. **Caveat:** if you invoke via an absolute POSIX path (e.g., `/c/Users/.../tfvc-search.py`), `MSYS_NO_PATHCONV=1` also blocks translation of that path — run `cygpath -m "$SCRIPT"` first to convert it to a Windows path before disabling translation.
 
 ```bash
 MSYS_NO_PATHCONV=1 python tfvc-search.py ls \
-  --org bgvone --project "BGV Databases" \
-  --scope '$/BGV Databases/RedGate/BGVTSWCustom'
+  --org contoso --project "Contoso Databases" \
+  --scope '$/Contoso Databases/RedGate/ContosoCustom'
 ```
 
 ## Scope (v1)

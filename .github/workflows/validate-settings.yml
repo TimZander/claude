@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "standards/settings.json"
+      - "standards/withdrawn-allow.json"
       - "standards/validate-settings.py"
       - "standards/allowlist_common.py"
       - "standards/measure-allowlist-impact.py"

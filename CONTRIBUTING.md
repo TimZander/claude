@@ -46,6 +46,10 @@ version: 1.0.0
 Skill instructions and context for Claude.
 ```
 
+## Example Values
+
+This is a public marketplace, so examples are invented, never copied from a real employer's systems. [CLAUDE.md](CLAUDE.md#example-values-must-be-generic) has the full rule, the `contoso` names to prefer, and the one exception.
+
 ## Registering Your Plugin
 
 After creating your plugin directory, add an entry to `.claude-plugin/marketplace.json`:

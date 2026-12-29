@@ -63,20 +63,20 @@ host_kind_cases=(
     "github|ssh://git@ssh.github.com:443/TimZander/claude.git"
     "github|https://WWW.GitHub.com/TimZander/claude.git"
     "github|https://user:p%2Fw@github.com/TimZander/claude.git"
-    "azdo|https://dev.azure.com/bgvone/P/_git/R"
-    "azdo|git@ssh.dev.azure.com:v3/bgvone/P/R"
-    "azdo|https://bgvone.visualstudio.com/P/_git/R"
-    "azdo|https://me%40corp.com@dev.azure.com/bgvone/P/_git/R"
+    "azdo|https://dev.azure.com/contoso/P/_git/R"
+    "azdo|git@ssh.dev.azure.com:v3/contoso/P/R"
+    "azdo|https://contoso.visualstudio.com/P/_git/R"
+    "azdo|https://me%40corp.com@dev.azure.com/contoso/P/_git/R"
     "unknown|"
     "unknown|https://gitlab.com/me/github.com-mirror.git"
-    "unknown|https://evil.example/x@dev.azure.com/bgvone/P/_git/R"
-    "unknown|https://evil.example#@dev.azure.com/bgvone/P/_git/R"
-    "unknown|https://evil.example\@dev.azure.com/bgvone/P/_git/R"
-    "unknown|https://a@b@dev.azure.com/bgvone/P/_git/R"
-    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/bgvone/P/R"
-    "unknown|file://dev.azure.com/bgvone/P/_git/R"
-    "unknown|evil::https://dev.azure.com/bgvone/P/_git/R"
-    "unknown|dev.azure.com::bgvone/P/_git/R"
+    "unknown|https://evil.example/x@dev.azure.com/contoso/P/_git/R"
+    "unknown|https://evil.example#@dev.azure.com/contoso/P/_git/R"
+    "unknown|https://evil.example\@dev.azure.com/contoso/P/_git/R"
+    "unknown|https://a@b@dev.azure.com/contoso/P/_git/R"
+    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/contoso/P/R"
+    "unknown|file://dev.azure.com/contoso/P/_git/R"
+    "unknown|evil::https://dev.azure.com/contoso/P/_git/R"
+    "unknown|dev.azure.com::contoso/P/_git/R"
     "unknown|https://github.com.evil.example/TimZander/claude.git"
     "unknown|ssh://git@github.com:abc/TimZander/claude.git"
 )
@@ -91,13 +91,13 @@ done
 split_cases=(
     "github.com|TimZander/claude.git|https://github.com/TimZander/claude.git"
     "github.com|TimZander/claude.git|git@github.com:TimZander/claude.git"
-    "dev.azure.com|bgvone/P/_git/R|https://dev.azure.com:443/bgvone/P/_git/R"
-    "ssh.dev.azure.com|v3/bgvone/P/R|ssh://git@ssh.dev.azure.com:22/v3/bgvone/P/R"
+    "dev.azure.com|contoso/P/_git/R|https://dev.azure.com:443/contoso/P/_git/R"
+    "ssh.dev.azure.com|v3/contoso/P/R|ssh://git@ssh.dev.azure.com:22/v3/contoso/P/R"
     "github.com|TimZander/claude/tree/main/@types|https://github.com/TimZander/claude/tree/main/@types"
-    "||https://evil.example?@dev.azure.com/bgvone/P/_git/R"
+    "||https://evil.example?@dev.azure.com/contoso/P/_git/R"
     "||https://[::1]/x"
     "||/srv/repo.git"
-    "||evil/x@ssh.dev.azure.com:v3/bgvone/P/R"
+    "||evil/x@ssh.dev.azure.com:v3/contoso/P/R"
 )
 for entry in "${split_cases[@]}"; do
     expected_host="${entry%%|*}"
@@ -114,15 +114,15 @@ unset _remote_host _remote_path
 # ── ado_org_url / ado_org_name ───────────────────────────────────────
 # Each entry is `<expected org URL, empty when refused>|<remote>`.
 ado_cases=(
-    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/R"
-    "https://dev.azure.com/BGVONE|https://dev.azure.com/BGVONE/P/_git/R"
-    "https://dev.azure.com/bgvone|git@ssh.dev.azure.com:v3/bgvone/P/R"
-    "https://dev.azure.com/bgvone|git@vs-ssh.visualstudio.com:v3/bgvone/P/R"
-    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/P/_git/R"
+    "https://dev.azure.com/contoso|https://dev.azure.com/contoso/P/_git/R"
+    "https://dev.azure.com/CONTOSO|https://dev.azure.com/CONTOSO/P/_git/R"
+    "https://dev.azure.com/contoso|git@ssh.dev.azure.com:v3/contoso/P/R"
+    "https://dev.azure.com/contoso|git@vs-ssh.visualstudio.com:v3/contoso/P/R"
+    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/P/_git/R"
     "|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r"
     "|https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
-    "|git@ssh.dev.azure.com:bgvone/P/R"
-    "|git@SSH.DEV.AZURE.COM:V3/bgvone/P/R"
+    "|git@ssh.dev.azure.com:contoso/P/R"
+    "|git@SSH.DEV.AZURE.COM:V3/contoso/P/R"
     "|https://a.b.visualstudio.com/P/_git/R"
     "|https://github.com/TimZander/claude.git"
 )
@@ -133,12 +133,12 @@ for entry in "${ado_cases[@]}"; do
     assert_out "$expected" "$actual" "ado_org_url '$remote'"
     if [[ -z "$expected" ]]; then assert_rc 1 "$rc" "ado_org_url refuses '$remote'"; fi
 done
-assert_out "bgvone" "$(ado_org_name 'https://bgvone.visualstudio.com/P/_git/R')" "ado_org_name of a legacy host"
+assert_out "contoso" "$(ado_org_name 'https://contoso.visualstudio.com/P/_git/R')" "ado_org_name of a legacy host"
 
 # ── ado_url_org ──────────────────────────────────────────────────────
-assert_out "bgvone" "$(ado_url_org 'https://DEV.AZURE.COM/BgvOne/x')" "ado_url_org lowercases a dev.azure.com URL"
-assert_out "bgvone" "$(ado_url_org 'https://bgvone.visualstudio.com')" "ado_url_org reads a legacy host"
-for foreign in "https://dev.azure.com.evil.example/bgvone" "http://dev.azure.com/bgvone" "https://evil.example/?u=https://dev.azure.com/bgvone" ""; do
+assert_out "contoso" "$(ado_url_org 'https://DEV.AZURE.COM/ConToso/x')" "ado_url_org lowercases a dev.azure.com URL"
+assert_out "contoso" "$(ado_url_org 'https://contoso.visualstudio.com')" "ado_url_org reads a legacy host"
+for foreign in "https://dev.azure.com.evil.example/contoso" "http://dev.azure.com/contoso" "https://evil.example/?u=https://dev.azure.com/contoso" ""; do
     ado_url_org "$foreign" >/dev/null; rc=$?
     assert_rc 1 "$rc" "ado_url_org refuses '$foreign'"
 done
@@ -151,7 +151,7 @@ for unsafe in "https://github.com/git@127.0.0.1:o/r" "https://github.com/a:b/r.g
     assert_rc 1 "$rc" "url_owner_repo refuses '$unsafe'"
 done
 assert_out "My Repo" "$(origin_repo_name 'https://dev.azure.com/o/P/_git/My%20Repo')" "origin_repo_name decodes %XX"
-assert_out "BgvCore" "$(origin_repo_name 'https://dev.azure.com/o/P/_git/BgvCore#frag')" "origin_repo_name drops a fragment"
+assert_out "ContosoCore" "$(origin_repo_name 'https://dev.azure.com/o/P/_git/ContosoCore#frag')" "origin_repo_name drops a fragment"
 origin_repo_name "" >/dev/null; rc=$?
 assert_rc 1 "$rc" "origin_repo_name refuses an empty remote"
 
@@ -179,18 +179,18 @@ shopt -u nocasematch
 
 # ── reference_scope / urls_same_scope ────────────────────────────────
 origin_gh="https://github.com/TimZander/claude.git"
-origin_ado="https://dev.azure.com/bgvone/P/_git/R"
+origin_ado="https://dev.azure.com/contoso/P/_git/R"
 assert_out "github.com/TimZander/claude" "$(reference_scope 'https://www.github.com/TimZander/claude/issues/1' github)" "reference_scope normalizes www.github.com"
-assert_out "bgvone" "$(reference_scope 'https://bgvone.visualstudio.com/P/_workitems/edit/1' azdo)" "reference_scope reads the ADO org"
+assert_out "contoso" "$(reference_scope 'https://contoso.visualstudio.com/P/_workitems/edit/1' azdo)" "reference_scope reads the ADO org"
 # Each entry is `<expected rc>|<kind>|<origin>|<reference>`.
 scope_cases=(
     "0|github|$origin_gh|https://github.com/timzander/CLAUDE"
     "1|github|$origin_gh|https://github.com/other/repo"
     "1|github|$origin_gh|https://evil.example#@github.com/TimZander/claude"
-    "0|azdo|$origin_ado|https://bgvone.visualstudio.com/P"
+    "0|azdo|$origin_ado|https://contoso.visualstudio.com/P"
     "1|azdo|$origin_ado|https://dev.azure.com/someone-else/P"
     "2|github||https://github.com/TimZander/claude"
-    "2|azdo|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r|https://dev.azure.com/bgvone/P"
+    "2|azdo|https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r|https://dev.azure.com/contoso/P"
 )
 for entry in "${scope_cases[@]}"; do
     IFS='|' read -r expected kind against ref <<< "$entry"
