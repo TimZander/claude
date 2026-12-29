@@ -14,11 +14,11 @@ Stage your changes first, by hand or with `/craft-stage`.
 
 1. Stops if you are on `main` or `master`.
 2. Reads the staged diff and writes the message, in the same style as `/craft-commit`.
-3. Copies `git commit -m "..."; git push` to the clipboard and prints it. It never force pushes.
+3. Copies `git commit -m "..." && git push` to the clipboard and prints it. It never force pushes.
 
-The two commands are joined with `;`, so the push runs even if the commit fails, for example when a hook rejects it. That pushes any earlier commits you hadn't pushed yet.
+The push runs only if the commit succeeds. If a hook rejects the commit, nothing is pushed.
 
-On Windows, a command with a body uses PowerShell syntax. Paste it into PowerShell, not Git Bash.
+On Windows, the command uses PowerShell syntax: `git commit -m "..."; if ($?) { git push }`. Paste it into PowerShell, not Git Bash.
 
 ## Requirements
 
