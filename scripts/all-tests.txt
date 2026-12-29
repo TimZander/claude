@@ -77,6 +77,7 @@ har-parse                | python3 | python3 plugins/har-investigate/scripts/tes
 appinsights-timeline     | -       | bash plugins/investigate-appinsights-logs/scripts/test_build_timeline.sh
 appinsights-queries      | -       | bash plugins/investigate-appinsights-logs/scripts/test_discover_queries.sh
 appinsights-resolve      | -       | bash plugins/investigate-appinsights-logs/scripts/test_resolve_app_insights.sh
+checkmarx-triage         | python3 | python3 plugins/checkmarx-triage/scripts/test_checkmarx_triage.py
 tfvc-search              | python3 | python3 plugins/tfvc-search/scripts/test_tfvc-search.py
 typ-glyph-deps           | venv    | bash plugins/typ-glyph/scripts/test_dependency-check.sh
 typ-glyph-tools          | pil     | python3 plugins/typ-glyph/scripts/test_typ_glyph_tools.py
