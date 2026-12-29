@@ -47,7 +47,8 @@ deep-review-fetch-story  | -       | bash plugins/deep-review/scripts/test_fetch
 handoff-syntax           | -       | for f in plugins/handoff/scripts/*.sh; do bash -n "$f" || exit 1; done
 handoff-smoke            | -       | bash plugins/handoff/scripts/test_handoff.sh
 start-work-syntax        | -       | for f in plugins/start-work/scripts/*.sh; do bash -n "$f" || exit 1; done
-start-work-smoke         | -       | bash plugins/start-work/scripts/test_start-work.sh
+start-work-smoke         | node    | bash plugins/start-work/scripts/test_start-work.sh
+start-work-check-above   | node    | node plugins/start-work/scripts/test_check-above.mjs
 start-work-origin-info   | -       | bash plugins/start-work/scripts/test_origin-info.sh
 
 # --- CI: test-sdd-scripts ---

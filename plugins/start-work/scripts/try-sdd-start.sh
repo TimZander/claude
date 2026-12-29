@@ -14,10 +14,11 @@
 #
 # It prints what start-work printed, then one line per check, and a last line
 # `RESULT=pass`, `RESULT=refused` (start-work refused, for example because the default
-# branch has an active change; its reason is shown) or `RESULT=fail`. The temporary
-# directory is removed unless --keep is given, in which case its path is printed.
+# branch has an active change; its reason is shown), `RESULT=left` (setup was left to the
+# user, because of files in the main checkout or above it, for example a package.json with
+# workspaces; the note names them) or `RESULT=fail`. The temporary directory is removed unless --keep is given, in which case its path is printed.
 #
-# Exit codes: 0 pass, 1 fail, 2 a usage problem, 3 refused.
+# Exit codes: 0 pass, 1 fail, 2 a usage problem, 3 refused, 4 left.
 
 set -euo pipefail
 
@@ -86,6 +87,10 @@ git clone -q "$REPO_TOP" "$CLONE"
 git -C "$CLONE" remote set-url origin "$ORIGIN_URL"
 git -C "$CLONE" remote set-head origin --delete >/dev/null 2>&1 || true
 GIT_TERMINAL_PROMPT=0 git -C "$CLONE" remote set-head origin --auto >/dev/null 2>&1 || true
+# The clone starts on the checkout's branch. Its files are above the new worktree, so leave it
+# for the default branch, as the server has it.
+GIT_TERMINAL_PROMPT=0 git -C "$CLONE" fetch -q origin >/dev/null 2>&1 || true
+git -C "$CLONE" checkout -q --detach refs/remotes/origin/HEAD >/dev/null 2>&1 || true
 
 SLUG="try-sdd-$(date +%Y%m%d%H%M%S)"
 echo "== start-work.sh --slug $SLUG${BASE:+ --base $BASE}"
@@ -125,8 +130,11 @@ printf '%s\n' "$setup_out"
 if [ "$rc" -ne 0 ]; then
     redact <"$TMP/setup-err" >&2
     check fail "--sdd-setup exited with $rc"
+elif grep -q '^sdd: note: setup is left to you, because files outside this branch' <<<"$setup_out"; then
+    check info "setup was left to the user because of the files the note above names"
+    if [ "$RESULT" = pass ]; then RESULT=left; fi
 elif grep -q '^sdd: note: setup is left to you' <<<"$setup_out"; then
-    check info "setup was left to the user (see the note above); expected only off the default branch, or below a folder the note names"
+    check info "setup was left to the user (see the note above); expected only off the default branch"
     if [ -z "$BASE" ]; then
         check fail "setup was skipped from the default base; the note above says why"
     fi
@@ -144,4 +152,5 @@ fi
 
 echo "RESULT=$RESULT"
 if [ "$RESULT" = pass ]; then exit 0; fi
+if [ "$RESULT" = left ]; then exit 4; fi
 exit 1

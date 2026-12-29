@@ -37,16 +37,16 @@
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
 #
-# --sdd-setup runs the checkout's scripts/sdd/setup.sh (or session-start.sh) only when the checkout is
-# exactly the default branch's tip, with no local changes or untracked files: that script is
-# repository code, and start-work runs without a permission prompt. A worktree is inside the
-# main checkout, whose branch can be anything, so it also runs nothing when a folder above has
-# a package.json with `workspaces` (npm may then use that folder's package.json, lock file and
-# .npmrc) or, up to the top of that checkout, a version manager's file that isn't the default
-# branch's (it may choose which node runs). Otherwise it prints a
-# `sdd: note:` leaving setup to the user. It prints only `sdd:` lines on stdout (printable
-# ASCII); the script's other output, its stderr included, goes to stderr marked
-# `sdd-setup| `. A failing setup script is a `sdd: warning:` line, not an error.
+# --sdd-setup runs the checkout's scripts/sdd/setup.sh (or session-start.sh). That script is
+# repository code, and start-work runs without a permission prompt, so it runs only when:
+#   - the checkout is exactly the default branch's tip;
+#   - it has no local changes or untracked files;
+#   - no folder above it could change what npm or node runs, which check-above.mjs decides: a
+#     worktree is inside the main checkout, whose branch can be anything.
+# If any of these doesn't hold, or can't be checked, it prints a `sdd: note:` leaving setup to
+# the user. It prints only `sdd:` lines on stdout (printable ASCII); the script's other output,
+# its stderr included, goes to stderr marked `sdd-setup| `. A failing setup script is a
+# `sdd: warning:` line, not an error.
 #
 # Exit codes: 2 for an argument problem (a missing or invalid value, an unknown
 # argument, a --base that is not a plain branch name, --sdd-setup with other arguments);
@@ -61,6 +61,9 @@ SLUG=""
 BASE="main"
 USE_WORKTREE=1
 SETUP_ONLY=0
+# check-above.mjs exits with this when it found problems, and with anything else but 0 when it
+# couldn't check.
+PROBLEMS_ABOVE=20
 
 usage() {
     cat >&2 <<USAGE
@@ -211,116 +214,18 @@ read_default_branch() {
     fi
 }
 
-# Does this package.json have `workspaces`? Prints "has workspaces", also for one that can't be
-# parsed and holds the word, "can't be read", or nothing. node runs only when the text calls for
-# it, and from /, where no version manager's file of the checkout can choose it.
-workspaces_problem() {
-    local rc=0
-    LC_ALL=C grep -q -e workspaces -e '\\u' "$1" 2>/dev/null || rc=$?
-    if [ "$rc" -eq 1 ]; then
-        return
-    fi
-    if [ "$rc" -ne 0 ]; then
-        echo "can't be read"
-        return
-    fi
-    # Exits 0 only when it is sure there are none; without node, assume there are.
-    if ! ( cd / && node -e '
-        const text = require("fs").readFileSync(process.argv[1], "utf8")
-        let has
-        try { has = JSON.parse(text.replace(/^\ufeff/, ""))?.workspaces !== undefined } catch { has = text.includes("workspaces") }
-        process.exit(has ? 1 : 0)' "$1" ) >/dev/null 2>&1 </dev/null; then
-        echo "has workspaces"
-    fi
-}
-
-# Every path under $1 that isn't itself a folder; $1 itself when it isn't one. Follows no link.
-files_under() {
-    local entry
-    if [ -d "$1" ] && [ ! -L "$1" ]; then
-        for entry in "$1"/*; do files_under "$entry"; done
-    else
-        printf '%s\n' "$1"
-    fi
-}
-
-# The files in folder $1 with which asdf, mise, proto, nodenv or Volta chooses a node, as
-# paths from it. A subshell, for its shell options and directory.
-node_choosers() (
-    shopt -s nullglob dotglob nocasematch
-    names='^(\.tool-versions|\.?mise(\..+)?\.toml|\.?mise|\.rtx\.toml|\.node-version|\.nvmrc|\.prototools|\.volta)$'
-    config_names='^\.config/mise(\..+)?(\.toml)?$'
-    cd "$1/" 2>/dev/null || exit 0
-    for entry in * .config/*; do
-        if [[ "$entry" =~ $names || "$entry" =~ $config_names ]]; then
-            files_under "$entry"
-        fi
-    done
-)
-
-# Is file $2 of the checkout at $1 the one commit $3 holds, Windows line endings aside? It
-# compares the bytes on disk: git can be told to ignore a change.
-same_as_commit() {
-    local file="$1/$2" id
-    id="$(git ls-tree --full-tree "$3" -- "$2" | awk '{ print $3 }')"
-    if [ -z "$id" ] || [ ! -f "$file" ] || [ -L "$file" ]; then
-        return 1
-    fi
-    [ "$(git hash-object --no-filters -- "$file")" = "$id" ] \
-        || [ "$(sed $'s/\r$//' "$file" | git hash-object --stdin)" = "$id" ]
-}
-
-# The git directory that the checkout at $1 shares with its worktrees; nothing outside one.
-common_git_dir() (
-    cd "$1/" 2>/dev/null && dir="$(git rev-parse --git-common-dir 2>/dev/null)" && CDPATH='' cd "$dir" && pwd -P
-)
-
-# Prints why a folder above the checkout at $1 could change what its setup runs, and what to do
-# about it; nothing when none could. $2 is the default branch's tip, $3 its name and $4 the
-# setup script. The same rule as checkAbove in the sdd plugin's sdd-setup-check.mjs (0.5.16).
-problem_above() {
-    local folder="$1" tip="$2" own problem above name passed=()
-    own="$(common_git_dir "$1")"
-    while [[ "$folder" == */* ]]; do
-        folder="${folder%/*}"
-        if [ -e "$folder/package.json" ] || [ -L "$folder/package.json" ]; then
-            problem="$(workspaces_problem "$folder/package.json")"
-            if [ -n "$problem" ]; then
-                echo "$folder/package.json, in a folder above this checkout, $problem, so npm may use that folder's package.json, lock file and .npmrc instead of this checkout's, and empty its node_modules. Running \`bash $4\` here would do the same: first switch that folder to a branch whose package.json has no workspaces, or make the worktree outside that folder."
-                return
-            fi
-        fi
-        passed+=("$folder")
-        # Only this repository's checkouts: a version manager's file further up is the user's own.
-        if [ ! -e "$folder/.git" ] || [ "$(common_git_dir "$folder")" != "$own" ]; then
-            continue
-        fi
-        for above in "${passed[@]}"; do
-            while IFS= read -r name; do
-                if [ "$above" != "$folder" ] || ! same_as_commit "$folder" "$name" "$tip"; then
-                    echo "$above/$name, in a folder above this checkout, isn't the default branch's, and may choose which node runs. Once you have checked it, or switched that folder to origin/$3, run \`bash $4\` here."
-                    return
-                fi
-            done < <(node_choosers "$above")
-        done
-        passed=()
-    done
-}
-
 # --sdd-setup: prepare the current checkout with its own scripts/sdd/setup.sh (session-start.sh
-# in a repository set up before sdd 0.5.2). That
-# is repository code run without a permission prompt, so it runs only when the checkout is
-# exactly the default branch's tip (a branch start-work just created from it) with nothing
-# changed or added, and no folder above changes what npm or node runs (problem_above): what
-# runs is then what the default branch holds. Anything else is a note
-# leaving setup to the user. Only `sdd:` lines reach stdout; the script's other output goes
-# to stderr marked `sdd-setup| `, to keep the handoff to the script's status lines.
+# in a repository set up before sdd 0.5.2), when what runs is what the default branch holds. The
+# header says when that is; anything else is a note leaving setup to the user. Only `sdd:` lines
+# reach stdout; the script's other output goes to stderr marked `sdd-setup| `, to keep the
+# handoff to the script's status lines.
 run_sdd_setup() {
-    local root mode default tip above out rc=0 script=""
+    local root mode default tip above again here out rc=0 script=""
     if ! root="$(git rev-parse --show-toplevel 2>/dev/null)" || [ ! -f "$root/.claude/sdd-workflow.md" ]; then
         echo "error: --sdd-setup must run inside a checkout of a spec-driven repository (one with .claude/sdd-workflow.md)" >&2
         exit 1
     fi
+    here="$(cd "$(dirname "$0")" && pwd)"
     cd "$root"
     # setup.sh since sdd 0.5.2; session-start.sh in a repository set up by an earlier sdd.
     for candidate in scripts/sdd/setup.sh scripts/sdd/session-start.sh; do
@@ -349,9 +254,17 @@ run_sdd_setup() {
         echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. Once you have checked them, run \`bash $script\` here."
         return
     fi
-    above="$(problem_above "$root" "$tip" "$default" "$script")"
-    if [ -n "$above" ]; then
-        printf 'sdd: note: setup is left to you, because %s\n' "$above" | printable
+    # From /, where no version manager's file of the checkout can choose the node this runs on.
+    # Checked once: a branch switched above while npm ci runs isn't seen.
+    above="$(cd / && node "$here/check-above.mjs" "$root" "$tip" </dev/null)" || rc=$?
+    again="\`start-work.sh --sdd-setup\` checks again; running \`bash $script\` yourself doesn't check, so do that only when you trust those files."
+    if [ "$rc" -eq "$PROBLEMS_ABOVE" ]; then
+        above="$(printf '%s\n' "$above" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')"
+        printf 'sdd: note: setup is left to you, because files outside this branch could change what it runs: %s. Read them, then restore or remove them, or start in the main checkout itself with --no-worktree. %s\n' "$above" "$again" | printable
+        return
+    fi
+    if [ "$rc" -ne 0 ] || [ "$above" != "ok" ]; then
+        echo "sdd: note: setup is left to you, because the folders above this checkout couldn't be checked for files that change what it runs: node is missing, didn't start from /, or reported the error shown on stderr. $again"
         return
     fi
     echo "sdd: preparing this checkout ($script; npm ci may take a few minutes)..." >&2

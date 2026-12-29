@@ -1,6 +1,6 @@
 name: test-start-work-scripts
 
-# The start-work plugin's scripts: start-work.sh creates branches and worktrees from arguments an agent passes in, and origin-info.sh classifies the origin remote. The smoke tests run them against real git repos.
+# The start-work plugin's scripts: start-work.sh creates branches and worktrees from arguments an agent passes in, check-above.mjs decides whether repository code may run without a prompt, and origin-info.sh classifies the origin remote. The smoke tests run them against real git repos.
 # macOS covers bash 3.2; windows-latest covers Git Bash, which the team develops on.
 on:
   pull_request:
@@ -36,5 +36,7 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name CI
           bash plugins/start-work/scripts/test_start-work.sh
+      - name: check-above.mjs unit tests
+        run: node plugins/start-work/scripts/test_check-above.mjs
       - name: origin-info.sh smoke test
         run: bash plugins/start-work/scripts/test_origin-info.sh
