@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-24.04, python: "3.9" } # not offered on newer Ubuntu
           - { os: ubuntu-latest, python: "3.x" }
           - { os: macos-latest, python: "3.x" }
           - { os: windows-latest, python: "3.x" }
