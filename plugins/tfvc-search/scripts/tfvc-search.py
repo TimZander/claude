@@ -15,12 +15,15 @@ Auth: picks up existing `az` CLI credentials via
 """
 
 import argparse
+import concurrent.futures
 import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
@@ -29,22 +32,116 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from fnmatch import fnmatch
 from functools import lru_cache
 from pathlib import Path
 
 ADO_RESOURCE_ID = "499b84ac-1321-427f-aa17-267ca6975798"
 DEFAULT_API_VERSION = "7.1"
-DEFAULT_HTTP_TIMEOUT = 30
+# Azure DevOps can hold a throttled request for up to 30 seconds before it answers.
+DEFAULT_HTTP_TIMEOUT = 60
+AZ_TIMEOUT_SECONDS = 60
 DEFAULT_WORKERS = 16
+MAX_WORKERS = 32
+QUEUED_FILES_PER_WORKER = 4
+# About 7 minutes of downloading, so a search ends inside a 10-minute command limit.
+DEFAULT_MAX_FILES = 30000
 PROGRESS_INTERVAL_SECONDS = 10
 MAX_ATTEMPTS = 3
-MAX_RETRY_WAIT_SECONDS = 60
+# Azure DevOps measures usage over 5 minutes, so it has no reason to ask for a longer pause.
+MAX_PAUSE_SECONDS = 300
 # Throttling and gateway errors that a later attempt can clear.
 TRANSIENT_HTTP_CODES = (429, 502, 503, 504)
+# socket.timeout became an alias of TimeoutError only in Python 3.10.
+TRANSIENT_NETWORK_ERRORS = (
+    TimeoutError, socket.timeout, ConnectionError, socket.gaierror, ssl.SSLError, http.client.HTTPException,
+)
+# grep's exit code when some files could not be read.
+EXIT_INCOMPLETE = 3
 
 _token_lock = threading.Lock()
+
+
+def _log(message):
+    """Print a status line to stderr at once, so stdout holds only results. One write per
+    line keeps messages from parallel workers apart."""
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+
+
+class SearchStopped(Exception):
+    """Ends a worker's request because the search it belongs to is over."""
+
+
+class RequestGate:
+    """Holds back every worker while Azure DevOps asks for a pause, and releases workers
+    that are waiting when the search stops."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._resume_at = 0.0
+        self._last_retry_note = None
+
+    def wait(self):
+        """Return when requests may be sent. Raises SearchStopped once the search is over."""
+        while True:
+            left = self._resume_at - time.monotonic()
+            if left <= 0:
+                break
+            self.sleep(left)
+        if self._stopped.is_set():
+            raise SearchStopped()
+
+    def sleep(self, seconds):
+        if self._stopped.wait(seconds):
+            raise SearchStopped()
+
+    def pause(self, seconds):
+        """Send no request for `seconds`, from any worker."""
+        now = time.monotonic()
+        with self._lock:
+            already_paused = self._resume_at > now
+            self._resume_at = max(self._resume_at, now + seconds)
+        if seconds and not already_paused:
+            _log(f"Azure DevOps asked for a pause: waiting {seconds:.0f}s")
+
+    def note_retry(self, message):
+        """Log a retry, at most once per PROGRESS_INTERVAL_SECONDS across all workers."""
+        now = time.monotonic()
+        with self._lock:
+            if self._last_retry_note is not None and now - self._last_retry_note < PROGRESS_INTERVAL_SECONDS:
+                return
+            self._last_retry_note = now
+        _log(message)
+
+    def stop(self):
+        self._stopped.set()
+
+
+# main() gives each command its own gate, so stopping one search can't affect the next.
+_gate = RequestGate()
+
+
+def _run_az(command):
+    """Run `az`, giving up after AZ_TIMEOUT_SECONDS.
+
+    subprocess.run's own timeout is not enough: on Windows `az` is a batch file, and
+    killing it leaves its child holding the output pipes, which subprocess.run waits for.
+    """
+    outcome = Future()
+
+    def run():
+        try:
+            outcome.set_result(subprocess.run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            ))
+        except Exception as e:
+            outcome.set_exception(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    return outcome.result(timeout=AZ_TIMEOUT_SECONDS)
 
 
 @lru_cache(maxsize=1)
@@ -55,16 +152,15 @@ def get_access_token():
     if az is None:
         sys.exit("Error: 'az' CLI not found in PATH. Install the Azure CLI or ensure 'az' is available.")
     try:
-        result = subprocess.run(
-            [
-                az, "account", "get-access-token",
-                "--resource", ADO_RESOURCE_ID,
-                "--query", "accessToken",
-                "-o", "tsv",
-            ],
-            capture_output=True, text=True, check=True,
-        )
+        result = _run_az([
+            az, "account", "get-access-token",
+            "--resource", ADO_RESOURCE_ID,
+            "--query", "accessToken",
+            "-o", "tsv",
+        ])
         return result.stdout.strip()
+    except concurrent.futures.TimeoutError:
+        sys.exit(f"Error: 'az account get-access-token' did not finish within {AZ_TIMEOUT_SECONDS}s.")
     except subprocess.CalledProcessError as e:
         sys.exit(
             "Error: 'az account get-access-token' failed.\n"
@@ -100,61 +196,110 @@ def _current_token():
 
 
 def _discard_token(token):
-    """Drop `token` from the cache, unless another worker has already replaced it."""
+    """Drop `token` from the cache, unless another worker has already dropped or replaced it."""
     with _token_lock:
-        if get_access_token() == token:
+        if get_access_token.cache_info().currsize and get_access_token() == token:
             get_access_token.cache_clear()
 
 
-def _retry_wait(headers, attempt):
-    """Seconds to wait before the next attempt: the server's Retry-After, or 1s, 2s, ..."""
+def _retry_after(headers):
+    """Seconds the server asked to wait, up to MAX_PAUSE_SECONDS. 0 when it gave no number."""
+    value = headers.get("Retry-After") if headers else None
     try:
-        seconds = float(headers.get("Retry-After"))
-    except (AttributeError, TypeError, ValueError):
-        seconds = 2 ** (attempt - 1)
-    return max(0, min(seconds, MAX_RETRY_WAIT_SECONDS))
+        return max(0, min(float(value), MAX_PAUSE_SECONDS)) if value else 0
+    except ValueError:
+        return 0
+
+
+def _is_sign_in_page(resp):
+    """True if Azure DevOps answered rejected credentials with a sign-in page, not a 401."""
+    final = urllib.parse.urlsplit(resp.geturl())
+    host = final.hostname or ""
+    return (
+        resp.status == 203
+        or "/_signin" in final.path.lower()
+        or not (host == "dev.azure.com" or host.endswith(".visualstudio.com"))
+    )
+
+
+def _error_body(error):
+    """The body of an HTTPError. Reading it can fail like any other read; that must not
+    replace the error being reported."""
+    try:
+        return error.read().decode("utf-8", errors="replace") if error.fp else ""
+    except (OSError, http.client.HTTPException) as e:
+        return f"(body not readable: {e!r})"
 
 
 def _ado_request(url, accept, *, fatal=True):
     """GET a TFVC URL. Returns response bytes on success, or None on error when fatal=False.
     When fatal=True (default), exits the process on any HTTP/network error.
 
-    Throttling, gateway errors and timeouts are retried. A 401 gets one retry with a new
-    token, because a long search can outlive the token it started with."""
-    refreshed = False
+    Throttling, gateway errors, timeouts and dropped connections are retried. Rejected
+    credentials get one new token, because a long search can outlive the token it started
+    with. If that is rejected too, the process exits even when fatal=False: no other file
+    could be read either."""
+    gate = _gate
+    rejected_token = None
     attempt = 1
     while True:
+        gate.wait()
         token = _current_token()
+        if token == rejected_token:
+            sys.exit("Error: Azure DevOps rejected the credentials (401), and 'az' has no newer token. Run 'az login'.")
         req = urllib.request.Request(
             url,
-            headers={"Authorization": f"Bearer {token}", "Accept": accept},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": accept,
+                # Ask for a 401 instead of a redirect to a sign-in page.
+                "X-TFS-FedAuthRedirect": "Suppress",
+            },
         )
+        unauthorized = False
         try:
             with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
-                return resp.read()
+                content = resp.read()
+                # Azure DevOps also sends Retry-After on successes, before it starts refusing.
+                pause = _retry_after(resp.headers)
+                if not _is_sign_in_page(resp):
+                    gate.pause(pause)
+                    return content
+                unauthorized = True
         except urllib.error.HTTPError as e:
-            if e.code == 401 and not refreshed:
-                refreshed = True
-                _discard_token(token)
-                continue
+            unauthorized = e.code == 401
             retryable = e.code in TRANSIENT_HTTP_CODES
-            headers = e.headers
-            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            msg = f"Error: TFVC API call failed: {e.code} {e.reason}\nURL: {url}\nResponse: {body}"
+            pause = _retry_after(e.headers)
+            reason = f"{e.code} {e.reason}"
+            msg = f"Error: TFVC API call failed: {reason}\nURL: {url}\nResponse: {_error_body(e)}"
+            e.close()
         except (OSError, http.client.HTTPException) as e:
             # URLError wraps connection failures; a timeout or dropped connection while
             # reading the body arrives unwrapped.
-            reason = getattr(e, "reason", None) or e
-            retryable = isinstance(reason, (TimeoutError, ConnectionError, http.client.HTTPException))
-            headers = None
+            reason = e.reason if isinstance(e, urllib.error.URLError) else e
+            retryable = (
+                isinstance(reason, TRANSIENT_NETWORK_ERRORS)
+                and not isinstance(reason, ssl.SSLCertVerificationError)
+            )
+            pause = 0
             msg = f"Error: TFVC API call failed to reach server: {reason!r}\nURL: {url}"
+        if unauthorized:
+            if rejected_token is not None:
+                sys.exit("Error: Azure DevOps rejected the credentials (401), also with a new token. Run 'az login'.")
+            rejected_token = token
+            _discard_token(token)
+            continue
         if not retryable or attempt == MAX_ATTEMPTS:
             break
-        time.sleep(_retry_wait(headers, attempt))
+        gate.note_retry(f"Retrying after a failed request ({reason})")
+        if pause:
+            gate.pause(pause)
+        else:
+            gate.sleep(2 ** (attempt - 1))
         attempt += 1
     if fatal:
         sys.exit(msg)
-    print(msg, file=sys.stderr, flush=True)
+    _log(msg)
     return None
 
 
@@ -248,6 +393,9 @@ class ContentCache:
         self._lock = threading.Lock()
         self._versions = {}
         self._db = None
+
+    def open(self):
+        """Connect and load the known versions. Until then the cache holds nothing."""
         try:
             folder = _cache_dir()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -355,26 +503,70 @@ def cmd_grep(args):
     except re.error as e:
         sys.exit(f"Error: invalid regex {args.pattern!r}: {e}")
 
-    # Fast path: mirror fully covers the requested scope — walk it directly (no REST).
+    cache = ContentCache(args.org)
+    with _Progress() as progress:
+        try:
+            paths, load = _mirror_source(args, progress) or _rest_source(args, cache)
+            progress.total = len(paths)
+            for path, content in _load_in_order(paths, load, args.workers):
+                progress.record(None if content is None else _emit_matches(path, content, pattern))
+        finally:
+            # Workers still waiting to retry would otherwise keep the process alive.
+            _gate.stop()
+            cache.close()
+    progress.finish()
+    if progress.unreadable:
+        sys.exit(EXIT_INCOMPLETE)
+
+
+def _read_local(path):
+    """Decoded content of a mirror file, or None (logged) if it can't be read."""
+    try:
+        return _decode_content(path.read_bytes())
+    except OSError as e:
+        _log(f"Error: could not read mirror file: {e}")
+        return None
+
+
+def _mirror_source(args, progress):
+    """Return (TFVC paths, load) from the mirror when it covers the whole scope, else None."""
     # _path_is_under enforces both case-insensitivity (TFVC is CI) and a path-segment
     # boundary, so '$/Foo' does NOT match '$/Foobar'.
-    if args.mirror and args.mirror_prefix and _path_is_under(args.scope, args.mirror_prefix):
-        scope_rel = args.scope[len(args.mirror_prefix):].lstrip("/\\") if len(args.scope) > len(args.mirror_prefix) else ""
-        root = Path(args.mirror) / scope_rel if scope_rel else Path(args.mirror)
-        if root.is_dir():
-            _grep_local(root, args, pattern)
-            return
+    if not (args.mirror and args.mirror_prefix and _path_is_under(args.scope, args.mirror_prefix)):
+        return None
+    scope_rel = args.scope[len(args.mirror_prefix):].lstrip("/\\") if len(args.scope) > len(args.mirror_prefix) else ""
+    root = Path(args.mirror) / scope_rel if scope_rel else Path(args.mirror)
+    if not root.is_dir():
         # Mirror claims to cover the scope but the directory isn't there — user
-        # probably has a stale mirror. Log once and fall through to REST.
-        print(
+        # probably has a stale mirror.
+        _log(
             f"Warning: mirror covers '{args.scope}' by prefix but '{root}' is not a directory; "
-            "falling back to REST. (Stale mirror?)",
-            file=sys.stderr,
+            "falling back to REST. (Stale mirror?)"
         )
+        return None
 
-    # REST path: enumerate, then fetch each file, preferring mirror on a per-file basis.
-    # Per-file failures (404 from a race, 403 on an ACL'd file) log to stderr and skip
-    # rather than aborting the whole operation — partial results beat total failure.
+    def folder_failed(error):
+        _log(f"Error: could not list mirror folder: {error}")
+        progress.unreadable += 1
+
+    prefix_clean = args.mirror_prefix.rstrip("/\\")
+    files = {}
+    for dirpath, _dirs, names in os.walk(root, onerror=folder_failed):
+        for name in names:
+            if args.file_glob and not fnmatch(name, args.file_glob):
+                continue
+            file = Path(dirpath) / name
+            files[f"{prefix_clean}/{file.relative_to(args.mirror).as_posix()}"] = file
+    _log(f"Searching {len(files)} files in the local mirror ...")
+    return files, lambda path: _read_local(files[path])
+
+
+def _rest_source(args, cache):
+    """Return (TFVC paths, load) for a scope listed over REST.
+
+    Each file comes from the mirror when it has a readable copy, then from the cache when it
+    hasn't changed since, and is downloaded otherwise.
+    A file that can't be read loads as None — partial results beat total failure."""
     _log(f"Listing files under {args.scope} ...")
     items = tfvc_items_list(args.org, args.project, args.scope, "Full")
     versions = {
@@ -382,80 +574,92 @@ def cmd_grep(args):
         if x.get("path") and not x.get("isFolder")
         and (not args.file_glob or fnmatch(Path(x["path"]).name, args.file_glob))
     }
-    cache = None if args.no_cache else ContentCache(args.org)
-    cached = sum(cache.has(path, version) for path, version in versions.items()) if cache else 0
+    local_files = {x: mirror_lookup(args.mirror, args.mirror_prefix, x) for x in versions}
+    if not args.no_cache:
+        cache.open()
+    cached = sum(local_files[x] is None and cache.has(x, version) for x, version in versions.items())
+    downloads = sum(x is None for x in local_files.values()) - cached
+    if downloads > args.max_files:
+        sys.exit(
+            f"Error: this search would download {downloads} files, over the limit of {args.max_files}. "
+            "Nothing was searched.\n"
+            "Hint: narrow --scope or --file-glob, search one subfolder at a time, or raise --max-files."
+        )
     _log(f"Searching {len(versions)} files ({cached} unchanged in the cache), {args.workers} at a time ...")
 
     def load(path):
-        local = mirror_lookup(args.mirror, args.mirror_prefix, path)
-        if local:
-            return _decode_content(local.read_bytes())
-        content = cache.get(path, versions[path]) if cache else None
+        content = _read_local(local_files[path]) if local_files[path] else None
+        if content is None:
+            content = cache.get(path, versions[path])
         if content is None:
             content = tfvc_item_content(args.org, args.project, path, fatal=False)
-            if cache and content is not None:
+            if content is not None:
                 cache.put(path, versions[path], content)
         return content
 
-    progress = _Progress(len(versions))
-    try:
-        for path, content in _load_in_order(versions, load, args.workers, progress.tick):
-            if content is None:
-                progress.skipped += 1
-            else:
-                progress.matches += _emit_matches(path, content, pattern)
-            progress.done += 1
-            progress.tick()
-    finally:
-        if cache:
-            cache.close()
-    progress.finish()
-
-
-def _log(message):
-    """Print a status line to stderr at once, so stdout holds only results."""
-    print(message, file=sys.stderr, flush=True)
+    return versions, load
 
 
 class _Progress:
-    """Reports a running search on stderr, at most once per PROGRESS_INTERVAL_SECONDS."""
+    """Reports a running search on stderr every PROGRESS_INTERVAL_SECONDS.
 
-    def __init__(self, total):
-        self.total = total
+    It reports from its own thread, so the lines keep coming during the listing, a slow
+    download or a pause."""
+
+    def __init__(self):
+        self.total = None
         self.done = 0
         self.matches = 0
-        self.skipped = 0
+        self.unreadable = 0
         self._start = time.monotonic()
-        self._last = self._start
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(target=self._report_until_stopped, daemon=True)
 
-    def tick(self):
-        now = time.monotonic()
-        if self.done >= self.total or now - self._last < PROGRESS_INTERVAL_SECONDS:
-            return
-        self._last = now
-        elapsed = now - self._start
-        left = f", about {elapsed / self.done * (self.total - self.done):.0f}s left" if self.done else ""
-        _log(f"Progress: {self.done}/{self.total} files, {self.matches} matching lines, {elapsed:.0f}s elapsed{left}")
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._stopped.set()
+        self._thread.join()
+
+    def record(self, match_count):
+        """Count one finished file. `match_count` is None if it could not be read."""
+        self.done += 1
+        if match_count is None:
+            self.unreadable += 1
+        else:
+            self.matches += match_count
+
+    def status(self):
+        elapsed = time.monotonic() - self._start
+        if self.total is None:
+            return f"Progress: still listing files, {elapsed:.0f}s elapsed"
+        done = self.done
+        left = f", about {elapsed / done * (self.total - done):.0f}s left" if done else ""
+        return f"Progress: {done}/{self.total} files, {self.matches} matching lines, {elapsed:.0f}s elapsed{left}"
 
     def finish(self):
         elapsed = time.monotonic() - self._start
         _log(f"Done: {self.done} files, {self.matches} matching lines, {elapsed:.0f}s")
-        if self.skipped:
-            _log(f"Warning: {self.skipped} files could not be read, so these results are incomplete")
+        if self.unreadable:
+            _log(f"Warning: {self.unreadable} files or folders could not be read, so these results are incomplete")
+
+    def _report_until_stopped(self):
+        while not self._stopped.wait(PROGRESS_INTERVAL_SECONDS):
+            _log(self.status())
 
 
-def _load_in_order(paths, load, workers, on_wait):
+def _load_in_order(paths, load, workers):
     """Yield (path, load(path)) in the order of `paths`, loading up to `workers` at once.
 
-    Only a few files per worker are queued, so a large scope is never all in memory.
-    `on_wait` is called at least every PROGRESS_INTERVAL_SECONDS while a file is slow.
-    """
+    Only a few files per worker are queued, so a large scope is never all in memory."""
     remaining = iter(paths)
     pending = deque()
     executor = ThreadPoolExecutor(max_workers=workers)
     try:
         while True:
-            while len(pending) < workers * 4:
+            while len(pending) < workers * QUEUED_FILES_PER_WORKER:
                 path = next(remaining, None)
                 if path is None:
                     break
@@ -463,28 +667,9 @@ def _load_in_order(paths, load, workers, on_wait):
             if not pending:
                 return
             path, future = pending.popleft()
-            while not wait([future], timeout=PROGRESS_INTERVAL_SECONDS).done:
-                on_wait()
             yield path, future.result()
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
-
-
-def _grep_local(root, args, pattern):
-    """Walk a local mirror directly and emit TFVC-style paths."""
-    prefix_clean = args.mirror_prefix.rstrip("/\\")
-    for dirpath, _dirs, files in os.walk(root):
-        for name in files:
-            if args.file_glob and not fnmatch(name, args.file_glob):
-                continue
-            f = Path(dirpath) / name
-            try:
-                content = _decode_content(f.read_bytes())
-            except OSError:
-                continue
-            rel = f.relative_to(args.mirror).as_posix()
-            tfvc_path = f"{prefix_clean}/{rel}"
-            _emit_matches(tfvc_path, content, pattern)
 
 
 def _emit_matches(path, content, pattern):
@@ -535,10 +720,9 @@ def cmd_changeset_files(args):
 
 
 def _worker_count(value):
-    count = int(value)
-    if not 1 <= count <= 32:
-        raise argparse.ArgumentTypeError("must be from 1 to 32")
-    return count
+    if not (value.isdecimal() and 1 <= int(value) <= MAX_WORKERS):
+        raise argparse.ArgumentTypeError(f"must be a number from 1 to {MAX_WORKERS}")
+    return int(value)
 
 
 def build_parser():
@@ -567,7 +751,8 @@ def build_parser():
     add_common(p_grep, need_scope=True)
     p_grep.add_argument("--pattern", required=True, help="Python regex to search for")
     p_grep.add_argument("--file-glob", help="Filter filenames by glob (e.g. '*.sql')")
-    p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help="Files to fetch at once over REST, 1-32 (default: %(default)s)")
+    p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help=f"Files to fetch at once over REST, 1-{MAX_WORKERS} (default: %(default)s)")
+    p_grep.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES, help="Stop before searching if more files than this must be downloaded (default: %(default)s)")
     p_grep.add_argument("--no-cache", action="store_true", help="Download every file, and neither read nor write the local cache")
     p_grep.set_defaults(func=cmd_grep)
 
@@ -650,6 +835,8 @@ def _normalize_org(org):
 
 
 def main(argv=None):
+    global _gate
+    _gate = RequestGate()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -673,6 +860,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.version_info < (3, 9):
+        sys.exit("Error: tfvc-search needs Python 3.9 or later.")
     # A piped stdout on Windows uses the system code page, and one character outside it
     # would end the whole search with a UnicodeEncodeError.
     for stream in (sys.stdout, sys.stderr):
