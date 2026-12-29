@@ -104,7 +104,7 @@ if [[ "$want" =~ $VERSION_RE ]]; then
         version_cmp "$have" "$want"
         case "$order" in
             -1) echo "sdd: this repository's sdd files are version $have and the plugin is $want; the owner updates them by re-running /sdd:init on a branch." ;;
-            1)  echo "sdd: this repository's sdd files are version $have, newer than the plugin's $want; the plugin needs updating (/plugin update sdd). Re-running /sdd:init with this plugin would install older files." ;;
+            1)  echo "sdd: this repository's sdd files are version $have, newer than the plugin's $want; the plugin needs updating (/plugin update sdd). Until then, /sdd:init refuses to install its older files." ;;
         esac
     fi
 fi

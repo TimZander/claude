@@ -146,7 +146,12 @@ pass "setup warns about a lock that doesn't pin OpenSpec, and installs nothing f
 # Where /usr/bin holds node too, there is no such PATH.
 if PATH=/usr/bin:/bin command -v git >/dev/null && ! PATH=/usr/bin:/bin command -v node >/dev/null; then
     out="$(cd "$r6" && PATH=/usr/bin:/bin bash scripts/sdd/setup.sh 2>&1)" || { echo "$out"; fail "setup without node"; }
-    printf '%s\n' "$out" | grep -q 'sdd: warning: node not found' && ! printf '%s\n' "$out" | grep -q 'active change' || { echo "$out"; fail "setup without node warns about the active changes"; }
+    without_node="sdd: warning: node not found, so nothing was installed or generated, and the active changes weren't read."
+    [ "$(printf '%s\n' "$out" | grep 'warning:')" = "$without_node" ] || { echo "$out"; fail "setup without node: not that one warning"; }
+    mv "$r6/package-lock.json" "$TMP_ROOT/kept-lock.json"
+    out="$(cd "$r6" && PATH=/usr/bin:/bin bash scripts/sdd/setup.sh 2>&1)" || { echo "$out"; fail "setup without node or a lock"; }
+    mv "$TMP_ROOT/kept-lock.json" "$r6/package-lock.json"
+    [ "$(printf '%s\n' "$out" | grep 'warning:')" = "$without_node" ] || { echo "$out"; fail "setup without node or a lock: not that one warning"; }
     pass "setup without node says so once"
 fi
 

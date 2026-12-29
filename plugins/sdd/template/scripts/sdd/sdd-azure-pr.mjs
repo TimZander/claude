@@ -86,8 +86,8 @@
 // Every mode first checks that node and az are installed, and warns when az's azure-devops
 // extension isn't (az may install it on first use, but can't ask: it gets no standard input).
 // open and merge call the REST API with `az rest`, which needs `az login`: a PAT alone isn't
-// enough. Options belong to a mode, each given once. Branch names follow sdd-azure.mjs's rule: [A-Za-z0-9._/-], starting with a letter
-// or digit, without `..`, `//`, a trailing `/` or `.lock`.
+// enough. Options belong to a mode, each given once. Branch names follow sdd-azure.mjs's rule:
+// [A-Za-z0-9._/-], starting with a letter or digit, without `..`, `//`, a trailing `/` or `.lock`.
 //
 // Environment: SDD_AZ_WAIT_MERGE (default 120), SDD_AZ_WAIT_POLICIES (1200) and
 // SDD_AZ_WAIT_COMPLETE (120) are the longest waits in seconds, the az calls in them included (one
@@ -98,10 +98,11 @@
 //
 // A signal: the program running at that moment ends first, then the run ends `failed` (1). After
 // the PATCH was sent it says that the PR may have merged, as every `failed` after it does unless
-// Azure DevOps refused it. sdd-azure-pr.sh notes a signal in its folder SDD_AZURE_PR_NOTES, for one
-// that node misses: while it starts, or any but Ctrl+C on Windows. If node itself is killed or
-// crashes, sdd-azure-pr.sh reads there what had been sent, says what may have happened, and
-// deletes what the run left.
+// Azure DevOps refused it, its merge failed, or az wasn't signed in. sdd-azure-pr.sh notes a
+// signal in its folder SDD_AZURE_PR_NOTES, for one that node misses: while it starts, or any but
+// Ctrl+C on Windows. If node itself is killed or crashes, sdd-azure-pr.sh reads there what had
+// been sent, says what may have happened, and deletes what the run left, except the ref once the
+// PATCH was being sent.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
@@ -176,6 +177,8 @@ const NOTES = process.env.SDD_AZURE_PR_NOTES ?? ''
 const NOTE_CHECK_MS = 1000
 /** What a request already sent may have done, for a run that then fails. */
 let sent = ''
+/** Whether a request was sent at all, or may have been. */
+let requested = false
 
 /** Leaves sdd-azure-pr.sh a note, for when this process is killed. @param {'sent' | 'ref'} name @param {string} text */
 function note(name, text) {
@@ -184,11 +187,22 @@ function note(name, text) {
   }
 }
 
-/** @param {string} what what the request about to be sent may do; empty once it is known to have done nothing */
-function setSent(what) {
-  // The note first: if it can't be written, nothing is sent.
-  note('sent', what)
-  sent = what
+/** Notes what the request about to be sent may do. @param {string} mayHave */
+function noteSending(mayHave) {
+  // The note first: if it can't be written, this throws, and nothing is sent.
+  note('sent', mayHave)
+  sent = mayHave
+  requested = true
+}
+
+/** Notes what is known to have come of the request: nothing, when empty. @param {string} known */
+function noteOutcome(known) {
+  sent = ''
+  try {
+    note('sent', known)
+  } catch {
+    // The older note stays, and is only read if this process is killed: it says less, not more.
+  }
 }
 
 // --- output ----------------------------------------------------------------------------------
@@ -325,12 +339,20 @@ async function spawned(command, args, { env = {}, log, input } = {}) {
       const out = []
       /** @type {Buffer[]} */
       const err = []
-      const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'], windowsHide: true })
+      const failed = (/** @type {unknown} */ error) => reject(new NotStarted('failed', [`- cannot run ${command}: ${messageOf(error)}`]))
+      let child
+      try {
+        child = spawn(command, args, { env: { ...process.env, ...env }, stdio: [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'], windowsHide: true })
+      } catch (error) {
+        // Node throws some errors here, and gives the others to the listener below.
+        failed(error)
+        return
+      }
       // One that ends without reading it all fails by its status.
       child.stdin?.on('error', () => {}).end(input)
       child.stdout?.on('data', x => { out.push(x) })
       child.stderr?.on('data', x => { err.push(x) })
-      child.on('error', error => reject(new NotStarted('failed', [`- cannot run ${command}: ${error.message}`])))
+      child.on('error', failed)
       child.on('close', (status, signal) => {
         const why = signal === null ? '' : `stopped by ${signal}\n`
         done({ status, out: Buffer.concat(out), err: Buffer.concat(err).toString('utf8') + why })
@@ -430,13 +452,14 @@ function canRun(file) {
  * mangles or drops a non-ASCII name. (The installer's python.exe takes findAz's option instead.)
  * @param {Launcher} az
  * @param {string[]} args
+ * @param {typeof spawned} [how]
  */
-function azJson(az, args) {
+function azJson(az, args, how = run) {
   const env = { ...az.env, PYTHONIOENCODING: 'utf-8' }
   const all = [...args, '-o', 'json']
   return az.script === undefined
-    ? run(az.command, [...az.args, ...all], { env })
-    : run(az.command, az.args, { env, input: [az.script, ...all].map(x => `${x}\0`).join('') })
+    ? how(az.command, [...az.args, ...all], { env })
+    : how(az.command, az.args, { env, input: [az.script, ...all].map(x => `${x}\0`).join('') })
 }
 
 /**
@@ -458,41 +481,43 @@ async function fetched({ az, tmp }, what, file, args) {
 }
 
 /**
- * An Azure DevOps REST call through az rest, with a JSON body.
+ * An Azure DevOps REST call through az rest, with a JSON body. What it may do is noted right before
+ * az starts, until it is known to have done nothing.
  * @param {Context} ctx
+ * @param {string} mayHave
  * @param {string} method
  * @param {string} url
  * @param {string} body
  */
-function azRest({ az, tmp }, method, url, body) {
+async function azRest({ az, tmp }, mayHave, method, url, body) {
   const file = join(tmp, 'request.json')
   writeFileSync(file, body)
-  return azJson(az, ['rest', '--method', method, '--resource', ADO_RESOURCE, '--url', url,
-    '--headers', 'Content-Type=application/json', '--body', `@${file}`])
-}
-
-/**
- * Sends azRest's request, noting what it may do until it is known to have done nothing.
- * @param {string} mayHave
- * @param {Parameters<typeof azRest>} args
- */
-async function sendOnce(mayHave, ...args) {
-  // A signal that came before it is sent: nothing was.
-  stopIfSignalled()
-  setSent(mayHave)
-  try {
-    const result = await azRest(...args)
-    const refused = result.status !== 0 && isRefusal(result.err)
-    if (refused) {
-      setSent('')
+  /** @type {typeof spawned} */
+  const sending = async (...args) => {
+    stopIfSignalled()
+    noteSending(mayHave)
+    try {
+      return await spawned(...args)
+    } catch (error) {
+      if (error instanceof NotStarted) {
+        noteOutcome('')
+        requested = false
+      }
+      throw error
     }
-    return { ...result, refused }
-  } catch (error) {
-    if (error instanceof NotStarted) {
-      setSent('')
-    }
-    throw error
   }
+  const result = await azJson(az, ['rest', '--method', method, '--resource', ADO_RESOURCE, '--url', url,
+    '--headers', 'Content-Type=application/json', '--body', `@${file}`], sending)
+  const refused = result.status !== 0 && isRefusal(result.err)
+  const unsent = result.status !== 0 && isSignedOut(result.err)
+  if (refused || unsent) {
+    noteOutcome('')
+    requested = refused
+  } else {
+    // Not before: a refusal is known, whatever arrived meanwhile.
+    stopIfSignalled()
+  }
+  return { ...result, refused }
 }
 
 // How az rest names the HTTP statuses that mean the request was refused, before the answer's body.
@@ -503,6 +528,12 @@ const REFUSED = /^ERROR: (Bad Request|Unauthorized|Forbidden|Not Found|Method No
  * @param {string} said az's error output
  */
 export const isRefusal = said => REFUSED.test(said) && /\bTF\d{5,}\b|"typeKey":/.test(said)
+
+/**
+ * Did az stop because it has no token? It gets one before it sends anything.
+ * @param {string} said az's error output
+ */
+export const isSignedOut = said => /^ERROR: (Please run 'az login'|AADSTS\d+:|User '.*' does not exist in MSAL token cache|Can't find token from MSAL cache)/m.test(said)
 
 /** @param {string} file @returns {any} */
 function jsonIn(file) {
@@ -603,7 +634,7 @@ async function open(ctx) {
   }
   // A JSON body, so the description reaches Azure DevOps as written, newlines and all.
   const body = { sourceRefName: `refs/heads/${opts.source}`, targetRefName: `refs/heads/${opts.default}`, title: opts.title, description }
-  const created = await sendOnce('the PR may have been opened: run `find` before opening it again', ctx, 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
+  const created = await azRest(ctx, 'the PR may have been opened: run `find` before opening it again', 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
   if (created.status !== 0) {
     throw failure('creating the PR failed:', created.err)
   }
@@ -958,11 +989,12 @@ async function confirm(ctx, waits, tip, head, strategy) {
       throw new Ended('refused', ['- the PR was abandoned while it was completing'])
     }
     if (FAILED_MERGES.includes(pr?.mergeStatus)) {
-      setSent('')
+      noteOutcome('')
       throw new Ended('failed', [`- the completion failed: merge status ${pr.mergeStatus}`])
     }
     return { timeout: [`- the completion was still pending after ${waits.complete}s (status ${pr?.status}, merge status ${pr?.mergeStatus}): check the PR`] }
   })
+  noteOutcome('the PR has completed, and only the cleanup was cut short: the lines above say what it completed with')
   const source = landed.lastMergeSourceCommit?.commitId ?? ''
   const target = landed.lastMergeTargetCommit?.commitId ?? ''
   say(`completed: source ${source}, target ${target}, merge strategy ${strategy}`)
@@ -976,8 +1008,8 @@ async function confirm(ctx, waits, tip, head, strategy) {
 /**
  * The ref a run fetches the PR's head into: its own (by PR and process), so it never clobbers
  * another run's, one an earlier run kept, or refs/sdd/archive-head from 0.4.1. It is deleted when
- * the run ends, except from the PATCH on, unless the run ends `completed`.
- * @typedef {{ name: string, root: string, keep: boolean }} HeadRef
+ * the run ends, except once the PATCH was sent, unless the run ends `completed`.
+ * @typedef {{ name: string, root: string }} HeadRef
  */
 
 /**
@@ -1013,9 +1045,8 @@ async function merge(ctx, waits, ref) {
   const { url, body } = await completion(ctx, pr, tip)
   // From here the PR may complete, deleting an archive/ source branch, whatever this run sees: the
   // verified commit is kept unless it ends `completed`.
-  stopIfSignalled()
-  ref.keep = true
-  const patched = await sendOnce('the completion had been sent, so the PR may have merged: check it on Azure DevOps before running again', ctx, 'patch', url, body)
+  const patched = await azRest(ctx, 'the completion was being sent or had been, so the PR may have merged: check it on Azure DevOps before running again',
+    'patch', url, body)
   if (patched.status !== 0) {
     throw new Ended('failed', [...failure(patched.refused ? 'Azure DevOps refused the completion:' : 'the completion call failed:', patched.err).lines, '- don\'t retry with other options'])
   }
@@ -1057,7 +1088,7 @@ async function deleteRef({ root, name }) {
  * @returns {Promise<State>}
  */
 async function runMode(opts, waits) {
-  const ref = { name: `refs/sdd/archive-pr-${opts.pr}-${process.pid}`, root: '', keep: false }
+  const ref = { name: `refs/sdd/archive-pr-${opts.pr}-${process.pid}`, root: '' }
   /** @type {State} */
   let state = 'failed'
   let tmp = ''
@@ -1086,7 +1117,7 @@ async function runMode(opts, waits) {
   if (tmp !== '') {
     removeFolder(tmp)
   }
-  if (ref.keep && state !== 'completed') {
+  if (ref.root !== '' && requested && state !== 'completed') {
     say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d ${ref.name}\` once the PR is settled`)
   } else if (ref.root !== '') {
     await deleteRef(ref)

@@ -70,8 +70,11 @@ for (const [what, file, parent, want] of [
   ['another case, which is another folder', '/Repo/az', '/repo', false],
 ]) {
   test(`isInside_PosixPaths_${what}`, () => {
+    // Arrange
+    const path = posix
+
     // Act
-    const inside = isInside(file, parent, posix)
+    const inside = isInside(file, parent, path)
 
     // Assert
     assert.equal(inside, want)

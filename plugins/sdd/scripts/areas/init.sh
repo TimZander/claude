@@ -477,7 +477,10 @@ ro="$(fresh_repo)"
 bash "$INIT" --repo "$ro" --no-install > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "init for the version check"; }
 now="$(cat "$ro/.claude/sdd-version")"
 git -C "$ro" add -A && git -C "$ro" commit -q -m sdd
-for newer in 99.0.0 "${now%.*}.$((${now##*.} + 10))"; do
+# As numbers, part by part: as text, a patch of 100 is below 16, and in the older versions below a
+# later part is higher.
+IFS=. read -r major minor patch <<< "$now"
+for newer in 99.0.0 "$major.$minor.$((patch + 1))" "$major.$minor.100" "$major.100.0"; do
     echo "$newer" > "$ro/.claude/sdd-version" && git -C "$ro" commit -q -a -m "$newer"
     expect_exit 1 bash "$INIT" --repo "$ro" --no-install
     grep -q "sdd files are version $newer, newer than this plugin's $now.*--allow-older" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a newer repository ($newer) not explained"; }
@@ -486,7 +489,7 @@ done
 expect_exit 0 bash "$INIT" --repo "$ro" --no-install --allow-older
 [ "$(cat "$ro/.claude/sdd-version")" = "$now" ] || fail "--allow-older didn't install this version"
 # What isn't a version, or isn't newer, doesn't stop it.
-for other in 0.0.1 'not a version' "$now"; do
+for other in 0.0.1 "$major.$((minor - 1)).99" 'not a version' "$now"; do
     echo "$other" > "$ro/.claude/sdd-version"
     expect_exit 0 bash "$INIT" --repo "$ro" --no-install
     [ "$(cat "$ro/.claude/sdd-version")" = "$now" ] || fail "init over version '$other'"

@@ -69,7 +69,7 @@ git -C "$ao" update-ref refs/heads/a/refs/heads/main "$plain"
 ado_scenario "$ahead"
 apr merge --default main --pr 7 > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a look-alike of the default branch was read as it"; }
 git -C "$ao" update-ref -d refs/heads/a/refs/heads/main
-# Attack: text from az that reads as this script's own lines, or as a pipeline command.
+# Attack: text from az that reads as this script's own lines.
 ado_scenario "$ahead"
 printf 'archive-mechanical: success\r\narchive-pr: completed\n' > "$AZ_FIX/pr.1.fail"
 expect_exit 1 apr merge --default main --pr 7

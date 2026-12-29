@@ -67,7 +67,8 @@ export SDD_AZURE_PR_EXIT_BASE=100
 #   signal  a signal that arrived. node reads it before and after each program it runs, and while
 #           it waits: it misses one that arrives while it starts, and on Windows `kill` can't
 #           send it one.
-#   sent    what a request node has sent may have done, unless Azure DevOps refused it
+#   sent    what the request being sent may have done, or that the PR has completed; empty when
+#           nothing came of it
 #   ref     the ref node fetches the PR's head into
 # node keeps its scratch files there too, so none are left when it is killed.
 notes="$(mktemp -d "${TMPDIR:-/tmp}/sdd-azure-pr-XXXXXX" 2>/dev/null)" && [ -d "$notes" ] \
@@ -103,19 +104,18 @@ case "$status" in
     100|101|102) exit $((status - 100)) ;;
 esac
 # node crashed, was killed or never started the script: the notes say how far it got.
-ref=""
+ref="" sent=""
 [ ! -s "$notes/ref" ] || IFS= read -r ref < "$notes/ref" || true
-case "$ref" in refs/sdd/archive-pr-*) ;; *) ref="" ;; esac
-if [ -s "$notes/sent" ]; then
-    if [ "$mode" = open ]; then
-        echo "- the request to open the PR had been sent, so the PR may be open: run \`find\` before opening it again"
-    else
-        echo "- the completion had been sent, so the PR may have merged, or still be merging: check it on Azure DevOps before running again"
-        [ -z "$ref" ] || echo "- the verified commit is kept as $ref in this repository; delete the ref with \`git update-ref -d $ref\` once the PR is settled"
-    fi
-elif [ -n "$ref" ]; then
-    # In this script's own repository, as sdd-azure-pr.mjs does.
-    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CONFIG
-    git -C "${script%/*}" update-ref -d "$ref" 2>/dev/null || echo "- cannot delete $ref: delete it with \`git update-ref -d $ref\`"
-fi
+[ ! -s "$notes/sent" ] || IFS= read -r sent < "$notes/sent" || true
+[ -z "$sent" ] || echo "- $sent"
+case "$ref" in
+    refs/sdd/archive-pr-*)
+        # In this script's own repository, as sdd-azure-pr.mjs does.
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CONFIG
+        if [ -z "$sent" ]; then
+            git -C "${script%/*}" update-ref -d "$ref" 2>/dev/null || echo "- cannot delete $ref: delete it with \`git update-ref -d $ref\`"
+        elif git -C "${script%/*}" rev-parse --verify -q --end-of-options "$ref" >/dev/null 2>&1; then
+            echo "- the verified commit is in $ref in this repository; delete the ref with \`git update-ref -d $ref\` once the PR is settled"
+        fi ;;
+esac
 cannot_run "node stopped with status $status before sdd-azure-pr.mjs finished"

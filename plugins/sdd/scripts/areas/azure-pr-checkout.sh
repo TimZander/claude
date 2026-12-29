@@ -211,7 +211,7 @@ kill -TERM "$merging"
 got=0; wait "$merging" || got=$?
 [ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
 ends failed "a merge stopped while completing"
-grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
+grep -q 'the completion was being sent or had been, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
 # While az opens a PR.
 ado_scenario "$ahead" && touch "$AZ_FIX/slow" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
 echo x > "$TMP_ROOT/desc.md"

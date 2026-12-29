@@ -93,30 +93,31 @@ got=0; kill -INT "$merging"; wait "$merging" || got=$?
 ends failed "an interrupted merge"
 no_patch "an interrupted merge"
 # Node ended after the completion was sent: the PR may have merged, whatever status it ended
-# with, and the state line still comes last. The fake notes it as sdd-azure-pr.mjs does.
+# with, and the state line still comes last. This fake notes it itself: the area
+# azure-pr-completion kills the real sdd-azure-pr.mjs.
 mkdir -p "$TMP_ROOT/killed" && cp "$APR" "$TMP_ROOT/killed/"
 fake_pr() { # JavaScript
     printf 'import { existsSync, writeFileSync } from "node:fs"\nconst note = x => `${process.env.SDD_AZURE_PR_NOTES}/${x}`\n%s\n' "$1" > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
 }
-fake_pr 'writeFileSync(note("sent"), "x"); console.log("started"); setTimeout(() => process.kill(process.pid, "SIGKILL"), 5000)'
+fake_pr 'writeFileSync(note("sent"), "the PR may have merged"); console.log("started"); setTimeout(() => process.kill(process.pid, "SIGKILL"), 5000)'
 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7 > "$TMP_ROOT/out" 2>&1 &
 merging=$!
 for _ in $(seq 100); do ! grep -q started "$TMP_ROOT/out" || break; sleep 0.2; done
 got=0; kill -TERM "$merging"; wait "$merging" || got=$?
 [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a killed merge exited $got"; }
 ends failed "a killed merge"
-grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a killed merge doesn't say the PR may have merged"; }
+grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a killed merge doesn't say the PR may have merged"; }
 # Node alone ended from outside: Windows gives it status 1.
-fake_pr 'writeFileSync(note("sent"), "x"); process.kill(process.pid, "SIGKILL")'
+fake_pr 'writeFileSync(note("sent"), "the PR may have merged"); process.kill(process.pid, "SIGKILL")'
 expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
-grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may have merged"; }
+grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may have merged"; }
 expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" open --default main
-grep -q 'the PR may be open: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may be open"; }
+grep -qx -- '- the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: the note not repeated"; }
 for status in 1 5 13 127; do
-    fake_pr "writeFileSync(note('sent'), 'x'); process.exit($status)"
+    fake_pr "writeFileSync(note('sent'), 'the PR may have merged'); process.exit($status)"
     expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
     ends failed "node ending with $status after the completion was sent"
-    grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ending with $status: nothing says the PR may have merged"; }
+    grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ending with $status: nothing says the PR may have merged"; }
 done
 # Nothing was sent: nothing says that something may have happened.
 for ending in 'process.exit(1)' 'process.kill(process.pid, "SIGKILL")' 'not javascript'; do
@@ -138,7 +139,7 @@ for sent in '' 'writeFileSync(note("sent"), "x")'; do
     if [ -z "$sent" ]; then
         [ -z "$left" ] || fail "a run killed before it sent anything left its ref"
     else
-        [ -n "$left" ] && grep -q 'kept as refs/sdd/archive-pr-7-1 ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a run killed after the completion was sent kept or named no ref"; }
+        [ -n "$left" ] && grep -q 'commit is in refs/sdd/archive-pr-7-1 ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a run killed after the completion was sent kept or named no ref"; }
     fi
 done
 # A signal is noted for a node that misses it.

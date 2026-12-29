@@ -103,7 +103,9 @@ cat > "$azbin/az" <<'EOF'
 #!/usr/bin/env bash
 # A stub az: logs every call to $AZ_LOG, and answers from the files in $AZ_FIX. The n-th call
 # of a kind gets <kind>.<n>.json if there is one, else <kind>.json; <kind>.<n>.fail makes it
-# fail, and <kind>.<n>.hook runs first. A file named bom puts a byte order mark first.
+# fail, printing what it holds, and <kind>.<n>.hook runs first. A file named bom puts a byte order
+# mark first; signed-out makes az rest fail before it sends anything, as without `az login`;
+# die makes a completion touch kill-node, for die_shim, and then take a while.
 printf '%s\n' "$*" >> "$AZ_LOG"
 printf 'PYTHONIOENCODING=%s\n' "${PYTHONIOENCODING:-}" >> "$AZ_FIX/env.log"
 F="$AZ_FIX"
@@ -132,11 +134,13 @@ case "$1 $2 $3" in
         echo '{"name":"azure-devops"}' ;;
     rest*)
         method="$(arg --method "$@")"; body="$(arg --body "$@")"; body="${body#@}"
+        [ ! -f "$F/signed-out" ] || { echo "ERROR: Please run 'az login' to setup account." >&2; exit 1; }
         printf 'rest %s %s\n' "$method" "$(arg --url "$@")" >> "$F/rest.log"
         case "$method" in
             patch)
                 [ ! -f "$F/refuse" ] || { echo 'ERROR: Conflict({"message":"TF401181: The pull request was updated","typeKey":"X"})' >&2; exit 1; }
                 cp "$body" "$F/body.json" || exit 9; touch "$F/patched"
+                [ ! -f "$F/die" ] || { touch "$F/kill-node"; sleep 2; }
                 [ ! -f "$F/lost" ] || { echo "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))" >&2; exit 1; }
                 echo '{}' ;;
             post)
@@ -170,5 +174,27 @@ apr() { (cd "$awc" && PATH="$azbin:$PATH" PYTHONIOENCODING=sentinel SDD_AZ_POLL=
 no_patch() { ! grep -q '^rest patch' "$AZ_FIX/rest.log" 2>/dev/null || { cat "$AZ_FIX/rest.log"; fail "$1: the PR was completed"; }; }
 ends() { # state, what: the last line of the last expect_exit's output
     [ "$(tail -n 1 "$TMP_ROOT/out")" = "archive-pr: $1" ] || { cat "$TMP_ROOT/out"; fail "$2: not archive-pr: $1"; }
+}
+# Writes a file that kills the real sdd-azure-pr.mjs, as from outside: once $AZ_FIX/kill-node is
+# there, or when it is about to delete its ref, with SDD_DIE_AT_CLEANUP. Sets DIE to the
+# NODE_OPTIONS that loads it.
+die_shim() {
+    cat > "$TMP_ROOT/die.cjs" <<'SHIM'
+if (/sdd-azure-pr\.mjs$/.test(process.argv[1] ?? '')) {
+  const childProcess = require('node:child_process')
+  const { existsSync } = require('node:fs')
+  const die = () => process.kill(process.pid, 'SIGKILL')
+  const flag = `${process.env.AZ_FIX}/kill-node`
+  setInterval(() => { if (existsSync(flag)) { die() } }, 50).unref()
+  const real = childProcess.spawn
+  const atCleanup = process.env.SDD_DIE_AT_CLEANUP
+  childProcess.spawn = (command, args, options) => {
+    if (atCleanup && args.includes('update-ref')) { die() }
+    return real(command, args, options)
+  }
+  require('node:module').syncBuiltinESMExports()
+}
+SHIM
+    DIE="--require=$(node_path "$TMP_ROOT/die.cjs")"
 }
 PATCH_URL="https://dev.azure.com/example/$PROJ_ID/_apis/git/repositories/$REPO_ID/pullrequests/7?api-version=7.1"

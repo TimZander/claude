@@ -203,8 +203,11 @@ on another Node version, fails on one with `engine-strict`, and some hosts choos
 from it, so a repository that deploys from this `package.json` should check the range.
 
 Options: `--openspec-version <x.y.z>` (default `1.14.1`), `--host github|azure-devops`,
-`--no-ci`, `--no-install`, `--allow-older`. Without `--host`, the host is `package.json`'s `sdd.host`, else read
-from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else GitHub;
+`--no-ci`, `--no-install`, `--allow-older`. It refuses, changing nothing, when the repository's
+`.claude/sdd-version` is newer than the plugin: update the plugin, or pass `--allow-older` to
+install the older files on purpose. Without `--host`, the host is `package.json`'s `sdd.host`,
+else read from the `origin` remote (`dev.azure.com` or `*.visualstudio.com` is Azure DevOps), else
+GitHub;
 when origin can't be read, it stops and asks for `--host`.
 `sdd.host` is written for an Azure DevOps repository and for any `--host` given, so a later run
 keeps it; a `--host` that contradicts it fails: change the setting first. A repository set up
@@ -387,9 +390,10 @@ It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, mostly for `/
 Azure DevOps:
 
 - **A run that is killed or crashes says what it had sent.** `sdd-azure-pr.sh` says that a PR may
-  have merged, or may be open, exactly when that request had been sent, whatever status node ended
-  with. It also deletes the run's scratch files, and its `refs/sdd/` ref unless the completion had
-  been sent. On Windows, a signal now lets the script end by itself instead of killing node.
+  have merged, or may be open, only when `az` had been started to send that request, whatever status
+  node ended with, and not when `az` wasn't signed in. It also deletes the run's scratch files, and
+  its `refs/sdd/` ref unless the completion was being sent. On Windows, a signal now lets the script
+  end by itself instead of killing node.
 - **Fewer wrong "refused" answers.** Only an answer that Azure DevOps itself gives with a refusing
   status counts as a refusal. After a timeout or a gateway error, the PR may have merged.
 - **An `az` that is a link into the repository is never run.** Until now only its folder was checked.

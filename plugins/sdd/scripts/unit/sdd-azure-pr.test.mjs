@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { SCRIPTS, tempDir } from './helpers.mjs'
 
-const { findAz, isRefusal, parse, until, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
+const { findAz, isRefusal, isSignedOut, parse, until, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
 
 /** Two commits, and what verify prints last when it passes for them. */
 function verified() {
@@ -250,6 +250,8 @@ test('isRefusal_AzureDevOpsSaidNo_IsTrue', () => {
   const refusals = [
     'ERROR: Conflict({"$id":"1","message":"TF401192: The source branch has been modified","typeKey":"GitPullRequestStaleException"})',
     'WARNING: x\nERROR: Bad Request({"message":"TF401398: The pull request cannot be activated"})',
+    ...['Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Method Not Allowed', 'Conflict', 'Gone', 'Precondition Failed', 'Unsupported Media Type', 'Unprocessable Entity']
+      .map(x => `ERROR: ${x}({"message":"no","typeKey":"X"})`),
     'ERROR: Forbidden({"message":"needs approvals","typeKey":"GitPullRequestUpdateRejectedByPolicyException"})',
   ]
 
@@ -277,6 +279,60 @@ test('isRefusal_AnythingElse_IsFalse', () => {
 
     // Assert
     assert.equal(refused, false, said)
+  }
+})
+
+test('isSignedOut_AzHasNoToken_IsTrue', () => {
+  // Arrange
+  const texts = [
+    "WARNING: x\nERROR: Please run 'az login' to setup account.\n",
+    'ERROR: AADSTS700082: The refresh token has expired due to inactivity.\nTo re-authenticate, please run:\naz login\n',
+    "ERROR: User 'someone@example.com' does not exist in MSAL token cache. Run `az login`.",
+    "ERROR: Can't find token from MSAL cache.",
+  ]
+
+  for (const said of texts) {
+    // Act
+    const signedOut = isSignedOut(said)
+
+    // Assert
+    assert.equal(signedOut, true, said)
+  }
+})
+
+test('isSignedOut_AnythingElse_IsFalse', () => {
+  // Arrange
+  const texts = [
+    '', 'ERROR: Unauthorized({"message":"Please run az login","typeKey":"X"})',
+    "ERROR: ('Connection aborted.', RemoteDisconnected('AADSTS1: x'))",
+  ]
+
+  for (const said of texts) {
+    // Act
+    const signedOut = isSignedOut(said)
+
+    // Assert
+    assert.equal(signedOut, false, said)
+  }
+})
+
+test('findAz_AWindowsScriptThatLinksIntoTheRepository_IsNeverStarted', () => {
+  // Arrange
+  const bash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+  const cases = [
+    { linked: 'C:\\cli\\wbin\\az.cmd', files: ['C:\\cli\\python.exe'] },
+    { linked: 'C:\\cli\\wbin\\az', files: [bash] },
+  ]
+
+  for (const { linked, files } of cases) {
+    const real = (/** @type {string} */ x) => (x === linked ? 'C:\\repo\\planted' : x)
+    const env = { PATH: 'C:\\cli\\wbin', ProgramFiles: 'C:\\Program Files' }
+
+    // Act
+    const find = () => findAz({ repo: 'C:\\repo', real, platform: 'win32', env, exists: only([linked, ...files]) })
+
+    // Assert
+    assert.throws(find, x => x instanceof Error && x.message.includes(`the only az on PATH is ${linked}`), linked)
   }
 })
 
@@ -390,14 +446,17 @@ test('until_SlowAttempts_CountTowardsTheWait', async () => {
 
 test('until_NoWait_TriesOnce', async () => {
   // Arrange
+  const noWait = 0
+  const poll = 1
+  const once = 1
   let attempts = 0
 
   // Act
-  const waiting = until(0, 1, async () => { attempts++; return { timeout: [] } })
+  const waiting = until(noWait, poll, async () => { attempts++; return { timeout: [] } })
 
   // Assert
-  await assert.rejects(waiting)
-  assert.equal(attempts, 1)
+  await assert.rejects(waiting, x => x instanceof Error && 'state' in x && x.state === 'timeout')
+  assert.equal(attempts, once)
 })
 
 test('until_DoneOnALaterAttempt_GivesItsResult', async () => {

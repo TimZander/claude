@@ -62,6 +62,64 @@ for source in "{\"commitId\":\"$sha_b\"}" null; do
     grep -q "UNVERIFIED: it completed with source .* but $ahead was verified" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a completion of the source $source not explained"; }
     kept_ref "a completion of the source $source"
 done
+# Node killed from outside, in the real script: what is said, and what is left, follow what had
+# been sent. TMPDIR is a folder of its own, so a leftover is seen.
+die_shim
+scratch="$TMP_ROOT/scratch" && mkdir "$scratch"
+killed() { # what, then the variables to set
+    local what="$1"; shift
+    TMPDIR="$scratch" NODE_OPTIONS="$DIE" expect_exit 1 env "$@" bash -c 'cd "$1" && PATH="$2:$PATH" SDD_AZ_POLL=1 exec bash "$3" merge --default main --pr 7' _ "$awc" "$azbin" "$APR"
+    grep -q '^- node stopped with status' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "test setup: $what: node wasn't killed"; }
+    ends failed "$what"
+    [ -z "$(ls -A "$scratch")" ] || { ls -AR "$scratch"; fail "$what: scratch files left"; }
+}
+no_ref() { [ -z "$(git -C "$awc" for-each-ref refs/sdd/)" ] || { git -C "$awc" for-each-ref refs/sdd/; fail "$1: its ref was left"; }; }
+ado_scenario "$ahead" && touch "$AZ_FIX/die"
+killed "node killed while completing" X=1
+grep -q 'so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node killed while completing: doesn't say the PR may have merged"; }
+left="$(git -C "$awc" for-each-ref --format='%(refname)' refs/sdd/)"
+[ -n "$left" ] && grep -qF "$left" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node killed while completing: no ref kept, or not named"; }
+clear_refs
+ado_scenario "$ahead" && echo "touch '$AZ_FIX/kill-node'; sleep 2" > "$AZ_FIX/policies.1.hook"
+killed "node killed before completing" X=1
+! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node killed before completing: says the PR may have merged"; }
+no_ref "node killed before completing"
+no_patch "node killed before completing"
+ado_scenario "$ahead"
+killed "node killed after the PR was completed" SDD_DIE_AT_CLEANUP=1
+grep -q '^- the PR has completed' "$TMP_ROOT/out" && ! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node killed after the PR was completed: doesn't say it has"; }
+clear_refs
+# Nothing was sent: nothing says that something may have happened, and the ref goes.
+nothing_sent() { # what, a line it gives
+    ends failed "$1"
+    grep -qF "$2" "$TMP_ROOT/out" && ! grep -qE 'may have merged|is kept as' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: reported as if something had been sent"; }
+    no_patch "$1"
+    no_ref "$1"
+}
+# A folder in a file's place can't be written.
+for file in work/request.json sent; do
+    ado_scenario "$ahead" && echo "for x in '$scratch'/sdd-azure-pr-*; do mkdir \"\$x/$file\"; done" > "$AZ_FIX/policies.2.hook"
+    TMPDIR="$scratch" expect_exit 1 apr merge --default main --pr 7
+    nothing_sent "a run that can't write $file" 'EISDIR'
+done
+ado_scenario "$ahead" && touch "$AZ_FIX/signed-out"
+expect_exit 1 apr merge --default main --pr 7
+nothing_sent "az not signed in" "ERROR: Please run 'az login'"
+# A signal during the last reads.
+ado_scenario "$ahead"
+printf 'for _ in $(seq 100); do [ ! -s "%s/pid" ] || break; sleep 0.1; done\nkill -TERM "$(cat "%s/pid")"\nsleep 1\n' "$TMP_ROOT" "$TMP_ROOT" > "$AZ_FIX/policies.2.hook"
+(cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!; echo "$merging" > "$TMP_ROOT/pid"
+got=0; wait "$merging" || got=$?
+[ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a signal during the last reads exited $got"; }
+nothing_sent "a signal during the last reads" 'stopped by a signal'
+# An az that can't be started. (On Windows, bash starts this az, so its failure is az's own.)
+if ! on_windows; then
+    mkdir "$TMP_ROOT/gone" && cp "$azbin/az" "$TMP_ROOT/gone/az"
+    ado_scenario "$ahead" && echo "sleep 1; rm '$TMP_ROOT/gone/az'" > "$AZ_FIX/policies.2.hook"
+    expect_exit 1 env PATH="$TMP_ROOT/gone:$PATH" bash -c 'cd "$1" && exec bash "$2" merge --default main --pr 7' _ "$awc" "$APR"
+    nothing_sent "an az that can't be started" 'cannot run'
+fi
 # A message that starts with dashes is a message (#286).
 ado_scenario "$ahead"
 apr merge --default main --pr 7 --message '--bypass-reviewers' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a message that starts with dashes"; }
