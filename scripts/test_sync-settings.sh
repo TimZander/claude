@@ -80,7 +80,7 @@ check "the previous file is kept as .team-sync.bak" [ "$(cat "$target.team-sync.
 check "removals are reported in file order" diff -q \
     <(grep '^removed withdrawn team grant:' "$TMP/old/err") \
     <(printf 'removed withdrawn team grant: %s\n' 'Bash(git log:*)' 'Bash(gh pr view:*)')
-check "the keep-it hint is printed" grep -q 'Bash(git log \*)' "$TMP/old/err"
+check "the keep-it hint is printed" grep -q '^To keep a grant' "$TMP/old/err"
 check "the merge is reported on stdout" grep -q "Merged team settings into $target" "$TMP/old/out"
 check "no message leaks into the written file" bash -c '! grep -q "removed withdrawn" "$1"' _ "$target"
 

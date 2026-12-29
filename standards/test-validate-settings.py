@@ -42,6 +42,32 @@ def committed_settings() -> dict:
     return json.loads((HERE / "settings.json").read_text(encoding="utf-8"))
 
 
+# Ask rules the team file has shipped. Append new ones; never edit or delete a
+# line, even when a rule is withdrawn. (Rules withdrawn before this list began are
+# pinned in scripts/test_merge_settings.py.)
+SHIPPED_ASK = (
+    "Bash(git config *url*)",
+    "Bash(git config *--list*)",
+    "Bash(git config -l*)",
+    "Bash(git config * -l*)",
+    "Bash(gh auth status *t*)",
+    "mcp__azure-devops__wit_get_work_item_attachment",
+    "mcp__azure-devops__wit_work_item_attachment",
+    "Bash(git *push *--force*)",
+    "Bash(git *push -f*)",
+    "Bash(git *push * -f*)",
+    "Bash(git *push *-uf*)",
+    "Bash(git *push *-fu*)",
+    "Bash(git *push *+*)",
+    "Bash(git *push *--mirror*)",
+    "Bash(git *push *--delete*)",
+    "Bash(git *push -d*)",
+    "Bash(git *push * -d*)",
+    "Bash(git *push *--no-verify*)",
+    "Bash(git *commit *--am*)",
+)
+
+
 class ValidatorTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -124,7 +150,7 @@ class MainTests(ValidatorTestCase):
         exit_ok = 0
         policy_count = len(vs.POLICY_ASK)
         # Arrange
-        allow = ["Bash(git status:*)", "Bash(gh pr view:*)", "mcp__newrelic__get_entity"]
+        allow = ["Bash(git status:*)", "Bash(az account show:*)", "mcp__newrelic__get_entity"]
         # Act
         rc, out = self.validate_allow(*allow)
         # Assert
@@ -410,7 +436,7 @@ class BashTests(unittest.TestCase):
 
     def test_checkBash_shortNonWordPrefix_isAllowedBecauseMatchingIsWordBounded(self):
         # Arrange: `Bash(git c:*)` means `git c *`, which never matches `git commit`
-        for cmd in ("git c", "gh pr m"):
+        for cmd in ("git c", "az v"):
             with self.subTest(cmd=cmd):
                 # Act
                 reason = vs.check_bash(cmd)
@@ -421,13 +447,26 @@ class BashTests(unittest.TestCase):
     def test_checkBash_gitReadWithAnUnsafeFlag_isRejected(self):
         # Arrange: an allow rule cannot exclude --output, --file and the like
         cases = {"git log": "--output", "git diff --stat": "--output", "git show": "--textconv",
-                 "git blame": "--contents", "git config --get": "--file", "git config --get-all": "--file"}
+                 "git rev-list": "--output", "git shortlog": "--output", "git diff-tree": "--output",
+                 "git diff-index": "--output", "git diff-files": "--output", "git range-diff": "--output",
+                 "git whatchanged": "--output", "git blame": "--contents", "git blame a.txt": "--contents",
+                 "git config --get": "--file", "git config --get-all": "--file",
+                 "git config --get user.email": "--file", "git log --oneline -20": "--output"}
         for cmd, expected in cases.items():
             with self.subTest(cmd=cmd):
                 # Act
                 reason = vs.check_bash(cmd)
                 # Assert
                 self.assertIn(expected, reason or "")
+
+    def test_checkBash_ghRead_isRejectedBecauseItCanNameAnyHost(self):
+        # Arrange
+        for cmd in ("gh pr view", "gh pr", "gh repo view", "gh run view 5", "gh issue list", "gh search issues"):
+            with self.subTest(cmd=cmd):
+                # Act
+                reason = vs.check_bash(cmd)
+                # Assert
+                self.assertIn("any host", reason or "")
 
     def test_checkBash_gitConfigListOrRegexp_isRejectedAsDisclosure(self):
         # Arrange
@@ -449,16 +488,23 @@ class CommittedSettingsTests(unittest.TestCase):
         # Assert
         self.assertEqual([], allow)
 
-    def test_committedSettings_askRules_areThePinnedSet(self):
-        # Arrange: when a rule leaves the team list, also append it to
-        # withdrawn-allow.json, or it stays on every machine that has it
+    def test_committedSettings_everyShippedAskRule_isCurrentOrWithdrawn(self):
+        # Arrange: a rule that is removed or reworded without its old text going
+        # into withdrawn-allow.json stays on every machine that has it
         withdrawn = json.loads((HERE / "withdrawn-allow.json").read_text(encoding="utf-8"))["ask"]
-        ever_shipped_count = 40
-        # Act
         ask = committed_settings()["permissions"]["ask"]
+        # Act
+        lost = [rule for rule in SHIPPED_ASK if rule not in ask and rule not in withdrawn]
         # Assert
-        self.assertEqual(ever_shipped_count, len(set(ask) | set(withdrawn)),
-                         "add a new rule to this count; append a removed one to withdrawn-allow.json")
+        self.assertEqual([], lost, "append each to the ask list in withdrawn-allow.json")
+
+    def test_committedSettings_everyAskRule_isListedAsShipped(self):
+        # Arrange
+        ask = committed_settings()["permissions"]["ask"]
+        # Act
+        unlisted = [rule for rule in ask if rule not in SHIPPED_ASK]
+        # Assert
+        self.assertEqual([], unlisted, "append each new rule to SHIPPED_ASK")
 
     def test_committedSettings_everyAskRule_isInPolicyAsk(self):
         # Arrange: a committed ask rule outside POLICY_ASK could be deleted with a green build
@@ -493,6 +539,16 @@ class PolicyAskTests(ValidatorTestCase):
 
 
 class AskDenyShapeTests(ValidatorTestCase):
+    def test_main_policyRuleInDeny_satisfies(self):
+        exit_ok = 0
+        # Arrange
+        in_deny, *in_ask = vs.POLICY_ASK
+        settings = {"permissions": {"allow": [], "ask": in_ask, "deny": [in_deny]}}
+        # Act
+        rc, out = self.validate(settings)
+        # Assert
+        self.assertEqual(exit_ok, rc, out)
+
     def test_main_malformedAskOrDenyEntry_fails(self):
         exit_fail = 1
         for key in ("ask", "deny"):

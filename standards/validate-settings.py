@@ -20,16 +20,19 @@ fails (exit 1) unless:
         command-family root, a family root followed by a global option
         (`git -C`, which reaches every subcommand), or a token prefix of a
         write command. Commands are compared case-insensitively with any
-        directory and `.exe` stripped, as Git Bash on Windows resolves them;
+        directory and `.exe` stripped, as Git Bash on Windows resolves them.
+        Listed reads with a dangerous flag (`git log --output`) and gh reads
+        (`-R <any host>`) are rejected in every form, exact ones too: the team
+        list needs none;
       * `mcp__...`: an MCP tool in the reviewed read-only set `KNOWN_SAFE_MCP`;
       * `Edit(...)`: a path rule in the reviewed set `KNOWN_SAFE_PATH_RULES`
         (currently empty).
     `Write(...)`, `Read(...)`, `WebFetch(...)` and every other type fail;
   - commands in `EXACT_ONLY` appear only in their exact, argument-free form;
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
-    team policy (no force push, no amend, no skipped hooks) and cover the
-    commands whose purpose is to print credentials, plus two MCP tools that
-    write local files;
+    team policy (no force push, no amend, no `git push --no-verify`) and
+    cover some of the commands that can print credentials, plus two MCP tools
+    that write local files;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -128,8 +131,9 @@ WRITE_CAPABLE = {
     # read commands with a flag that writes a file, runs a program or reads any
     # file; an allow rule cannot exclude a flag, and it skips the classifier
     **{f"git {name}": "--output writes a file; --ext-diff/--textconv run a configured program"
-       for name in ("log", "diff", "show", "rev-list", "shortlog", "diff-tree", "diff-index",
-                    "diff-files", "range-diff", "whatchanged")},
+       for name in ("log", "diff", "show", "diff-tree", "diff-index", "diff-files", "range-diff",
+                    "whatchanged")},
+    "git rev-list": "--output writes a file", "git shortlog": "--output writes a file",
     "git blame": "--contents reads any file; --output writes one",
     "git config --get": "--file/--blob read any file, including one that holds credentials",
     "git config --get-all": "--file/--blob read any file, including one that holds credentials",
@@ -206,22 +210,17 @@ EXACT_ONLY = {
 # Ask rules the team file must always carry, each with the reason. Deleting one
 # reopens what it closes, so CI fails without it.
 #
-# Keep this list short. An ask rule prompts even in auto mode, and a rule that
-# prompts on harmless commands teaches people to approve without reading, which
-# protects less than the classifier. Add one only if it rarely fires and is
-# nearly always right when it does. Withdrawn so far (standards/withdrawn-allow.json):
-# the gh host rules mostly matched harmless text such as a jq filter, the az
-# rules mostly the team's own organization, and the git read-flag rules covered
-# allow entries that are withdrawn too.
+# Keep this list short: the repository's CLAUDE.md says when a rule earns a place.
+# Withdrawn rules are in standards/withdrawn-allow.json.
 POLICY_ASK = {
-    # Commands that print credentials. They also override old allow grants on
-    # machines that have not re-synced.
+    # Commands that can print credentials.
     "Bash(git config *url*)": "remote URLs can embed credentials",
     "Bash(git config *--list*)": "revokes the removed `git config --list:*` grant (prints credentials)",
     "Bash(git config -l*)": "short form of --list",
     "Bash(git config * -l*)": "short form of --list after other options",
     "Bash(gh auth status *t*)": ("revokes the removed `gh auth status:*` grant; -t, -ht and --show-token "
                                  "print the token (also prompts for other argument forms)"),
+    # Tools that write local files.
     "mcp__azure-devops__wit_get_work_item_attachment": "revokes the removed grant; savePath writes local files",
     "mcp__azure-devops__wit_work_item_attachment": "same tool under the consolidated ADO MCP name",
     # Team policy: never force push, never amend (standards/CLAUDE.md). `git *push`
@@ -370,6 +369,8 @@ def check_bash(cmd: str):
     hit = next((k for k in WRITE_CAPABLE if cmd == k or cmd.startswith(k + " ")), None)
     if hit:
         return WRITE_CAPABLE[hit]
+    if tokens[0] == "gh" and tokens[1] != "auth" and cmd not in GLOBAL_OPTION_OK:
+        return "-R or a URL argument can name any host, and an allow rule cannot exclude it"
     hit = next((k for k in WRITE_CAPABLE if k.startswith(cmd + " ")), None)
     if hit:
         return f"prefix of write command '{hit}' ({WRITE_CAPABLE[hit]})"
@@ -481,15 +482,12 @@ def main() -> int:
     allow, ask, deny = rule_list("allow"), rule_list("ask"), rule_list("deny")
 
     counts = {"bash": 0, "mcp": 0, "path": 0}
-    allowed_cmds = []
     for entry in allow:
         kind, reason = check_allow_entry(entry)
         if reason:
             violations.append(f"allow {entry!r}  -> {reason}")
             continue
         counts[kind] += 1
-        if kind == "bash":
-            allowed_cmds.append(normalize_cmd(parse_bash_prefix(entry)))
 
     for key, entries in (("ask", ask), ("deny", deny)):
         for entry in entries:

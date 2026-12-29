@@ -142,21 +142,29 @@ pinned_digest = hashlib.sha256("\n".join(committed[:PINNED_COUNT]).encode("utf-8
 chk(pinned_digest == PINNED_SHA256,
     "the pinned first entries of withdrawn-allow.json are unchanged (append new ones at the end)")
 committed_ask = load_withdrawn(withdrawn_path, "ask")
-PINNED_ASK = ["Bash(git * --output*)", "Bash(git blame *--con*)", "Bash(git * blame *--con*)",
-              "Bash(git config *--file*)", "Bash(git config -f*)", "Bash(git config * -f*)",
-              "Bash(git config *--blob*)", "Bash(git *--no-index*)", "Bash(git *--ext-diff*)",
-              "Bash(git *--textconv*)",
-              "Bash(az *--org*)",
-              "Bash(az *boards *)",
-              "Bash(az *repos *)",
-              "Bash(az *pipelines *)",
-              "Bash(az *devops *)",
-              "Bash(az *artifacts *)",
-              "Bash(gh *://*)",
-              "Bash(gh *git@*)",
-              "Bash(gh *-R*/*/*)",
-              "Bash(gh *--repo*/*/*)",
-              "Bash(gh repo view */*/*)"]
+PINNED_ASK = [
+    "Bash(git * --output*)",
+    "Bash(git blame *--con*)",
+    "Bash(git * blame *--con*)",
+    "Bash(git config *--file*)",
+    "Bash(git config -f*)",
+    "Bash(git config * -f*)",
+    "Bash(git config *--blob*)",
+    "Bash(git *--no-index*)",
+    "Bash(git *--ext-diff*)",
+    "Bash(git *--textconv*)",
+    "Bash(az *--org*)",
+    "Bash(az *boards *)",
+    "Bash(az *repos *)",
+    "Bash(az *pipelines *)",
+    "Bash(az *devops *)",
+    "Bash(az *artifacts *)",
+    "Bash(gh *://*)",
+    "Bash(gh *git@*)",
+    "Bash(gh *-R*/*/*)",
+    "Bash(gh *--repo*/*/*)",
+    "Bash(gh repo view */*/*)",
+]
 chk(committed_ask[:len(PINNED_ASK)] == PINNED_ASK,
     "the first withdrawn ask rules are unchanged (append new ones at the end)")
 chk(len(committed_ask) == len(set(committed_ask)), "the withdrawn ask list has no duplicates")
@@ -214,14 +222,19 @@ def write_scratch(name, text):
 
 
 team_file = os.path.join(here, "..", "standards", "settings.json")
+keep_hint = ("To keep a grant as your own rule, re-add it as an exact command, e.g. Bash(git log --oneline -20). "
+             "A trailing * would also allow flags that write files, such as --output, "
+             "and an allow rule skips the auto-mode classifier.")
+with open(os.path.join(here, "Sync-TeamSettings.ps1"), encoding="utf-8-sig") as f:
+    chk(keep_hint in f.read(), "Sync-TeamSettings.ps1 prints the same keep hint")
 user_file = write_scratch("user.json", json.dumps(
     {"permissions": {"allow": ["Bash(gh pr view:*)", "Bash(dotnet test *)", "Bash(git log:*)"]}}))
 list_file = write_scratch("withdrawn.json", json.dumps({"allow": ["Bash(git log:*)", "Bash(gh pr view:*)"]}))
 code, out, err = run_main([team_file, user_file, list_file])
 result = json.loads(out)
 chk(code == 0 and result["permissions"]["allow"] == ["Bash(dotnet test *)"], "main: merges and removes, exit 0")
-chk(err.splitlines()[:2] == ["removed withdrawn team grant: Bash(gh pr view:*)",
-                             "removed withdrawn team grant: Bash(git log:*)"] and "Bash(git log *)" in err,
+chk(err.splitlines() == ["removed withdrawn team grant: Bash(gh pr view:*)",
+                         "removed withdrawn team grant: Bash(git log:*)", keep_hint],
     "main: reports each removal in file order on stderr, with the keep hint")
 chk("removed withdrawn" not in out, "main: removal lines never reach stdout (the written file)")
 quiet_user = write_scratch("quiet.json", json.dumps({"permissions": {"allow": ["Bash(dotnet test *)"]}}))
@@ -235,8 +248,8 @@ code, out, err = run_main([team_file, ask_user_file, ask_list])
 result = json.loads(out)
 chk(code == 0 and result["permissions"]["allow"] == [] and result["permissions"]["ask"] == team_ask + ["Bash(mine *)"],
     "main: removes withdrawn allow and ask entries in one run, keeps every current and personal ask rule")
-chk(err.splitlines()[:2] == ["removed withdrawn team grant: Bash(git log:*)",
-                             f"removed withdrawn team ask rule: {ask_text}"] and "skips the auto-mode" in err,
+chk(err.splitlines() == ["removed withdrawn team grant: Bash(git log:*)",
+                         f"removed withdrawn team ask rule: {ask_text}", keep_hint],
     "main: reports a removed ask rule as an ask rule")
 ask_only_user = write_scratch("ask-only.json", json.dumps({"permissions": {"allow": [], "ask": [ask_text]}}))
 code, out, err = run_main([team_file, ask_only_user, ask_list])

@@ -63,9 +63,9 @@ def merge(base, override):
     return override
 
 
-KEEP_HINT = ("To keep a grant as your own rule, re-add it in another form, e.g. Bash(git log *) for "
-             "Bash(git log:*). It then skips the auto-mode classifier for every flag, including "
-             "ones that write files, such as --output.")
+KEEP_HINT = ("To keep a grant as your own rule, re-add it as an exact command, e.g. Bash(git log --oneline -20). "
+             "A trailing * would also allow flags that write files, such as --output, "
+             "and an allow rule skips the auto-mode classifier.")
 
 
 def drop_withdrawn(settings, withdrawn, key="allow"):

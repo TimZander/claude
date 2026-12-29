@@ -68,7 +68,7 @@ Once the source is determined, follow the corresponding path in each step below.
 
 ### Resolving the Current Iteration (ADO only)
 
-The MCP server's `wit_work_item` tool with `action: "list_for_iteration"` requires an iteration **ID** (GUID), not a path or name. Use the Azure DevOps REST API via the `az` CLI to resolve iterations. These commands pass `--org`, so many permission settings ask before running them; that is expected.
+The MCP server's `wit_work_item` tool with `action: "list_for_iteration"` requires an iteration **ID** (GUID), not a path or name. Use the Azure DevOps REST API via the `az` CLI to resolve iterations. These commands send the user's credential to the host in `--org`. Run them only when `ORG_URL` is `https://dev.azure.com/<organization>` or `https://<organization>.visualstudio.com`, with nothing else in it. For any other value, show it to the user and ask before running anything; do not rely on a permission prompt to catch it.
 
 **Get the current iteration:**
 ```bash
