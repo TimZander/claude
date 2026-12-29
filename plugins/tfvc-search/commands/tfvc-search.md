@@ -123,7 +123,18 @@ Then proceed with the REST call. If the user acknowledges they don't have a mirr
 - `changeset` prints one tab-separated line: `id\tauthor\tdate\tcomment`.
 - `changeset-files` prints one tab-separated line per changed item: `changeType\tpath`.
 
-On large scopes, `grep` fetches content per-file over REST, which is slow. Narrow with `--scope` (to a subfolder) and `--file-glob` (to `*.sql` or the specific kind directory) before grepping.
+Results go to stdout. `grep` also reports on stderr: the number of files it will search, a progress line with the time left every 10 seconds, and a `Done:` total.
+
+## Large searches
+
+Over REST, `grep` downloads every file in scope, at roughly 70 files a second (a 20,000-file database takes about 5 minutes). So the user is never left wondering whether a search is hung:
+
+- **Narrow first.** Use `--scope` for the kind of object (`Tables`, `Functions`, `Views`) and `--file-glob` for names. Search a whole database only when the question needs it.
+- **Run `grep` in the foreground with a Bash `timeout` of 600000**, one search at a time. Don't start it in the background and wait in a `sleep` loop.
+- **Leave stderr visible.** Don't redirect it to a file or `/dev/null`, and don't pipe `2>&1` into `head`. To keep a long result, redirect stdout only.
+- **If the time left is more than the Bash timeout allows**, stop and split the search by subfolder.
+- **If it ends with `Warning: N files could not be read`**, tell the user that the results are incomplete.
+- In your answer, say which scope you searched and how many files that was.
 
 ## Out of scope
 

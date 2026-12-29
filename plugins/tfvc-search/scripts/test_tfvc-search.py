@@ -7,8 +7,11 @@ Mocks `az` (token fetch) and `urllib.request.urlopen` (REST calls). No network r
 import importlib.util
 import io
 import json
+import os
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -426,6 +429,7 @@ class CmdReadTests(unittest.TestCase):
         self.assertNotIn("BGV Databases", called_url)
 
 
+# Mock responses are handed out in call order, so these tests use one worker.
 class CmdGrepTests(unittest.TestCase):
     def setUp(self):
         tfvc.get_access_token.cache_clear()
@@ -446,7 +450,7 @@ class CmdGrepTests(unittest.TestCase):
 
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "ColumnX",
             ])
 
@@ -470,7 +474,7 @@ class CmdGrepTests(unittest.TestCase):
 
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "ColumnX",
                 "--file-glob", "*.sql",
             ])
@@ -489,7 +493,7 @@ class CmdGrepTests(unittest.TestCase):
 
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 tfvc.main([
-                    "grep", "--org", "o", "--project", "p",
+                    "grep", "--workers", "1", "--org", "o", "--project", "p",
                     "--scope", "$/S", "--pattern", "ColumnX",
                     "--mirror", d, "--mirror-prefix", "$/S",
                 ])
@@ -512,7 +516,7 @@ class CmdGrepTests(unittest.TestCase):
             # Put a file under the mirror that would've matched if the bug existed.
             (Path(d) / "F.sql").write_bytes(b"ColumnX\n")
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/Foobar", "--pattern", "ColumnX",
                 "--mirror", d, "--mirror-prefix", "$/Foo",
             ])
@@ -529,7 +533,7 @@ class CmdGrepTests(unittest.TestCase):
             (Path(d) / "a.sql").write_bytes(b"hit ColumnX\n")
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 tfvc.main([
-                    "grep", "--org", "o", "--project", "p",
+                    "grep", "--workers", "1", "--org", "o", "--project", "p",
                     "--scope", "$/FOO", "--pattern", "ColumnX",
                     "--mirror", d, "--mirror-prefix", "$/foo",
                 ])
@@ -542,7 +546,7 @@ class CmdGrepTests(unittest.TestCase):
         run.return_value = _fake_token_subprocess()
         with self.assertRaises(SystemExit) as cm:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "(unclosed",
             ])
         self.assertIn("invalid regex", str(cm.exception))
@@ -555,7 +559,7 @@ class CmdGrepTests(unittest.TestCase):
         urlopen.return_value = _http_response(b'{"value":[]}')
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "anything",
             ])
         self.assertEqual(out.getvalue(), "")
@@ -577,7 +581,7 @@ class CmdGrepTests(unittest.TestCase):
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
              mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "ColumnX",
             ])
 
@@ -591,7 +595,7 @@ class CmdGrepTests(unittest.TestCase):
         urlopen.side_effect = _http_error(code=401, reason="Unauthorized", body=b"")
         with self.assertRaises(SystemExit) as cm:
             tfvc.main([
-                "grep", "--org", "o", "--project", "p",
+                "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "anything",
             ])
         # Tighten: assert the error refers to the 401, not just any SystemExit.
@@ -607,7 +611,7 @@ class CmdGrepTests(unittest.TestCase):
             (Path(d) / "b.txt").write_bytes(b"ColumnX here too\n")
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 tfvc.main([
-                    "grep", "--org", "o", "--project", "p",
+                    "grep", "--workers", "1", "--org", "o", "--project", "p",
                     "--scope", "$/S", "--pattern", "ColumnX",
                     "--file-glob", "*.sql",
                     "--mirror", d, "--mirror-prefix", "$/S",
@@ -628,7 +632,7 @@ class CmdGrepTests(unittest.TestCase):
             # Note: no `sub/` directory created.
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 tfvc.main([
-                    "grep", "--org", "o", "--project", "p",
+                    "grep", "--workers", "1", "--org", "o", "--project", "p",
                     "--scope", "$/S/sub", "--pattern", "anything",
                     "--mirror", d, "--mirror-prefix", "$/S",
                 ])
@@ -873,6 +877,163 @@ class CmdChangesetFilesTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             tfvc.main(["changeset-files", "--org", "o", "--project", "p", "--id", "9999"])
         self.assertIn("404", str(cm.exception))
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        tfvc.get_access_token.cache_clear()
+        self.addCleanup(tfvc.get_access_token.cache_clear)
+        for target, attr in (("subprocess.run", "run"), ("urllib.request.urlopen", "urlopen"), ("time.sleep", "sleep")):
+            patcher = mock.patch(target)
+            setattr(self, attr, patcher.start())
+            self.addCleanup(patcher.stop)
+        self.run.return_value = _fake_token_subprocess()
+
+    def _request(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            return tfvc._ado_request("https://example.com", "text/plain", fatal=False)
+
+    def test_ado_request_throttled_waits_for_retry_after(self):
+        # Arrange
+        retry_after = 7
+        throttled = _http_error(code=429, reason="Too Many Requests")
+        throttled.headers = {"Retry-After": str(retry_after)}
+        self.urlopen.side_effect = [throttled, _http_response(b"ok")]
+        # Act
+        result = self._request()
+        # Assert
+        self.assertEqual(result, b"ok")
+        self.sleep.assert_called_once_with(retry_after)
+
+    def test_ado_request_timeout_reading_body_is_retried(self):
+        # Arrange
+        stalled = _http_response(b"")
+        stalled.read.side_effect = TimeoutError("timed out")
+        self.urlopen.side_effect = [stalled, _http_response(b"ok")]
+        # Act
+        result = self._request()
+        # Assert
+        self.assertEqual(result, b"ok")
+
+    def test_ado_request_repeated_timeout_gives_up(self):
+        # Arrange
+        self.urlopen.side_effect = TimeoutError("timed out")
+        # Act
+        result = self._request()
+        # Assert
+        self.assertIsNone(result)
+        self.assertEqual(self.urlopen.call_count, tfvc.MAX_ATTEMPTS)
+
+    def test_ado_request_not_found_is_not_retried(self):
+        # Arrange
+        self.urlopen.side_effect = _http_error(code=404, reason="Not Found")
+        # Act
+        result = self._request()
+        # Assert
+        self.assertIsNone(result)
+        self.assertEqual(self.urlopen.call_count, 1)
+
+    def test_ado_request_expired_token_is_replaced(self):
+        # Arrange
+        self.run.side_effect = [mock.Mock(stdout="OLD\n"), mock.Mock(stdout="NEW\n")]
+        self.urlopen.side_effect = [_http_error(code=401, reason="Unauthorized"), _http_response(b"ok")]
+        # Act
+        result = self._request()
+        # Assert
+        self.assertEqual(result, b"ok")
+        self.assertEqual(self.urlopen.call_args[0][0].get_header("Authorization"), "Bearer NEW")
+
+
+class LoadInOrderTests(unittest.TestCase):
+    def test_load_in_order_runs_in_parallel_and_keeps_order(self):
+        # Arrange: every load waits for the others, so a serial version breaks the barrier.
+        workers = 4
+        barrier_timeout = 10
+        barrier = threading.Barrier(workers, timeout=barrier_timeout)
+        paths = ["d", "c", "b", "a"]
+
+        def load(path):
+            barrier.wait()
+            return path.upper()
+
+        # Act
+        result = list(tfvc._load_in_order(paths, load, workers, lambda: None))
+        # Assert
+        self.assertEqual(result, [(x, x.upper()) for x in paths])
+
+    def test_load_in_order_slow_file_reports_while_waiting(self):
+        # Arrange: the load ends only once on_wait has been called.
+        interval = 0.01
+        load_timeout = 10
+        reported = threading.Event()
+        # Act
+        with mock.patch.object(tfvc, "PROGRESS_INTERVAL_SECONDS", interval):
+            result = list(tfvc._load_in_order(["a"], lambda _: reported.wait(load_timeout), 1, reported.set))
+        # Assert
+        self.assertEqual(result, [("a", True)])
+
+    def test_load_in_order_error_in_load_is_raised(self):
+        # Arrange
+        load = mock.Mock(side_effect=SystemExit("az failed"))
+        # Act / Assert
+        with self.assertRaises(SystemExit):
+            list(tfvc._load_in_order(["a"], load, 1, lambda: None))
+
+
+class GrepProgressTests(unittest.TestCase):
+    def _grep(self, contents):
+        items = [{"path": x, "isFolder": False} for x in contents]
+        with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
+             mock.patch.object(tfvc, "tfvc_item_content", side_effect=lambda o, p, path, fatal: contents[path]), \
+             mock.patch.object(tfvc, "PROGRESS_INTERVAL_SECONDS", 0), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "hit"])
+        return out.getvalue(), err.getvalue()
+
+    def test_grep_reports_size_progress_and_total_on_stderr(self):
+        # Act
+        out, err = self._grep({"$/S/a.sql": "hit", "$/S/b.sql": "miss"})
+        # Assert
+        self.assertEqual(out, "$/S/a.sql:1:hit\n")
+        self.assertIn("Searching 2 files", err)
+        self.assertIn("Progress: 1/2 files, 1 matching lines", err)
+        self.assertIn("Done: 2 files, 1 matching lines", err)
+        self.assertNotIn("incomplete", err)
+
+    def test_grep_unreadable_file_warns_results_are_incomplete(self):
+        # Act
+        _, err = self._grep({"$/S/a.sql": "hit", "$/S/b.sql": None})
+        # Assert
+        self.assertIn("Warning: 1 files could not be read", err)
+
+    def test_grep_worker_count_out_of_range_is_rejected(self):
+        # Act
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "x", "--workers", "0"])
+        # Assert
+        self.assertIn("must be from 1 to 32", err.getvalue())
+
+
+class OutputEncodingTests(unittest.TestCase):
+    def test_grep_match_outside_code_page_is_printed_as_utf8(self):
+        # Arrange: a real process with a cp1252 stdout, as on Windows; the mirror avoids REST.
+        line = "hit \u2192"
+        script = Path(__file__).resolve().parent / "tfvc-search.py"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.sql").write_text(line, encoding="utf-8")
+            # Act
+            result = subprocess.run(
+                [
+                    sys.executable, str(script), "grep", "--org", "o", "--project", "p",
+                    "--scope", "$/S", "--pattern", "hit", "--mirror", d, "--mirror-prefix", "$/S",
+                ],
+                capture_output=True,
+                env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+            )
+        # Assert
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode("utf-8").strip(), f"$/S/a.sql:1:{line}")
 
 
 if __name__ == "__main__":

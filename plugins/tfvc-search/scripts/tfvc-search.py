@@ -14,15 +14,20 @@ Auth: picks up existing `az` CLI credentials via
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from fnmatch import fnmatch
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +35,14 @@ from pathlib import Path
 ADO_RESOURCE_ID = "499b84ac-1321-427f-aa17-267ca6975798"
 DEFAULT_API_VERSION = "7.1"
 DEFAULT_HTTP_TIMEOUT = 30
+DEFAULT_WORKERS = 16
+PROGRESS_INTERVAL_SECONDS = 10
+MAX_ATTEMPTS = 3
+MAX_RETRY_WAIT_SECONDS = 60
+# Throttling and gateway errors that a later attempt can clear.
+TRANSIENT_HTTP_CODES = (429, 502, 503, 504)
+
+_token_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
@@ -78,27 +91,68 @@ def _tfvc_changeset_url(org, changeset_id):
     )
 
 
+def _current_token():
+    """Return the cached token. The lock stops parallel workers from each starting `az`."""
+    with _token_lock:
+        return get_access_token()
+
+
+def _discard_token(token):
+    """Drop `token` from the cache, unless another worker has already replaced it."""
+    with _token_lock:
+        if get_access_token() == token:
+            get_access_token.cache_clear()
+
+
+def _retry_wait(headers, attempt):
+    """Seconds to wait before the next attempt: the server's Retry-After, or 1s, 2s, ..."""
+    try:
+        seconds = float(headers.get("Retry-After"))
+    except (AttributeError, TypeError, ValueError):
+        seconds = 2 ** (attempt - 1)
+    return max(0, min(seconds, MAX_RETRY_WAIT_SECONDS))
+
+
 def _ado_request(url, accept, *, fatal=True):
     """GET a TFVC URL. Returns response bytes on success, or None on error when fatal=False.
-    When fatal=True (default), exits the process on any HTTP/network error."""
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {get_access_token()}",
-            "Accept": accept,
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
-            return resp.read()
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-        msg = f"Error: TFVC API call failed: {e.code} {e.reason}\nURL: {url}\nResponse: {body}"
-    except urllib.error.URLError as e:
-        msg = f"Error: TFVC API call failed to reach server: {e.reason}\nURL: {url}"
+    When fatal=True (default), exits the process on any HTTP/network error.
+
+    Throttling, gateway errors and timeouts are retried. A 401 gets one retry with a new
+    token, because a long search can outlive the token it started with."""
+    refreshed = False
+    attempt = 1
+    while True:
+        token = _current_token()
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Accept": accept},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and not refreshed:
+                refreshed = True
+                _discard_token(token)
+                continue
+            retryable = e.code in TRANSIENT_HTTP_CODES
+            headers = e.headers
+            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            msg = f"Error: TFVC API call failed: {e.code} {e.reason}\nURL: {url}\nResponse: {body}"
+        except (OSError, http.client.HTTPException) as e:
+            # URLError wraps connection failures; a timeout or dropped connection while
+            # reading the body arrives unwrapped.
+            reason = getattr(e, "reason", None) or e
+            retryable = isinstance(reason, (TimeoutError, ConnectionError, http.client.HTTPException))
+            headers = None
+            msg = f"Error: TFVC API call failed to reach server: {reason!r}\nURL: {url}"
+        if not retryable or attempt == MAX_ATTEMPTS:
+            break
+        time.sleep(_retry_wait(headers, attempt))
+        attempt += 1
     if fatal:
         sys.exit(msg)
-    print(msg, file=sys.stderr)
+    print(msg, file=sys.stderr, flush=True)
     return None
 
 
@@ -214,21 +268,88 @@ def cmd_grep(args):
     # REST path: enumerate, then fetch each file, preferring mirror on a per-file basis.
     # Per-file failures (404 from a race, 403 on an ACL'd file) log to stderr and skip
     # rather than aborting the whole operation — partial results beat total failure.
+    _log(f"Listing files under {args.scope} ...")
     items = tfvc_items_list(args.org, args.project, args.scope, "Full")
-    for item in items:
-        if item.get("isFolder"):
-            continue
-        path = item.get("path") or ""
-        if args.file_glob and not fnmatch(Path(path).name, args.file_glob):
-            continue
+    paths = [
+        x["path"] for x in items
+        if x.get("path") and not x.get("isFolder")
+        and (not args.file_glob or fnmatch(Path(x["path"]).name, args.file_glob))
+    ]
+    _log(f"Searching {len(paths)} files, {args.workers} at a time ...")
+
+    def load(path):
         local = mirror_lookup(args.mirror, args.mirror_prefix, path)
         if local:
-            content = _decode_content(local.read_bytes())
+            return _decode_content(local.read_bytes())
+        return tfvc_item_content(args.org, args.project, path, fatal=False)
+
+    progress = _Progress(len(paths))
+    for path, content in _load_in_order(paths, load, args.workers, progress.tick):
+        if content is None:
+            progress.skipped += 1
         else:
-            content = tfvc_item_content(args.org, args.project, path, fatal=False)
-            if content is None:
-                continue
-        _emit_matches(path, content, pattern)
+            progress.matches += _emit_matches(path, content, pattern)
+        progress.done += 1
+        progress.tick()
+    progress.finish()
+
+
+def _log(message):
+    """Print a status line to stderr at once, so stdout holds only results."""
+    print(message, file=sys.stderr, flush=True)
+
+
+class _Progress:
+    """Reports a running search on stderr, at most once per PROGRESS_INTERVAL_SECONDS."""
+
+    def __init__(self, total):
+        self.total = total
+        self.done = 0
+        self.matches = 0
+        self.skipped = 0
+        self._start = time.monotonic()
+        self._last = self._start
+
+    def tick(self):
+        now = time.monotonic()
+        if self.done >= self.total or now - self._last < PROGRESS_INTERVAL_SECONDS:
+            return
+        self._last = now
+        elapsed = now - self._start
+        left = f", about {elapsed / self.done * (self.total - self.done):.0f}s left" if self.done else ""
+        _log(f"Progress: {self.done}/{self.total} files, {self.matches} matching lines, {elapsed:.0f}s elapsed{left}")
+
+    def finish(self):
+        elapsed = time.monotonic() - self._start
+        _log(f"Done: {self.done} files, {self.matches} matching lines, {elapsed:.0f}s")
+        if self.skipped:
+            _log(f"Warning: {self.skipped} files could not be read, so these results are incomplete")
+
+
+def _load_in_order(paths, load, workers, on_wait):
+    """Yield (path, load(path)) in the order of `paths`, loading up to `workers` at once.
+
+    Only a few files per worker are queued, so a large scope is never all in memory.
+    `on_wait` is called at least every PROGRESS_INTERVAL_SECONDS while a file is slow.
+    """
+    remaining = iter(paths)
+    pending = deque()
+    executor = ThreadPoolExecutor(max_workers=workers)
+    try:
+        while True:
+            while len(pending) < workers * 4:
+                path = next(remaining, None)
+                if path is None:
+                    break
+                pending.append((path, executor.submit(load, path)))
+            if not pending:
+                return
+            path, future = pending.popleft()
+            while not wait([future], timeout=PROGRESS_INTERVAL_SECONDS).done:
+                on_wait()
+            yield path, future.result()
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _grep_local(root, args, pattern):
@@ -249,9 +370,16 @@ def _grep_local(root, args, pattern):
 
 
 def _emit_matches(path, content, pattern):
+    """Print each matching line and return how many there were. Flushes, so that matches
+    reach a pipe or file as they are found instead of when the search ends."""
+    count = 0
     for i, line in enumerate(content.splitlines(), start=1):
         if pattern.search(line):
             print(f"{path}:{i}:{line}")
+            count += 1
+    if count:
+        sys.stdout.flush()
+    return count
 
 
 def cmd_changeset(args):
@@ -288,6 +416,13 @@ def cmd_changeset_files(args):
         print(f"{change_type}\t{path}")
 
 
+def _worker_count(value):
+    count = int(value)
+    if not 1 <= count <= 32:
+        raise argparse.ArgumentTypeError("must be from 1 to 32")
+    return count
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="tfvc-search",
@@ -314,6 +449,7 @@ def build_parser():
     add_common(p_grep, need_scope=True)
     p_grep.add_argument("--pattern", required=True, help="Python regex to search for")
     p_grep.add_argument("--file-glob", help="Filter filenames by glob (e.g. '*.sql')")
+    p_grep.add_argument("--workers", type=_worker_count, default=DEFAULT_WORKERS, help="Files to fetch at once over REST, 1-32 (default: %(default)s)")
     p_grep.set_defaults(func=cmd_grep)
 
     p_read = sub.add_parser("read", help="Read content of a single TFVC item")
@@ -414,4 +550,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A piped stdout on Windows uses the system code page, and one character outside it
+    # would end the whole search with a UnicodeEncodeError.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     main()

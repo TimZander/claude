@@ -24,6 +24,7 @@ python path/to/tfvc-search.py grep \
   --scope '$/Path/To/Scope' \
   --pattern 'RegexHere' \
   [--file-glob '*.sql'] \
+  [--workers 16] \
   [--mirror /local/path --mirror-prefix '$/Matching/Tfvc/Path']
 
 python path/to/tfvc-search.py read \
@@ -69,6 +70,10 @@ If you only have a mirror for some subtrees, document just those — the skill f
 - `grep` → `path:line:text` (grep-compatible)
 - `read` → raw file content to stdout
 - `ls` → one path per line; folders get a trailing `/`
+
+`grep` also reports on stderr: the number of files it will search, progress and the time left every 10 seconds, and a total. It warns when some files could not be read, because the results are then incomplete.
+
+Over REST, `grep` downloads every file in scope, 16 at a time (`--workers`, 1 to 32). A 20,000-file database takes about 5 minutes. Throttled and timed-out requests are retried.
 
 ## Path-escaping note
 
