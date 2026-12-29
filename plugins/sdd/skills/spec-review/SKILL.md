@@ -5,7 +5,7 @@ argument-hint: "<change-name>"
 context: fork
 agent: general-purpose
 background: false
-allowed-tools: Read, Grep, Glob, Bash(bash scripts/sdd/*), Bash(git log:*), Bash(git diff:*), Bash(git show:*)
+allowed-tools: Read, Grep, Glob, Bash(bash scripts/sdd/*)
 ---
 
 # Spec review for an OpenSpec change

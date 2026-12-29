@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Sets the Azure DevOps CLI's default organization when none is set, so the
-# team's az commands can run with `--detect false` and no --org. The team
-# settings make every `az ... --org` ask (POLICY_ASK in
-# standards/validate-settings.py). Run by setup-env.sh. The PowerShell twin is
+# team's az commands can run with `--detect false` and no --org, which contacts
+# no other host. Run by setup-env.sh. The PowerShell twin is
 # scripts/Set-AzDevOpsDefaultOrg.ps1; keep the two in step.
 #
 # A default the developer already set is kept, whatever it is. Setup never

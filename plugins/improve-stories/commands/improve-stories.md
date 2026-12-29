@@ -68,7 +68,7 @@ Once the source is determined, follow the corresponding path in each step below.
 
 ### Resolving the Current Iteration (ADO only)
 
-The MCP server's `wit_work_item` tool with `action: "list_for_iteration"` requires an iteration **ID** (GUID), not a path or name. Use the Azure DevOps REST API via the `az` CLI to resolve iterations. These commands pass `--org`, so many permission settings ask before running them; that is expected.
+The MCP server's `wit_work_item` tool with `action: "list_for_iteration"` requires an iteration **ID** (GUID), not a path or name. Use the Azure DevOps REST API via the `az` CLI to resolve iterations. These commands send the user's credential to the host in `--org`. Run them only when `ORG_URL` is `https://dev.azure.com/<organization>` or `https://<organization>.visualstudio.com`, with nothing else in it. For any other value, show it to the user and ask before running anything; do not rely on a permission prompt to catch it.
 
 **Get the current iteration:**
 ```bash
@@ -136,7 +136,7 @@ Using the fields already fetched, skip items without needing their full descript
 - Scope mentions multiple distinct user-facing deliverables (separate pages, dashboards, workflows, APIs that users would reasonably treat as separate features)
 - Story size is at or above the team's threshold for "one story" (if points/hours are consistently scored)
 
-Use judgment: "update the settings panel and fix the breadcrumb bug" is a bugfix + small polish, not multi-feature. "Add day-use parking, parking restrictions, and parking override" clearly is. When an item is both multi-feature AND needs improvement, classify it as multi-feature — the split comes first, and the children get improved separately.
+Use judgment: "update the settings panel and fix the breadcrumb bug" is a bugfix + small polish, not multi-feature. "Add CSV export, scheduled exports, and export templates" clearly is. When an item is both multi-feature AND needs improvement, classify it as multi-feature — the split comes first, and the children get improved separately.
 
 **Detecting item type:** For ADO, use `System.WorkItemType`. For GitHub, infer from labels — issues labeled `bug` are bugs, others are features. If no labels exist, infer from the title and body content (error reports, "broken", "doesn't work" → bug; otherwise feature).
 

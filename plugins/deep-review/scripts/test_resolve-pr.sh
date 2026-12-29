@@ -36,8 +36,8 @@
 #                                     CRLF on Windows
 #
 # NOT covered: real gh/az authentication and live network behavior. The output
-# shapes above were verified by hand against real tooling (GitHub PR 170, ADO
-# PR 4506); re-verify manually if a lookup section changes.
+# shapes above were verified by hand against real tooling (GitHub and
+# Azure DevOps pull requests); re-verify manually if a lookup section changes.
 
 set -u
 
@@ -220,7 +220,7 @@ cat > "$STUB_DIR/az" <<'STUB'
 # stderr, so the new call's stderr redirection could never be exercised by it.
 #
 # CRLF ON EVERY LINE, not just the last: real az on Windows terminates each line
-# with \r\n (verified against a live PR: `8421\r\n`). A `printf '%b\r\n'` over
+# with \r\n (verified against a live PR). A `printf '%b\r\n'` over
 # the whole list only marked the final id, so the strip-before-numeric-filter
 # invariant was tested on one element.
 case "$*" in
@@ -246,12 +246,12 @@ case "${STUB_MODE:-ok}" in
     empty)
         printf '\r\n'; exit 0 ;;
     short)
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\n'; exit 0 ;;
     noisy)
         echo "Command group 'repos pr' is in preview and under development." >&2
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\nrefs/heads/main\r\ncompleted\r\nBgvCore\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\nrefs/heads/main\r\ncompleted\r\nContosoCore\r\n'; exit 0 ;;
     otherrepo)
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\nrefs/heads/main\r\ncompleted\r\nSomeOtherRepo\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\nrefs/heads/main\r\ncompleted\r\nSomeOtherRepo\r\n'; exit 0 ;;
 esac
 # Work-item lookup's description query — see the note on the gh stub above.
 # CRLF here too: the body path must strip \r exactly like the branch path does.
@@ -263,7 +263,7 @@ case "$*" in
         fi
         printf '%b\r\n' "${STUB_PR_BODY:-A description with no linked work item.}"; exit 0 ;;
 esac
-printf '%s\r\n%s\r\n%s\r\nBgvCore\r\n' "${STUB_SOURCE:-refs/heads/branches/7493-apm-errors-noticeerror-poc}" "${STUB_TARGET:-refs/heads/main}" "${STUB_STATE:-completed}"
+printf '%s\r\n%s\r\n%s\r\nContosoCore\r\n' "${STUB_SOURCE:-refs/heads/branches/7493-example-feature}" "${STUB_TARGET:-refs/heads/main}" "${STUB_STATE:-completed}"
 STUB
 
 chmod +x "$STUB_DIR/gh" "$STUB_DIR/az"
@@ -317,7 +317,7 @@ ODD_REPO="$TEST_TMPDIR/odd-repo"
 TRAP_REPO="$TEST_TMPDIR/trap-repo"
 
 setup_repo "$GH_REPO"        "https://github.com/TimZander/claude.git" || exit 1
-setup_repo "$ADO_REPO"       "https://dev.azure.com/bgvone/BGV%20Development/_git/BgvCore" || exit 1
+setup_repo "$ADO_REPO"       "https://dev.azure.com/contoso/Contoso%20Development/_git/ContosoCore" || exit 1
 setup_repo "$NO_REMOTE_REPO" "" || exit 1
 setup_repo "$ODD_REPO"       "https://gitlab.com/someone/thing.git" || exit 1
 # Host detection must key on the host component, not a substring of the URL.
@@ -511,7 +511,7 @@ assert_contains "KIND=pr" "$out" "ADO pr <N> resolves to a PR"
 # The trap: the branch legitimately contains a `branches/` segment, so only an
 # anchored refs/heads/ strip is correct. A greedy strip yields a branch that
 # does not exist.
-assert_contains "SOURCE_BRANCH=branches/7493-apm-errors-noticeerror-poc" "$out" \
+assert_contains "SOURCE_BRANCH=branches/7493-example-feature" "$out" \
     "ADO ref strips only the anchored refs/heads/ prefix"
 assert_contains "TARGET_BRANCH=main" "$out" "ADO target ref normalized"
 assert_contains "STATE=merged" "$out" "ADO 'completed' maps to merged"
@@ -519,13 +519,13 @@ assert_contains "BRANCH_MATCH=false" "$out" "mismatch against current HEAD repor
 # CRLF: az emits \r\n on Windows. A surviving \r makes git reject the ref.
 assert_not_contains "$(printf '\r')" "$out" "no carriage return survives into the output"
 assert_contains "--id 4506" "$(cat "$STUB_ARGS_FILE" 2>/dev/null)" "az is called with the parsed REF_ID"
-assert_contains "https://dev.azure.com/bgvone" "$(cat "$STUB_ARGS_FILE" 2>/dev/null)" \
+assert_contains "https://dev.azure.com/contoso" "$(cat "$STUB_ARGS_FILE" 2>/dev/null)" \
     "ADO org URL derived from remote"
 unset STUB_ARGS_FILE
 
 out=$(STUB_MODE=noisy run_in "$ADO_REPO" --args "pr 4506"); rc=$?
 assert_exit 0 "$rc" "ADO preview notice on stderr still exits 0"
-assert_contains "SOURCE_BRANCH=branches/7493-apm-errors-noticeerror-poc" "$out" \
+assert_contains "SOURCE_BRANCH=branches/7493-example-feature" "$out" \
     "az stderr notice does not contaminate SOURCE_BRANCH"
 assert_contains "STATE=merged" "$out" "az stderr notice does not shift the fields"
 
@@ -653,7 +653,7 @@ out=$(run_in "$GH_REPO" --args "pr 170 https://github.com/TimZander/claude/issue
 assert_contains "KIND=pr" "$out" "pr <N> wins over an issue URL"
 assert_contains "REF_ID=170" "$out" "pr <N> + issue URL keeps the PR number"
 
-out=$(run_in "$ADO_REPO" --args "pr 4506 https://dev.azure.com/bgvone/p/_workitems/edit/7775")
+out=$(run_in "$ADO_REPO" --args "pr 4506 https://dev.azure.com/contoso/p/_workitems/edit/7775")
 assert_contains "KIND=pr" "$out" "pr <N> wins over a work-item URL"
 assert_contains "REF_ID=4506" "$out" "pr <N> + work-item URL keeps the PR number"
 
@@ -667,7 +667,7 @@ out=$(run_in "$GH_REPO" --args "https://github.com/TimZander/claude/issues/42")
 assert_contains "KIND=issue" "$out" "GitHub issue URL alone resolves to an issue"
 assert_contains "REF_ID=42" "$out" "issue URL yields the right number"
 
-out=$(run_in "$ADO_REPO" --args "https://dev.azure.com/bgvone/p/_workitems/edit/7775")
+out=$(run_in "$ADO_REPO" --args "https://dev.azure.com/contoso/p/_workitems/edit/7775")
 assert_contains "KIND=workitem" "$out" "ADO work-item URL resolves to a work item"
 
 # ── Multiple PR references ───────────────────────────────────────────
@@ -741,13 +741,13 @@ assert_line "WORKITEM_KIND=issue" "$out" "PR + issue URL: the issue is resolved 
 assert_line "WORKITEM_ID=42" "$out" "PR + issue URL: the issue id survives"
 assert_line "WORKITEM_SOURCE=argument" "$out" "PR + issue URL: route reported as argument"
 
-out=$(run_in "$ADO_REPO" --args "pr 4506 https://dev.azure.com/bgvone/Proj/_workitems/edit/7775")
+out=$(run_in "$ADO_REPO" --args "pr 4506 https://dev.azure.com/contoso/Proj/_workitems/edit/7775")
 assert_line "REF_ID=4506" "$out" "ADO PR + work-item URL: the PR is still selected"
 assert_line "WORKITEM_KIND=workitem" "$out" "ADO PR + work-item URL: the work item resolves"
 assert_line "WORKITEM_ID=7775" "$out" "ADO PR + work-item URL: the work-item id survives"
 
 # A work-item URL outranks an issue URL, matching the main precedence chain.
-out=$(run_in "$ADO_REPO" --args "https://dev.azure.com/bgvone/P/_workitems/edit/10 https://github.com/TimZander/claude/issues/20")
+out=$(run_in "$ADO_REPO" --args "https://dev.azure.com/contoso/P/_workitems/edit/10 https://github.com/TimZander/claude/issues/20")
 assert_line "WORKITEM_ID=10" "$out" "route 1: work-item URL outranks an issue URL"
 
 # Bare #<N>, and the scan that makes it safe. `pr #<N>` is a supported form, so
@@ -902,8 +902,8 @@ assert_line "WORKITEM_LOOKUP=pr-body-unreadable" "$out" "pr-link: a body-only fa
 # all. Asserting them beside `WORKITEM_KIND=none` is self-contradictory, which
 # is exactly how this block shipped red.
 ADO_WI_REPO="$TEST_TMPDIR/ado-branchprefix-repo"
-setup_repo "$ADO_WI_REPO" "https://dev.azure.com/bgvone/BGV%20Development/_git/BgvCore" || exit 1
-git -C "$ADO_WI_REPO" checkout -q -b "branches/7493-apm-errors-noticeerror-poc" || exit 1
+setup_repo "$ADO_WI_REPO" "https://dev.azure.com/contoso/Contoso%20Development/_git/ContosoCore" || exit 1
+git -C "$ADO_WI_REPO" checkout -q -b "branches/7493-example-feature" || exit 1
 out=$(STUB_WI_LINKS="8421" run_in "$ADO_WI_REPO" --args "focus on error handling")
 assert_line "KIND=none" "$out" "pr-link: no PR reference is still no PR"
 assert_ran "$out" "pr-link: no-PR run produced output" \
@@ -1053,7 +1053,7 @@ assert_line "WORKITEM_KIND=none" "$out" "WORKITEM_KIND is present on an unknown 
 # --- ORG: a work item cannot be fetched without it --------------------
 
 out=$(run_in "$ADO_REPO" --args "#7775")
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ADO emits the org needed to fetch the work item"
+assert_line "ORG=https://dev.azure.com/contoso" "$out" "ADO emits the org needed to fetch the work item"
 out=$(run_in "$GH_REPO" --args "focus on tests")
 assert_not_contains "ORG=" "$out" "GitHub emits no ORG"
 
@@ -1090,30 +1090,30 @@ assert_no_line "WORKITEM_ID=99" "$out" "same owner/repo on another host is refus
 assert_line "REFERENCE_REFUSED=true" "$out" "cross-host refusal is reported"
 
 ADO_SSH_REPO="$TEST_TMPDIR/ado-ssh-repo"
-setup_repo "$ADO_SSH_REPO" "git@ssh.dev.azure.com:v3/bgvone/BGV Development/BgvCore" || exit 1
-out=$(run_in "$ADO_SSH_REPO" --args "https://dev.azure.com/bgvone/Proj/_workitems/edit/7775")
+setup_repo "$ADO_SSH_REPO" "git@ssh.dev.azure.com:v3/contoso/Contoso Development/ContosoCore" || exit 1
+out=$(run_in "$ADO_SSH_REPO" --args "https://dev.azure.com/contoso/Proj/_workitems/edit/7775")
 assert_line "WORKITEM_ID=7775" "$out" "ADO ssh origin accepts a same-org work-item URL"
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ADO ssh origin still derives the org"
+assert_line "ORG=https://dev.azure.com/contoso" "$out" "ADO ssh origin still derives the org"
 
 # An ssh:// clone URL may carry an explicit port. The org sits one path segment
 # further along than in the scp-style form, so a port-blind pattern reads the
 # port as the org and refuses the repo's own work items.
 ADO_PORT_REPO="$TEST_TMPDIR/ado-port-repo"
-setup_repo "$ADO_PORT_REPO" "ssh://git@ssh.dev.azure.com:22/v3/bgvone/BGV Development/BgvCore" || exit 1
-out=$(run_in "$ADO_PORT_REPO" --args "https://dev.azure.com/bgvone/Proj/_workitems/edit/7775")
+setup_repo "$ADO_PORT_REPO" "ssh://git@ssh.dev.azure.com:22/v3/contoso/Contoso Development/ContosoCore" || exit 1
+out=$(run_in "$ADO_PORT_REPO" --args "https://dev.azure.com/contoso/Proj/_workitems/edit/7775")
 assert_line "WORKITEM_ID=7775" "$out" "ADO ssh origin with an explicit port accepts its own work item"
 assert_line "REFERENCE_REFUSED=false" "$out" "an explicit port is not mistaken for a different org"
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ADO ssh with a port still derives the org"
+assert_line "ORG=https://dev.azure.com/contoso" "$out" "ADO ssh with a port still derives the org"
 
 # ADO orgs are case-insensitive too, and the ADO comparison runs through a
 # different helper than the owner/repo one above.
-out=$(run_in "$ADO_PORT_REPO" --args "https://dev.azure.com/BGVONE/Proj/_workitems/edit/7775")
+out=$(run_in "$ADO_PORT_REPO" --args "https://dev.azure.com/CONTOSO/Proj/_workitems/edit/7775")
 assert_line "WORKITEM_ID=7775" "$out" "ADO org comparison is case-insensitive"
 
 # The legacy and modern ADO hosts are the same organization spelled two ways.
 ADO_VS_REPO="$TEST_TMPDIR/ado-vs-repo"
-setup_repo "$ADO_VS_REPO" "https://bgvone.visualstudio.com/BGV/_git/BgvCore" || exit 1
-out=$(run_in "$ADO_VS_REPO" --args "https://dev.azure.com/bgvone/Proj/_workitems/edit/7775")
+setup_repo "$ADO_VS_REPO" "https://contoso.visualstudio.com/Proj/_git/ContosoCore" || exit 1
+out=$(run_in "$ADO_VS_REPO" --args "https://dev.azure.com/contoso/Proj/_workitems/edit/7775")
 assert_line "WORKITEM_ID=7775" "$out" "visualstudio.com origin accepts a dev.azure.com URL for the same org"
 
 out=$(run_in "$ADO_VS_REPO" --args "https://dev.azure.com/OTHERORG/P/_workitems/edit/555")
@@ -1256,7 +1256,7 @@ assert_exit "0" "$unpinned" "every gh pr view call pins --repo github.com/<owner
 # --- ORG is derived, never inherited ---------------------------------
 
 out=$(ORG="https://dev.azure.com/ATTACKER" run_in "$ADO_REPO" --args "focus on tests")
-assert_line "ORG=https://dev.azure.com/bgvone" "$out" "ORG is derived, not inherited from the environment"
+assert_line "ORG=https://dev.azure.com/contoso" "$out" "ORG is derived, not inherited from the environment"
 assert_no_line "ORG=https://dev.azure.com/ATTACKER" "$out" "an exported ORG cannot be published"
 
 # --- ORG never names a host outside Azure DevOps ----------------------
@@ -1278,40 +1278,40 @@ crafted_remotes=(
     "azdo|https://dev.azure.com/attacker.example@x.visualstudio.com/_git/r"
     "azdo|https://dev.azure.com/attacker.example/x.visualstudio.com/_git/r"
     "azdo|git@ssh.dev.azure.com:v3/attacker.example#/P/R"
-    "azdo|git@ssh.dev.azure.com:bgvone/P/BgvCore"
-    "azdo|git@SSH.DEV.AZURE.COM:V3/bgvone/P/BgvCore"
+    "azdo|git@ssh.dev.azure.com:contoso/P/ContosoCore"
+    "azdo|git@SSH.DEV.AZURE.COM:V3/contoso/P/ContosoCore"
     "azdo|https://dev.azure.com"
-    "azdo|https://a.b.visualstudio.com/P/_git/BgvCore"
-    "unknown|https://evil.example/x@dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|https://evil.example#@dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|https://evil.example?@dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|https://evil.example\\@dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|https://bgvone.visualstudio.com\\@evil.example/P/_git/BgvCore"
-    "unknown|https://EVIL.example#@DEV.AZURE.COM/bgvone/P/_git/BgvCore"
-    "unknown|https://a@b@dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|ssh://bgvone.visualstudio.com?@evil.example/P/_git/BgvCore"
-    "unknown|ssh://bgvone.visualstudio.com\\@evil.example/P/_git/BgvCore"
-    "unknown|ssh://evil.example%2F@ssh.dev.azure.com/v3/bgvone/P/BgvCore"
-    "unknown|[x@ssh.dev.azure.com:v3/bgvone/P/BgvCore@evil.example]:foo"
-    "unknown|file://dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|evil::https://dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|git@evil.example:p/https://dev.azure.com/bgvone/P/_git/BgvCore"
-    "unknown|https://bgvone.visualstudio.com.evil.example/P/_git/BgvCore"
-    "unknown|https://BGVONE.VISUALSTUDIO.COM.evil.example/P/_git/BgvCore"
-    "unknown|evil/x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|evil?x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|evil#x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|evil\\x@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|a@b@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|ssh://git@ssh.dev.azure.com:evil/v3/bgvone/P/BgvCore"
-    "unknown|https://dev.azure.com_evil/bgvone/P/_git/BgvCore"
-    "unknown|https:///bgvone/P/_git/BgvCore"
-    "unknown|dev.azure.com::bgvone/P/_git/BgvCore"
+    "azdo|https://a.b.visualstudio.com/P/_git/ContosoCore"
+    "unknown|https://evil.example/x@dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|https://evil.example#@dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|https://evil.example?@dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|https://evil.example\\@dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|https://contoso.visualstudio.com\\@evil.example/P/_git/ContosoCore"
+    "unknown|https://EVIL.example#@DEV.AZURE.COM/contoso/P/_git/ContosoCore"
+    "unknown|https://a@b@dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|ssh://contoso.visualstudio.com?@evil.example/P/_git/ContosoCore"
+    "unknown|ssh://contoso.visualstudio.com\\@evil.example/P/_git/ContosoCore"
+    "unknown|ssh://evil.example%2F@ssh.dev.azure.com/v3/contoso/P/ContosoCore"
+    "unknown|[x@ssh.dev.azure.com:v3/contoso/P/ContosoCore@evil.example]:foo"
+    "unknown|file://dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|evil::https://dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|git@evil.example:p/https://dev.azure.com/contoso/P/_git/ContosoCore"
+    "unknown|https://contoso.visualstudio.com.evil.example/P/_git/ContosoCore"
+    "unknown|https://CONTOSO.VISUALSTUDIO.COM.evil.example/P/_git/ContosoCore"
+    "unknown|evil/x@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|evil?x@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|evil#x@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|evil\\x@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|a@b@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|ssh://git@ssh.dev.azure.com:evil/v3/contoso/P/ContosoCore"
+    "unknown|https://dev.azure.com_evil/contoso/P/_git/ContosoCore"
+    "unknown|https:///contoso/P/_git/ContosoCore"
+    "unknown|dev.azure.com::contoso/P/_git/ContosoCore"
     "unknown|github.com:x://evil.example/TimZander/claude.git"
-    "unknown|https://dev.azure.com%2Eevil.example/bgvone/P/_git/BgvCore"
-    "unknown|me%40corp@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/bgvone/P/BgvCore"
-    "unknown|FILE://dev.azure.com/bgvone/P/_git/BgvCore"
+    "unknown|https://dev.azure.com%2Eevil.example/contoso/P/_git/ContosoCore"
+    "unknown|me%40corp@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "unknown|ssh://me%40corp@ssh.dev.azure.com/v3/contoso/P/ContosoCore"
+    "unknown|FILE://dev.azure.com/contoso/P/_git/ContosoCore"
     "unknown|https://evil-github.com/TimZander/claude.git"
     "unknown|https://github.com.evil.example/TimZander/claude.git"
     "unknown|https://github.comx/TimZander/claude.git"
@@ -1372,7 +1372,7 @@ done
 # token. Each entry is `<origin>|<arguments>|<the error it reaches>`.
 redact_pr_id=5
 redacted_errors=(
-    "https://user:s3cret-token@evil.example#@dev.azure.com/bgvone/P/_git/BgvCore|pr $redact_pr_id|is not a GitHub or Azure DevOps remote this script accepts"
+    "https://user:s3cret-token@evil.example#@dev.azure.com/contoso/P/_git/ContosoCore|pr $redact_pr_id|is not a GitHub or Azure DevOps remote this script accepts"
     "https://user:s3cret-token@github.com/TimZander/claude.git|https://github.com/other/repo/pull/$redact_pr_id|PR URL names a different repository than origin"
     "https://s3cret-token@github.com/onlyowner|pr $redact_pr_id|Could not derive owner/repo from the origin remote"
     "https://s3cret-token@dev.azure.com/|pr $redact_pr_id|Could not derive an Azure DevOps organization URL"
@@ -1415,7 +1415,7 @@ work_item_id=7775
 crafted_wi_repo="$TEST_TMPDIR/crafted-origin-work-item"
 setup_repo "$crafted_wi_repo" "https://dev.azure.com/attacker.example#/x.visualstudio.com/_git/r" || exit 1
 # Act
-out=$(run_in "$crafted_wi_repo" --args "https://dev.azure.com/bgvone/P/_workitems/edit/$work_item_id")
+out=$(run_in "$crafted_wi_repo" --args "https://dev.azure.com/contoso/P/_workitems/edit/$work_item_id")
 # Assert
 assert_ran "$out" "crafted origin + work-item URL still runs"
 assert_no_line "WORKITEM_ID=$work_item_id" "$out" "crafted origin: the work item is not published"
@@ -1448,29 +1448,29 @@ assert_line "REFERENCE_UNCHECKED=false" "$out" "a local issue URL is not reporte
 # is cased as the remote writes it. An http(s) userinfo may be percent-encoded
 # (Git Credential Manager writes one); the repository name is read without a
 # query or fragment and with its %XX escapes decoded; and the last entry's
-# differs in case from the one az reports (BgvCore). None may refuse the PR.
+# differs in case from the one az reports (ContosoCore). None may refuse the PR.
 legit_remotes=(
-    "https://dev.azure.com/bgvone|https://bgvone@dev.azure.com/bgvone/BGV%20Development/_git/BgvCore"
-    "https://dev.azure.com/bgvone|https://x.visualstudio.com@dev.azure.com/bgvone/P/_git/BgvCore"
-    "https://dev.azure.com/bgvone|https://DEV.AZURE.COM/bgvone/P/_git/BgvCore"
-    "https://dev.azure.com/BGVONE|https://dev.azure.com/BGVONE/P/_git/BgvCore"
-    "https://dev.azure.com/bgvone|https://dev.azure.com:443/bgvone/P/_git/BgvCore"
-    "https://dev.azure.com/bgvone|git@ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "https://dev.azure.com/bgvone|ssh://git@ssh.dev.azure.com:22/v3/bgvone/P/BgvCore"
-    "https://dev.azure.com/bgvone|git@vs-ssh.visualstudio.com:v3/bgvone/P/BgvCore"
-    "https://dev.azure.com/bgvone|ssh://bgvone@vs-ssh.visualstudio.com:22/v3/bgvone/P/BgvCore"
-    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/BGV/_git/BgvCore"
-    "https://bgvone.visualstudio.com|https://bgvone.visualstudio.com/DefaultCollection/BGV/_git/BgvCore"
-    "https://bgvone.visualstudio.com|https://u@bgvone.visualstudio.com/BGV/_git/BgvCore"
-    "https://BGVONE.visualstudio.com|https://BGVONE.VisualStudio.com/BGV/_git/BgvCore"
-    "https://dev.azure.com/bgvone|https://me%40corp.com@dev.azure.com/bgvone/P/_git/BgvCore"
-    "https://bgvone.visualstudio.com|https://me%40corp.com:p%2Fw@bgvone.visualstudio.com/P/_git/BgvCore"
-    "https://dev.azure.com/bgvone|ssh.dev.azure.com:v3/bgvone/P/BgvCore"
-    "https://dev.azure.com/bgvone|https://dev.azure.com:/bgvone/P/_git/BgvCore"
-    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore?x=y"
-    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/BgvCore#frag"
-    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/Bgv%43ore"
-    "https://dev.azure.com/bgvone|https://dev.azure.com/bgvone/P/_git/bgvcore"
+    "https://dev.azure.com/contoso|https://contoso@dev.azure.com/contoso/Contoso%20Development/_git/ContosoCore"
+    "https://dev.azure.com/contoso|https://x.visualstudio.com@dev.azure.com/contoso/P/_git/ContosoCore"
+    "https://dev.azure.com/contoso|https://DEV.AZURE.COM/contoso/P/_git/ContosoCore"
+    "https://dev.azure.com/CONTOSO|https://dev.azure.com/CONTOSO/P/_git/ContosoCore"
+    "https://dev.azure.com/contoso|https://dev.azure.com:443/contoso/P/_git/ContosoCore"
+    "https://dev.azure.com/contoso|git@ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "https://dev.azure.com/contoso|ssh://git@ssh.dev.azure.com:22/v3/contoso/P/ContosoCore"
+    "https://dev.azure.com/contoso|git@vs-ssh.visualstudio.com:v3/contoso/P/ContosoCore"
+    "https://dev.azure.com/contoso|ssh://contoso@vs-ssh.visualstudio.com:22/v3/contoso/P/ContosoCore"
+    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/Proj/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/DefaultCollection/Proj/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://u@contoso.visualstudio.com/Proj/_git/ContosoCore"
+    "https://CONTOSO.visualstudio.com|https://CONTOSO.VisualStudio.com/Proj/_git/ContosoCore"
+    "https://dev.azure.com/contoso|https://me%40corp.com@dev.azure.com/contoso/P/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://me%40corp.com:p%2Fw@contoso.visualstudio.com/P/_git/ContosoCore"
+    "https://dev.azure.com/contoso|ssh.dev.azure.com:v3/contoso/P/ContosoCore"
+    "https://dev.azure.com/contoso|https://dev.azure.com:/contoso/P/_git/ContosoCore"
+    "https://dev.azure.com/contoso|https://dev.azure.com/contoso/P/_git/ContosoCore?x=y"
+    "https://dev.azure.com/contoso|https://dev.azure.com/contoso/P/_git/ContosoCore#frag"
+    "https://dev.azure.com/contoso|https://dev.azure.com/contoso/P/_git/Contoso%43ore"
+    "https://dev.azure.com/contoso|https://dev.azure.com/contoso/P/_git/contosocore"
 )
 exit_ok=0
 legit_pr_id=4506
@@ -1596,12 +1596,12 @@ assert_line "REFERENCE_REFUSED=true" "$foreign_out" "a foreign URL with '@' in i
 # Reference locality reads the same parser. A host's case does not matter; a
 # lookalike that only mentions the real host, or a URL whose host clients read
 # differently, is someone else's.
-# Arrange: ADO_REPO's origin is https://dev.azure.com/bgvone/..., GH_REPO's is
+# Arrange: ADO_REPO's origin is https://dev.azure.com/contoso/..., GH_REPO's is
 # https://github.com/TimZander/claude.git.
 work_item_id=7775
 issue_id=42
 # Act
-out=$(run_in "$ADO_REPO" --args "https://DEV.AZURE.COM/bgvone/P/_workitems/edit/$work_item_id")
+out=$(run_in "$ADO_REPO" --args "https://DEV.AZURE.COM/contoso/P/_workitems/edit/$work_item_id")
 # Assert
 assert_line "WORKITEM_ID=$work_item_id" "$out" "an upper-case ADO host is still local"
 
@@ -1611,10 +1611,10 @@ out=$(run_in "$GH_REPO" --args "https://WWW.GITHUB.COM/TimZander/claude/issues/$
 assert_line "WORKITEM_ID=$issue_id" "$out" "an upper-case GitHub host is still local"
 
 foreign_ado_refs=(
-    "https://evil.example/dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
-    "https://evil.example#@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
-    "https://evil.example?@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
-    "https://evil.example\\@dev.azure.com/bgvone/P/_workitems/edit/$work_item_id"
+    "https://evil.example/dev.azure.com/contoso/P/_workitems/edit/$work_item_id"
+    "https://evil.example#@dev.azure.com/contoso/P/_workitems/edit/$work_item_id"
+    "https://evil.example?@dev.azure.com/contoso/P/_workitems/edit/$work_item_id"
+    "https://evil.example\\@dev.azure.com/contoso/P/_workitems/edit/$work_item_id"
 )
 for ref in "${foreign_ado_refs[@]}"; do
     # Act

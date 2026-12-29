@@ -37,12 +37,12 @@ The command pre-approves no shell command and no write. It pre-approves only Rea
 What that means in use:
 
 - `gh` and `az` commands follow your own permission settings. Reads you have allowed (such as `gh issue view`) run without asking; the rest ask.
-- The iteration lookup runs `az devops invoke --org ...`, which asks under many settings. If you decline, the command asks you which iteration to use.
+- The iteration lookup runs `az devops invoke --org ...`, which may ask, depending on your settings. It uses only a `dev.azure.com` or `visualstudio.com` address without checking with you first. If you decline, the command asks you which iteration to use.
 - Every write is shown and confirmed in the chat first: descriptions, child items, split notes and audit comments in full, links as blocked/blocking pairs. The write itself (`gh issue edit`/`comment`/`create`, or the ADO `*_write` tools) then asks again unless you allowed it, so expect about two prompts per description written. GitHub links add a `gh api graphql` read and a write, and each asks. Denying a prompt skips just that write: one item's description, or one link.
 
 ## Multi-feature story detection
 
-When a story names several independently-shippable features (e.g., "Add day-use parking, parking restrictions, and parking override"), the skill proposes splitting it into child stories before any implementation work begins. Signals include "and"/comma-linked distinct feature nouns in the title, acceptance criteria that cluster into independent groups, and multiple distinct user-facing deliverables. Each feature should ship as its own story and pull request, because one large PR is harder to review and to revert.
+When a story names several independently-shippable features (e.g., "Add CSV export, scheduled exports, and export templates"), the skill proposes splitting it into child stories before any implementation work begins. Signals include "and"/comma-linked distinct feature nouns in the title, acceptance criteria that cluster into independent groups, and multiple distinct user-facing deliverables. Each feature should ship as its own story and pull request, because one large PR is harder to review and to revert.
 
 On approval, the skill creates the children (GitHub: `gh issue create` + `addBlockedBy` linking; ADO: `wit_work_item_write` with `add_child`, which creates and parent-links the children in one call), annotates the parent with pointers to the children, and optionally queues the new children through the same improvement flow in the current session.
 

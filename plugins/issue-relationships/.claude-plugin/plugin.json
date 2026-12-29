@@ -1,0 +1,7 @@
+{
+  "name": "issue-relationships",
+  "description": "Read, add or remove GitHub issue relationships (Blocked by / Blocking) with gh api graphql. Use when linking issues as dependencies, checking what blocks an issue, or recording the order of a set of issues.",
+  "author": {
+    "name": "Tim Zander"
+  }
+}

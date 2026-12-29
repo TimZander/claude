@@ -96,9 +96,37 @@ Chk ($null -ne $script:Backup -and $script:Backup.Trim() -ceq $old5) "the previo
 $mergedAt = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'Merged team settings into *' })
 $firstRemovedAt = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'removed withdrawn team grant: *' })
 Chk ($mergedAt -ge 0 -and $firstRemovedAt -gt $mergedAt) "removals are reported after the write"
-Chk (@($script:Output | Where-Object { $_ -like '*Bash(git log `*)*' }).Count -eq 1) "the keep-it hint is printed once"
+$KeepHint = 'To keep a grant as your own rule, re-add it as an exact command, e.g. Bash(git log --oneline -20). A trailing * would also allow flags that write files, such as --output, and an allow rule skips the auto-mode classifier.'
+Chk (@($script:Output | Where-Object { $_ -ceq $KeepHint }).Count -eq 1) "the keep-it hint is printed once"
 $raw5b = Invoke-Sync $raw5
 Chk ($raw5b.Trim() -ceq $raw5.Trim() -and (Get-Removed).Count -eq 0 -and $null -eq $script:Backup) "old-grant file re-syncs idempotently: nothing removed, no backup"
+
+# 5c. A file synced before the ask rules were withdrawn loses exactly those, in
+#     the same run as the old allow entries, and keeps every other ask rule.
+$raw5c = Invoke-Sync '{ "permissions": { "allow": ["Bash(git log:*)"], "ask": ["Bash(git *--no-index*)", "Bash(git *push *--force*)", "Bash(mine *)"] } }'
+$b5c = $raw5c | ConvertFrom-Json
+$ask5c = @($b5c.permissions.ask)
+Chk ($script:Complete -eq $true -and $ask5c.Count -eq ($TeamAskCount + 1) -and $ask5c -ccontains 'Bash(mine *)') "the withdrawn ask rule goes; team and personal ask rules stay"
+Chk ($raw5c -match $EmptyAllow) "the old allow entry goes in the same run"
+Chk (@($script:Output | Where-Object { $_ -ceq $KeepHint }).Count -eq 1) "the keep-it hint is printed when allow and ask entries go together"
+
+# 5d. The committed list removes every withdrawn ask rule and nothing else, reports
+#     them in file order after the write, and re-syncs without churn.
+$list5d = Get-Content -LiteralPath $WithdrawnSource -Raw | ConvertFrom-Json
+$user5d = [PSCustomObject]@{ permissions = [PSCustomObject]@{
+    allow = @($list5d.ask[0]); ask = @($list5d.ask) + @($TeamFile.permissions.ask) + @('Bash(mine *)') } }
+$raw5d = Invoke-Sync ($user5d | ConvertTo-Json -Depth 10)
+$b5d = $raw5d | ConvertFrom-Json
+$askLines5d = @($script:Output | Where-Object { $_ -like 'removed withdrawn team ask rule: *' } | ForEach-Object { $_.Substring(33) })
+Chk ((@($b5d.permissions.ask) -join '|') -ceq ((@($TeamFile.permissions.ask) + 'Bash(mine *)') -join '|')) "every withdrawn ask rule goes; team and personal rules stay"
+Chk (@($b5d.permissions.allow).Count -eq 1 -and $b5d.permissions.allow[0] -ceq $list5d.ask[0]) "an allow entry with a withdrawn ask rule's text is kept"
+Chk (($askLines5d -join '|') -ceq (@($list5d.ask) -join '|')) "every removed ask rule is reported, in file order"
+$mergedAt5d = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'Merged team settings into *' })
+$firstAsk5d = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'removed withdrawn team ask rule: *' })
+Chk ($mergedAt5d -ge 0 -and $firstAsk5d -gt $mergedAt5d) "ask removals are reported after the write"
+Chk (@($script:Output | Where-Object { $_ -ceq $KeepHint }).Count -eq 0) "a removed ask rule alone prints no hint about allow entries"
+$raw5e = Invoke-Sync $raw5d
+Chk ($raw5e.Trim() -ceq $raw5d.Trim() -and $null -eq $script:Backup) "a second sync after ask removals changes nothing"
 
 # 6. A missing or malformed withdrawn list never blocks the merge: the ask rules
 #    still arrive, nothing is removed, and the sync reports incomplete.

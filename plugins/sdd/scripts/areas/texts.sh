@@ -19,6 +19,12 @@ for t in '**I. Questions the code would answer by accident.**' '1. **New state i
 done
 pass "spec-review keeps pass I's questions, severity and report line"
 
+# /sdd:spec-review pre-approves no git command (0.5.15): a grant for git log, diff or show also
+# covers flags that write files or read outside the repository.
+grep -q '^allowed-tools:' "$SR" || fail "spec-review has no allowed-tools line"
+grep '^allowed-tools:' "$SR" | grep -q 'Bash(git' && fail "spec-review pre-approves a git command again"
+pass "spec-review pre-approves no git command"
+
 # The UAT rule (0.4.5): the flow keeps its four parts.
 WF="$SCRIPT_DIR/../template/.claude/sdd-workflow.md"
 for t in '**A UAT costs the owner as little time and attention as possible.**' '**One action sets it up:**' \

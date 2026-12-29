@@ -1,7 +1,6 @@
 # Sets the Azure DevOps CLI's default organization when none is set, so the
-# team's az commands can run with `--detect false` and no --org. The team
-# settings make every `az ... --org` ask (POLICY_ASK in
-# standards/validate-settings.py). Dot-sourced by setup-env.ps1 and by
+# team's az commands can run with `--detect false` and no --org, which contacts
+# no other host. Dot-sourced by setup-env.ps1 and by
 # scripts/test-set-azdevopsdefaultorg.ps1. The bash twin is
 # scripts/set-az-default-org.sh; keep the two in step.
 #

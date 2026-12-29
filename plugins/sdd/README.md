@@ -400,7 +400,7 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
-## Upgrading to 0.5.15
+## Upgrading to 0.5.16
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
 It updates `.claude/sdd-workflow.md` and `.claude/sdd-version`. What changes:
@@ -411,6 +411,13 @@ It updates `.claude/sdd-workflow.md` and `.claude/sdd-version`. What changes:
   the files that decide what runs, not the commit
   ([above](#installing-the-pinned-openspec-cli)). Anything else is still a person's decision.
 - The session hook's line about a missing install names `/sdd:setup`. The hook still only reports.
+
+## Upgrading to 0.5.15
+
+Update the plugin (`/plugin update sdd`). Only the `/sdd:spec-review` skill changes, so nothing in
+a repository does; `/sdd:init` only records the version. The skill no longer pre-approves `git log`, `git diff` and `git show`,
+because such a grant also covers flags that write files (`--output`) or read outside the
+repository (`--no-index`). Your own permission settings now decide.
 
 ## Upgrading to 0.5.14
 

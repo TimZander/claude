@@ -45,42 +45,42 @@ https://github.com/TimZander/claude.git|SOURCE=github
 git@github.com:TimZander/claude.git|SOURCE=github
 ssh://git@ssh.github.com:443/TimZander/claude.git|SOURCE=github
 HTTPS://GitHub.COM/TimZander/claude|SOURCE=github
-https://dev.azure.com/bgvone/BGV%20Development/_git/Web|SOURCE=ado;ORG=bgvone;PROJECT=BGV Development
-https://bgvone@dev.azure.com/bgvone/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://user:p%40ss@word@dev.azure.com/bgvone/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://dev.azure.com:443/bgvone/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://dev.azure.com/bgvone/_git/SameName|SOURCE=ado;ORG=bgvone;PROJECT=SameName
-https://dev.azure.com/bgvone/_git/SameName.git|SOURCE=ado;ORG=bgvone;PROJECT=SameName
-https://Dev.Azure.com/bgvone/Proj/_git/Repo/|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://dev.azure.com/bgvone/Proj/_git/Repo///|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://dev.azure.com/bgvone/Proj/_git/Repo?path=/x#frag|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://dev.azure.com/bgvone/Proj/_GIT/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-git@ssh.dev.azure.com:v3/bgvone/BGV%20Development/Web|SOURCE=ado;ORG=bgvone;PROJECT=BGV Development
-ssh://git@ssh.dev.azure.com/v3/bgvone/Proj/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-ssh://git@ssh.dev.azure.com:22/v3/bgvone/Proj/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-bgvone@vs-ssh.visualstudio.com:v3/bgvone/Proj/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-ssh://bgvone@vs-ssh.visualstudio.com:22/v3/bgvone/Proj/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://bgvone.visualstudio.com/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://bgvone.visualstudio.com:443/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://bgvone.visualstudio.com/DefaultCollection/Proj/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://bgvone.visualstudio.com/DEFAULTCOLLECTION/Proj/_GIT/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Proj
-https://bgvone.visualstudio.com/DefaultCollection/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Repo
-https://user@bgvone.visualstudio.com/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=Repo
+https://dev.azure.com/contoso/Contoso%20Development/_git/Web|SOURCE=ado;ORG=contoso;PROJECT=Contoso Development
+https://contoso@dev.azure.com/contoso/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://user:p%40ss@word@dev.azure.com/contoso/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://dev.azure.com:443/contoso/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://dev.azure.com/contoso/_git/SameName|SOURCE=ado;ORG=contoso;PROJECT=SameName
+https://dev.azure.com/contoso/_git/SameName.git|SOURCE=ado;ORG=contoso;PROJECT=SameName
+https://Dev.Azure.com/contoso/Proj/_git/Repo/|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://dev.azure.com/contoso/Proj/_git/Repo///|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://dev.azure.com/contoso/Proj/_git/Repo?path=/x#frag|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://dev.azure.com/contoso/Proj/_GIT/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+git@ssh.dev.azure.com:v3/contoso/Contoso%20Development/Web|SOURCE=ado;ORG=contoso;PROJECT=Contoso Development
+ssh://git@ssh.dev.azure.com/v3/contoso/Proj/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+ssh://git@ssh.dev.azure.com:22/v3/contoso/Proj/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+contoso@vs-ssh.visualstudio.com:v3/contoso/Proj/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+ssh://contoso@vs-ssh.visualstudio.com:22/v3/contoso/Proj/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://contoso.visualstudio.com/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://contoso.visualstudio.com:443/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://contoso.visualstudio.com/DefaultCollection/Proj/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://contoso.visualstudio.com/DEFAULTCOLLECTION/Proj/_GIT/Repo|SOURCE=ado;ORG=contoso;PROJECT=Proj
+https://contoso.visualstudio.com/DefaultCollection/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Repo
+https://user@contoso.visualstudio.com/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=Repo
 https://dev.azure.com/|SOURCE=ado;ORG=;PROJECT=
-https://dev.azure.com/bgvone|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/Proj|SOURCE=ado;ORG=bgvone;PROJECT=
-git@ssh.dev.azure.com:v3/bgvone|SOURCE=ado;ORG=bgvone;PROJECT=
-git@ssh.dev.azure.com:v3/bgvone/Proj|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/Bad%0AName/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
+https://dev.azure.com/contoso|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/Proj|SOURCE=ado;ORG=contoso;PROJECT=
+git@ssh.dev.azure.com:v3/contoso|SOURCE=ado;ORG=contoso;PROJECT=
+git@ssh.dev.azure.com:v3/contoso/Proj|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/Bad%0AName/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
 https://dev.azure.com/Bad%0AOrg/Proj/_git/Repo|SOURCE=ado;ORG=;PROJECT=Proj
-git@ssh.dev.azure.com:v3/bgvone/Bad%0DName/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/_git/Bad%09Name|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/100%/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/p%zz/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/p%00x/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/a\b/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/a%24b/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
-https://dev.azure.com/bgvone/a%5Bb/_git/Repo|SOURCE=ado;ORG=bgvone;PROJECT=
+git@ssh.dev.azure.com:v3/contoso/Bad%0DName/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/_git/Bad%09Name|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/100%/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/p%zz/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/p%00x/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/a\b/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/a%24b/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
+https://dev.azure.com/contoso/a%5Bb/_git/Repo|SOURCE=ado;ORG=contoso;PROJECT=
 https://github.example.com/org/repo.git|SOURCE=other
 https://bitbucket.org/org/repo.git|SOURCE=other
 https://github.com.evil.example/org/repo|SOURCE=other
@@ -111,9 +111,9 @@ pass "a URL with a newline or CR is classified as other"
 secret="s3cr3t-token"
 user="someone-secret-user"
 # Act / Assert
-for url in "https://$user:$secret@dev.azure.com/bgvone/Proj/_git/Repo" \
-           "ssh://$user:$secret@ssh.dev.azure.com/v3/bgvone/Proj/Repo" \
-           "$user@ssh.dev.azure.com:v3/bgvone/Proj/Repo" \
+for url in "https://$user:$secret@dev.azure.com/contoso/Proj/_git/Repo" \
+           "ssh://$user:$secret@ssh.dev.azure.com/v3/contoso/Proj/Repo" \
+           "$user@ssh.dev.azure.com:v3/contoso/Proj/Repo" \
            "https://$user:$secret@bitbucket.org/o/r.git"; do
     out="$(bash "$SUT" "$url" 2>&1)"
     grep -qF -- "$secret" <<<"$out" && fail "the token in the URL was printed"
@@ -152,8 +152,8 @@ pass "a directory that is not a repository reports SOURCE=none"
 # Arrange
 repo="$TMP_ROOT/with-origin"
 git init -q "$repo"
-( cd "$repo" && git remote add origin "https://dev.azure.com/bgvone/Proj/_git/Repo" )
-expected="SOURCE=ado${nl}ORG=bgvone${nl}PROJECT=Proj"
+( cd "$repo" && git remote add origin "https://dev.azure.com/contoso/Proj/_git/Repo" )
+expected="SOURCE=ado${nl}ORG=contoso${nl}PROJECT=Proj"
 # Act
 out="$( cd "$repo" && bash "$SUT" )"
 # Assert

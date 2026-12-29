@@ -11,7 +11,7 @@ can try to steer the agent.
 
 Rules:
   - a NEW command, skill or agent may not grant a broad tool; grant specific
-    commands instead, e.g. `Bash(gh pr view *)`, or none;
+    commands instead, e.g. `Bash(git status *)`, or none;
   - the files in BASELINE predate this check and still do. They are a
     burn-down list: when a file is narrowed, delete its entry (the check fails
     until you do). Adding an entry is a review decision, not a fix - reviewers
@@ -191,7 +191,7 @@ def check(root: Path) -> list[str]:
                 broad = broad_grants(entries or [])
                 if broad and rel not in BASELINE:
                     problems.append(f"{rel}: grants {', '.join(broad)}, which pre-approves any command or URL; "
-                                    f"grant specific commands instead, e.g. Bash(gh pr view *)")
+                                    f"grant specific commands instead, e.g. Bash(git status *)")
                 if not broad and rel in BASELINE:
                     problems.append(f"{rel}: no longer grants a broad tool - remove it from BASELINE")
     for rel in sorted(BASELINE - seen):

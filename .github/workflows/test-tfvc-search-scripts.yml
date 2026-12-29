@@ -1,0 +1,34 @@
+name: test-tfvc-search-scripts
+
+# The tests need no network and no Azure CLI. Windows is in the matrix because output encoding,
+# line endings and stopping a hung `az` work differently there; Python 3.9 is the oldest supported.
+on:
+  pull_request:
+    paths:
+      - "plugins/tfvc-search/**"
+      - ".github/workflows/test-tfvc-search-scripts.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tfvc-search-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.9" } # not offered on newer Ubuntu
+          - { os: ubuntu-latest, python: "3.x" }
+          - { os: macos-latest, python: "3.x" }
+          - { os: windows-latest, python: "3.x" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python plugins/tfvc-search/scripts/test_tfvc-search.py

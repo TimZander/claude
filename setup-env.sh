@@ -127,7 +127,7 @@ echo ""
 echo "=== Team Settings ==="
 
 SETTINGS_FAILED=0
-# The merge and the removal of withdrawn grants live in their own script so
+# The merge and the removal of withdrawn rules live in their own script so
 # they can be tested in isolation (scripts/test_sync-settings.sh). An
 # incomplete sync (no Python, a failed merge, an unreadable withdrawn list) is
 # reported there; carry on and fail at the end.
