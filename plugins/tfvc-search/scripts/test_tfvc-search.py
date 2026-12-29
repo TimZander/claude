@@ -30,6 +30,15 @@ def _load_module():
 tfvc = _load_module()
 
 
+def setUpModule():
+    # Keep every test away from the developer's real cache.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    patcher = mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": folder.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def _fake_token_subprocess():
     result = mock.Mock()
     result.stdout = "FAKE_TOKEN\n"
@@ -1013,6 +1022,118 @@ class GrepProgressTests(unittest.TestCase):
             tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "x", "--workers", "0"])
         # Assert
         self.assertIn("must be from 1 to 32", err.getvalue())
+
+
+class CacheTests(unittest.TestCase):
+    PATH = "$/S/a.sql"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name) / "cache"
+        patcher = mock.patch.dict(os.environ, {"TFVC_SEARCH_CACHE_DIR": str(self.folder)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _grep(self, version, content, *flags, org="o"):
+        """Run grep over one file. Returns stdout, stderr and the number of downloads."""
+        items = [{"path": self.PATH, "isFolder": False, "version": version}]
+        with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
+             mock.patch.object(tfvc, "tfvc_item_content", return_value=content) as download, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            tfvc.main(["grep", "--org", org, "--project", "p", "--scope", "$/S", "--pattern", "hit", *flags])
+        return out.getvalue(), err.getvalue(), download.call_count
+
+    def test_grep_unchanged_file_is_not_downloaded_again(self):
+        # Arrange
+        version = 5
+        first, _, _ = self._grep(version, "hit one")
+        # Act
+        out, err, downloads = self._grep(version, "not used")
+        # Assert
+        self.assertEqual(downloads, 0)
+        self.assertEqual(out, first)
+        self.assertIn("1 unchanged in the cache", err)
+
+    def test_grep_changed_file_is_downloaded_and_replaces_entry(self):
+        # Arrange
+        old_version, new_version = 5, 6
+        self._grep(old_version, "hit old")
+        # Act
+        out, _, downloads = self._grep(new_version, "hit new")
+        _, _, downloads_after = self._grep(new_version, "not used")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit new", out)
+        self.assertEqual(downloads_after, 0)
+
+    def test_grep_same_path_in_other_org_is_not_reused(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit one", org="first")
+        # Act
+        out, _, downloads = self._grep(version, "hit two", org="second")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit two", out)
+
+    def test_grep_failed_download_is_not_cached(self):
+        # Arrange
+        version = 5
+        self._grep(version, None)
+        # Act
+        out, _, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit", out)
+
+    def test_grep_item_without_version_is_not_cached(self):
+        # Arrange
+        self._grep(None, "hit")
+        # Act
+        _, _, downloads = self._grep(None, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+
+    def test_grep_no_cache_flag_neither_reads_nor_writes(self):
+        # Arrange
+        version = 5
+        # Act
+        self._grep(version, "hit", "--no-cache")
+        # Assert
+        self.assertFalse(self.folder.exists())
+
+    def test_grep_corrupt_cache_warns_and_still_searches(self):
+        # Arrange
+        version = 5
+        self.folder.mkdir()
+        (self.folder / tfvc.ContentCache.FILE_NAME).write_bytes(b"not a database" * 100)
+        # Act
+        out, err, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertEqual(downloads, 1)
+        self.assertIn("hit", out)
+        self.assertIn("file cache is off", err)
+
+    def test_clear_cache_deletes_entries(self):
+        # Arrange
+        version = 5
+        self._grep(version, "hit")
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["clear-cache"])
+        _, _, downloads = self._grep(version, "hit")
+        # Assert
+        self.assertIn("Cleared", out.getvalue())
+        self.assertEqual(downloads, 1)
+
+    def test_clear_cache_without_cache_succeeds(self):
+        # Act
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tfvc.main(["clear-cache"])
+        # Assert
+        self.assertIn("Cleared 0.0 MB", out.getvalue())
 
 
 class OutputEncodingTests(unittest.TestCase):
