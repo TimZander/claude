@@ -63,22 +63,27 @@ unset SDD_ARCHIVE_EXIT_BASE
 # With 100 added, the script's own statuses (0 to 2) can't be taken for node's. It also tells
 # sdd-azure-pr.mjs that it is run, not imported.
 export SDD_AZURE_PR_EXIT_BASE=100
-# A signal is noted in this file too, which sdd-azure-pr.mjs reads before and after each program it
-# runs: node misses one that arrives while it starts, and on Windows `kill` can't send it an INT.
-SDD_AZURE_PR_STOP_FILE=""
-if stop_file="$(mktemp 2>/dev/null)"; then
-    trap 'rm -f "$stop_file"' EXIT
-    SDD_AZURE_PR_STOP_FILE="$stop_file"
-    [ -z "$windows" ] || SDD_AZURE_PR_STOP_FILE="$(windows_path "$stop_file")"
-fi
-export SDD_AZURE_PR_STOP_FILE
+# What node and this script tell each other, one file each, in a folder that is deleted at the end:
+#   signal  a signal that arrived. node reads it before and after each program it runs, and while
+#           it waits: it misses one that arrives while it starts, and on Windows `kill` can't
+#           send it one.
+#   sent    what the request being sent may have done, or that the PR has completed; empty when
+#           nothing came of it
+#   ref     the ref node fetches the PR's head into
+# node keeps its scratch files there too, so none are left when it is killed.
+notes="$(mktemp -d "${TMPDIR:-/tmp}/sdd-azure-pr-XXXXXX" 2>/dev/null)" && [ -d "$notes" ] \
+    || cannot_run "cannot make a temporary folder in ${TMPDIR:-/tmp}"
+trap 'rm -rf "$notes" 2>/dev/null' EXIT
+SDD_AZURE_PR_NOTES="$notes"
+[ -z "$windows" ] || SDD_AZURE_PR_NOTES="$(windows_path "$notes")"
+export SDD_AZURE_PR_NOTES
 child="" caught=""
 forward() {
     caught="$1"
-    [ -z "$stop_file" ] || echo "$1" > "$stop_file"
-    # On Windows, a `kill` with INT would only make bash lose track of node, which gets a Ctrl+C
-    # from the console itself. The other signals end node there at once.
-    if [ -n "$windows" ] && [ "$1" = INT ]; then return; fi
+    echo "$1" > "$notes/signal"
+    # On Windows, a `kill` with INT would only make bash lose track of node, and any other signal
+    # would end node at once, before it cleans up. node finds the note within a second or so.
+    [ -z "$windows" ] || return 0
     [ -z "$child" ] || kill -s "$1" "$child" 2>/dev/null
 }
 for signal in HUP INT TERM; do
@@ -98,13 +103,19 @@ done
 case "$status" in
     100|101|102) exit $((status - 100)) ;;
 esac
-# Ended from outside: over 128, or 1 where Windows itself ended it (Task Manager, taskkill).
-ended=""
-if [ "$status" -gt 128 ] || { [ -n "$windows" ] && [ "$status" -eq 1 ]; }; then ended=1; fi
-if [ "$mode" = open ] && [ -n "$ended" ]; then
-    echo "- if it was stopped while opening the PR, the PR may be open: run \`find\` before opening it again"
-fi
-if [ "$mode" = merge ] && [ -n "$ended" ]; then
-    echo "- if it was stopped while completing the PR, the PR may have merged, or still be merging: check it on Azure DevOps before running again. The verified commit may be kept in this repository, under refs/sdd/ (\`git for-each-ref refs/sdd/\`)"
-fi
+# node crashed, was killed or never started the script: the notes say how far it got.
+ref="" sent=""
+[ ! -s "$notes/ref" ] || IFS= read -r ref < "$notes/ref" || true
+[ ! -s "$notes/sent" ] || IFS= read -r sent < "$notes/sent" || true
+[ -z "$sent" ] || echo "- $sent"
+case "$ref" in
+    refs/sdd/archive-pr-*)
+        # In this script's own repository, as sdd-azure-pr.mjs does.
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CONFIG
+        if [ -z "$sent" ]; then
+            git -C "${script%/*}" update-ref -d "$ref" 2>/dev/null || echo "- cannot delete $ref: delete it with \`git update-ref -d $ref\`"
+        elif git -C "${script%/*}" rev-parse --verify -q --end-of-options "$ref" >/dev/null 2>&1; then
+            echo "- the verified commit is in $ref in this repository; delete the ref with \`git update-ref -d $ref\` once the PR is settled"
+        fi ;;
+esac
 cannot_run "node stopped with status $status before sdd-azure-pr.mjs finished"

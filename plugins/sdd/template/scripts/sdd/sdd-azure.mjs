@@ -899,9 +899,9 @@ function main(args, io) {
         continue
       }
       const value = rest[i + 1]
-      // Each option once, and never a flag taken as another's value.
+      // Each option once, and never a flag taken as another's value. A message may look like one.
       if (!['--commit', '--target', '--pr', '--policies', '--merge-policies', '--message'].includes(flag) || flag in opts
-        || value === undefined || value.startsWith('--')) {
+        || value === undefined || (flag !== '--message' && value.startsWith('--'))) {
         return usage()
       }
       opts[flag] = value
@@ -934,8 +934,8 @@ function main(args, io) {
 
 /**
  * The command line: its exit status, with bad input, a git that doesn't start or a refused
- * Node.js (exit 3) reported on io.err. io.cwd is where `remote` asks git for origin, io.root the checkout whose package.json
- * `complete-body` reads (both default to this process's).
+ * Node.js (exit 3) reported on io.err. io.cwd is where `remote` asks git for origin, io.root the
+ * checkout whose package.json `complete-body` reads (both default to this process's).
  * @param {string[]} args
  * @param {Io} [io]
  * @returns {number}

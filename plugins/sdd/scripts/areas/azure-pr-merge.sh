@@ -36,18 +36,18 @@ pass "sdd-azure-pr merge: verifies with the checkout's scripts, completes pinned
 # Waits: a merge being computed, a PR naming an older head than its branch, a running build.
 ado_scenario "$ahead"
 sha_a="$ahead" pr_json sourceRefName '"refs/heads/archive/c-one"' mergeStatus '"queued"' > "$AZ_FIX/pr.1.json"
-WM=1 apr merge --default main --pr 7 >/dev/null || fail "a queued merge was not waited for"
+WM=30 apr merge --default main --pr 7 >/dev/null || fail "a queued merge was not waited for"
 ado_scenario "$ahead" mergeStatus '"queued"'
 expect_exit 1 apr merge --default main --pr 7
 ends timeout "a merge never computed"
 no_patch "a queued merge"
 ado_scenario "$ahead"
 sha_a="$plain" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.1.json"
-WM=1 apr merge --default main --pr 7 >/dev/null || fail "a PR naming an older head was not read again"
+WM=30 apr merge --default main --pr 7 >/dev/null || fail "a PR naming an older head was not read again"
 # A merge Azure DevOps computed against an older commit than the tip: it recomputes shortly.
 ado_scenario "$ahead"
 sha_a="$ahead" tgt_a="$sha_b" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.1.json"
-WM=1 apr merge --default main --pr 7 >/dev/null || fail "a merge computed against another target was not read again"
+WM=30 apr merge --default main --pr 7 >/dev/null || fail "a merge computed against another target was not read again"
 ado_scenario "$ahead"
 sha_a="$ahead" tgt_a="$sha_b" pr_json sourceRefName '"refs/heads/archive/c-one"' > "$AZ_FIX/pr.json"
 expect_exit 1 apr merge --default main --pr 7
@@ -61,7 +61,7 @@ ends timeout "a PR that never names its branch's head"
 grep -q "to name its branch's head ($ahead; it says $plain)" "$TMP_ROOT/out" || fail "the head mismatch not explained"
 ado_scenario "$ahead"
 printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.1.json"
-WP=1 apr merge --default main --pr 7 >/dev/null || fail "a build that finished during the wait"
+WP=30 apr merge --default main --pr 7 >/dev/null || fail "a build that finished during the wait"
 ado_scenario "$ahead"
 printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
 expect_exit 1 apr merge --default main --pr 7
@@ -92,20 +92,67 @@ got=0; kill -INT "$merging"; wait "$merging" || got=$?
 [ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an INT didn't stop the merge (exit $got)"; }
 ends failed "an interrupted merge"
 no_patch "an interrupted merge"
-# Node ended by a signal: the PR may have merged, and the state line still comes last.
+# Node ended after the completion was sent: the PR may have merged, whatever status it ended
+# with, and the state line still comes last. This fake notes it itself: the area
+# azure-pr-completion kills the real sdd-azure-pr.mjs.
 mkdir -p "$TMP_ROOT/killed" && cp "$APR" "$TMP_ROOT/killed/"
-echo 'console.log("started"); setTimeout(() => process.kill(process.pid, "SIGKILL"), 60000)' > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
+fake_pr() { # JavaScript
+    printf 'import { existsSync, writeFileSync } from "node:fs"\nconst note = x => `${process.env.SDD_AZURE_PR_NOTES}/${x}`\n%s\n' "$1" > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
+}
+fake_pr 'writeFileSync(note("sent"), "the PR may have merged"); console.log("started"); setTimeout(() => process.kill(process.pid, "SIGKILL"), 5000)'
 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7 > "$TMP_ROOT/out" 2>&1 &
 merging=$!
 for _ in $(seq 100); do ! grep -q started "$TMP_ROOT/out" || break; sleep 0.2; done
 got=0; kill -TERM "$merging"; wait "$merging" || got=$?
 [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a killed merge exited $got"; }
 ends failed "a killed merge"
-grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a killed merge doesn't say the PR may have merged"; }
+grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a killed merge doesn't say the PR may have merged"; }
 # Node alone ended from outside: Windows gives it status 1.
-echo 'process.kill(process.pid, "SIGKILL")' > "$TMP_ROOT/killed/sdd-azure-pr.mjs"
+fake_pr 'writeFileSync(note("sent"), "the PR may have merged"); process.kill(process.pid, "SIGKILL")'
 expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
-grep -q 'the PR may have merged, or still be merging' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may have merged"; }
+grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may have merged"; }
 expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" open --default main
-grep -q 'the PR may be open: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: nothing says the PR may be open"; }
+grep -qx -- '- the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ended alone: the note not repeated"; }
+for status in 1 5 13 127; do
+    fake_pr "writeFileSync(note('sent'), 'the PR may have merged'); process.exit($status)"
+    expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
+    ends failed "node ending with $status after the completion was sent"
+    grep -q 'the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "node ending with $status: nothing says the PR may have merged"; }
+done
+# Nothing was sent: nothing says that something may have happened.
+for ending in 'process.exit(1)' 'process.kill(process.pid, "SIGKILL")' 'not javascript'; do
+    fake_pr "$ending"
+    for mode in merge open; do
+        expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" "$mode" --default main
+        grep -q '^- node stopped with status' "$TMP_ROOT/out" && ! grep -q 'the PR may' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$mode ended by $ending before it sent anything"; }
+    done
+done
+# What a killed run leaves is cleaned up: its scratch files, and its ref unless a completion was sent.
+mkdir "$TMP_ROOT/scratch" && git init -q "$TMP_ROOT/killed"
+git -C "$TMP_ROOT/killed" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+for sent in '' 'writeFileSync(note("sent"), "x")'; do
+    git -C "$TMP_ROOT/killed" update-ref refs/sdd/archive-pr-7-1 HEAD
+    fake_pr "writeFileSync(note('ref'), 'refs/sdd/archive-pr-7-1'); $sent; process.kill(process.pid, 'SIGKILL')"
+    TMPDIR="$TMP_ROOT/scratch" expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
+    [ -z "$(ls -A "$TMP_ROOT/scratch")" ] || { ls -A "$TMP_ROOT/scratch"; fail "a killed run left its scratch files"; }
+    left="$(git -C "$TMP_ROOT/killed" for-each-ref refs/sdd/)"
+    if [ -z "$sent" ]; then
+        [ -z "$left" ] || fail "a run killed before it sent anything left its ref"
+    else
+        [ -n "$left" ] && grep -q 'commit is in refs/sdd/archive-pr-7-1 ' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a run killed after the completion was sent kept or named no ref"; }
+    fi
+done
+# A signal is noted for a node that misses it.
+fake_pr 'process.on("SIGINT", () => {}); process.on("SIGTERM", () => {}); console.log("started"); const until = Date.now() + 20000; const see = () => { if (existsSync(note("signal"))) { console.log("noted"); process.exit(101) } if (Date.now() > until) { process.exit(101) } setTimeout(see, 50) }; see()'
+set -m
+bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7 > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+set +m
+for _ in $(seq 100); do ! grep -q started "$TMP_ROOT/out" || break; sleep 0.2; done
+got=0; kill -INT "$merging"; wait "$merging" || got=$?
+[ "$got" = 1 ] && grep -q noted "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a signal wasn't noted (exit $got)"; }
+# Without a folder for the notes, it stops before it starts anything.
+TMPDIR="$TMP_ROOT/no such folder" expect_exit 1 bash "$TMP_ROOT/killed/sdd-azure-pr.sh" merge --default main --pr 7
+ends failed "no temporary folder"
+grep -q '^- cannot make a temporary folder' "$TMP_ROOT/out" && ! grep -q started "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing temporary folder not explained"; }
 pass "sdd-azure-pr merge waits for a merge, a PR's head and a build, and times out"

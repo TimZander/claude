@@ -471,3 +471,27 @@ out="$(bash "$INIT" --repo "$rk" --no-install)"
 [ -f "$rk/scripts/sdd/session-start.sh" ] || { echo "$out"; fail "init removed a session-start.sh a repository hook runs"; }
 printf '%s\n' "$out" | grep -qF 'warning: scripts/sdd/session-start.sh kept, because a SessionStart hook in .claude/settings.json runs it' || { echo "$out"; fail "the kept session-start.sh not explained"; }
 pass "init installs the GitHub-only scripts on GitHub only, and retires session-start.sh unless a repository hook runs it"
+
+# --- sdd-init: a plugin older than the repository's files ------------------------------------
+ro="$(fresh_repo)"
+bash "$INIT" --repo "$ro" --no-install > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "init for the version check"; }
+now="$(cat "$ro/.claude/sdd-version")"
+git -C "$ro" add -A && git -C "$ro" commit -q -m sdd
+# As numbers, part by part: as text, a patch of 100 is below 16, and in the older versions below a
+# later part is higher.
+IFS=. read -r major minor patch <<< "$now"
+for newer in 99.0.0 "$major.$minor.$((patch + 1))" "$major.$minor.100" "$major.100.0"; do
+    echo "$newer" > "$ro/.claude/sdd-version" && git -C "$ro" commit -q -a -m "$newer"
+    expect_exit 1 bash "$INIT" --repo "$ro" --no-install
+    grep -q "sdd files are version $newer, newer than this plugin's $now.*--allow-older" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a newer repository ($newer) not explained"; }
+    [ "$(tail -n 1 "$TMP_ROOT/out")" = 'sdd-init: failed' ] && [ -z "$(git -C "$ro" status --porcelain)" ] || { git -C "$ro" status --porcelain; fail "a refused init changed the repository ($newer)"; }
+done
+expect_exit 0 bash "$INIT" --repo "$ro" --no-install --allow-older
+[ "$(cat "$ro/.claude/sdd-version")" = "$now" ] || fail "--allow-older didn't install this version"
+# What isn't a version, or isn't newer, doesn't stop it.
+for other in 0.0.1 "$major.$((minor - 1)).99" 'not a version' "$now"; do
+    echo "$other" > "$ro/.claude/sdd-version"
+    expect_exit 0 bash "$INIT" --repo "$ro" --no-install
+    [ "$(cat "$ro/.claude/sdd-version")" = "$now" ] || fail "init over version '$other'"
+done
+pass "init never installs older files over newer ones unless asked to"
