@@ -4,8 +4,6 @@ description: Search and read Azure DevOps TFVC content (SQL schema scripts, etc.
 allowed-tools: Bash
 user-input: required
 argument-hint: "[grep|read|ls] <args>  OR  <natural-language query>"
-model: sonnet
-context: fork
 ---
 
 You help the user investigate Azure DevOps TFVC content without cloning or mapping a workspace. TFVC is typically used in this context to store SQL schema scripts (stored procs, functions, tables, views) that sit outside a git repo — so the common task is grepping across `.sql` files by name or content.
@@ -39,29 +37,23 @@ When the user names a SQL object by schema-qualified name (e.g. `sales.GetCustom
 
 **Prerequisite:** `az login` must be done (the script uses `az account get-access-token` for ADO auth). If the script errors with "run 'az login'", tell the user to authenticate and retry.
 
-Locate the script and run the appropriate subcommand — Bash shell state does not persist between tool calls, so resolve the path in each step:
+Run the script from this copy of the plugin:
 
 ```bash
-SCRIPT=$(find ~/.claude -name tfvc-search.py -path "*/tfvc-search/*" -type f 2>/dev/null | head -1)
-[ -n "$SCRIPT" ] || { echo "tfvc-search.py not found under ~/.claude — re-install: /plugin install tfvc-search@tzander-skills" >&2; exit 1; }
-# On MSYS/Git Bash: convert the script path to a Windows path so Python can open it,
-# then block MSYS path translation for the TFVC $/... args via MSYS_NO_PATHCONV=1.
-command -v cygpath >/dev/null 2>&1 && { SCRIPT=$(cygpath -m "$SCRIPT") || exit 1; }
-MSYS_NO_PATHCONV=1 python "$SCRIPT" <subcommand> --org <ORG> --project "<PROJECT>" ...
+MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' <subcommand> --org <ORG> --project "<PROJECT>" ...
 ```
 
-**Always prefix with `MSYS_NO_PATHCONV=1` on Windows/Git Bash.** Without it, Git Bash rewrites the TFVC `$/...` path into `$<drive>:<mount>/...` before Python receives it — the script detects this mangling and errors out clearly, but prevention is cheaper than recovery. The env var is harmless on non-MSYS shells, so it's safe to always include. The `cygpath -m` call converts the POSIX script path to a native Windows path because `MSYS_NO_PATHCONV=1` on the `python` invocation blocks all arg translation — including `$SCRIPT` — so Python would otherwise receive `/c/Users/...` verbatim and fail to open the file.
+The path is filled in when this command loads. Use it as it is, and don't search for the script: old versions of the plugin stay on disk, and a search can find one of those. If the path still reads literally `${CLAUDE_PLUGIN_ROOT}`, or Python can't open the file, tell the user to reinstall with `/plugin install tfvc-search@tzander-skills`, and stop.
+
+**Always prefix with `MSYS_NO_PATHCONV=1` on Windows/Git Bash.** Without it, Git Bash rewrites the TFVC `$/...` path into `$<drive>:<mount>/...` before Python receives it — the script detects this mangling and errors out clearly, but prevention is cheaper than recovery. The env var is harmless on non-MSYS shells, so it's safe to always include.
 
 Org and project must come from the user's repo/project `CLAUDE.md` (often stored under `## SQL Database Reference` or similar), or from the user directly. Do not guess.
 
 For `changeset` and `changeset-files`, the invocation is simpler — no `--scope` or `--mirror` flags:
 
 ```bash
-SCRIPT=$(find ~/.claude -name tfvc-search.py -path "*/tfvc-search/*" -type f 2>/dev/null | head -1)
-[ -n "$SCRIPT" ] || { echo "tfvc-search.py not found under ~/.claude — re-install: /plugin install tfvc-search@tzander-skills" >&2; exit 1; }
-command -v cygpath >/dev/null 2>&1 && { SCRIPT=$(cygpath -m "$SCRIPT") || exit 1; }
-MSYS_NO_PATHCONV=1 python "$SCRIPT" changeset --org <ORG> --project "<PROJECT>" --id <ID>
-MSYS_NO_PATHCONV=1 python "$SCRIPT" changeset-files --org <ORG> --project "<PROJECT>" --id <ID>
+MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' changeset --org <ORG> --project "<PROJECT>" --id <ID>
+MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' changeset-files --org <ORG> --project "<PROJECT>" --id <ID>
 ```
 
 **ADO org-scope quirk:** The TFVC changeset REST endpoints (`/changesets/{id}` and `/changesets/{id}/changes`) are **org-scoped**, not project-scoped. Inserting the project in the URL path returns a 404. The script handles this automatically — pass `--project` for consistency but it is not used in the URL.
@@ -71,7 +63,7 @@ MSYS_NO_PATHCONV=1 python "$SCRIPT" changeset-files --org <ORG> --project "<PROJ
 TFVC paths start with `$` and often contain spaces — e.g. `$/Contoso Databases/RedGate/ContosoCustom`. In Bash:
 
 - **Always single-quote the path:** `'$/Contoso Databases/RedGate/ContosoCustom'`. Double-quoting will make the shell try to expand `$/...` as a variable.
-- **On Git Bash / MSYS, always prefix with `MSYS_NO_PATHCONV=1`** (as shown in the invocation block above). MSYS silently rewrites args that start with `/` into Windows-style paths *before* Python receives them — so `'$/Contoso Databases/...'` becomes `'$C:/Program Files/Git/Contoso Databases/...'` and the ADO API rejects it with `InvalidPathException`. The env var is harmless on non-MSYS shells. **Caveat:** `MSYS_NO_PATHCONV=1` also blocks translation of the script path itself, so always run `cygpath -m "$SCRIPT"` first (as shown in the invocation block) to convert it to a native Windows path before disabling translation.
+- **On Git Bash / MSYS, always prefix with `MSYS_NO_PATHCONV=1`** (as shown in the invocation block above). MSYS silently rewrites args that start with `/` into Windows-style paths *before* Python receives them — so `'$/Contoso Databases/...'` becomes `'$C:/Program Files/Git/Contoso Databases/...'` and the ADO API rejects it with `InvalidPathException`. The env var is harmless on non-MSYS shells.
 
 ## Local mirror (optional, much faster)
 
@@ -87,12 +79,7 @@ If both are present in CLAUDE.md, **always pass `--mirror` and `--mirror-prefix`
 Full invocation with mirror:
 
 ```bash
-SCRIPT=$(find ~/.claude -name tfvc-search.py -path "*/tfvc-search/*" -type f 2>/dev/null | head -1)
-[ -n "$SCRIPT" ] || { echo "tfvc-search.py not found under ~/.claude — re-install: /plugin install tfvc-search@tzander-skills" >&2; exit 1; }
-# On MSYS/Git Bash: convert the script path to a Windows path so Python can open it,
-# then block MSYS path translation for the TFVC $/... args via MSYS_NO_PATHCONV=1.
-command -v cygpath >/dev/null 2>&1 && { SCRIPT=$(cygpath -m "$SCRIPT") || exit 1; }
-MSYS_NO_PATHCONV=1 python "$SCRIPT" grep \
+MSYS_NO_PATHCONV=1 python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' grep \
   --org <ORG> --project "<PROJECT>" \
   --scope '<TFVC_PATH>' \
   --pattern 'ColumnX' --file-glob '*.sql' \
@@ -123,7 +110,20 @@ Then proceed with the REST call. If the user acknowledges they don't have a mirr
 - `changeset` prints one tab-separated line: `id\tauthor\tdate\tcomment`.
 - `changeset-files` prints one tab-separated line per changed item: `changeType\tpath`.
 
-On large scopes, `grep` fetches content per-file over REST, which is slow. Narrow with `--scope` (to a subfolder) and `--file-glob` (to `*.sql` or the specific kind directory) before grepping.
+Results go to stdout. `grep` also reports on stderr: the number of files it will search, a progress line every 10 seconds, retries and pauses, and a `Done:` total. Its exit code is 0 when it searched everything, 3 when some files could not be read, and 1 or 2 when it could not run or was stopped by an error. After 1 or 2, any matches already printed are only part of the results: tell the user that the search did not finish, and why.
+
+## Large searches
+
+Over REST, `grep` downloads every file in scope. With the default `--workers` that was about 70 files a second when measured, so a 20,000-file database took about 5 minutes; it is slower when Azure DevOps throttles. A long silence looks like a hang to the user, so:
+
+- **Narrow first.** Use `--scope` for the kind of object (`Tables`, `Functions`, `Views`) and `--file-glob` for names. Search a whole database only when the question needs it. When you don't know how big a scope is, count its files first with `ls --recursive ... | grep -vc '/$'`, which takes seconds. If `ls` prints an error, ignore the count.
+- **Before a search of more than about 2,000 files**, say in a short message which scope you are searching, how many files it has and roughly how long it will take.
+- **Run every command in the foreground with a Bash `timeout` of 600000**, one search at a time. Retries can make even `read` and `ls` outlast the default timeout. Don't start it in the background and wait in a `sleep` loop.
+- **Leave stderr visible.** Don't redirect it to a file or `/dev/null`, and don't pipe `2>&1` into `head`. When a pattern may match hundreds of lines, redirect stdout to a temporary file, then count the matches and show the user a sample, so that the result doesn't fill the conversation.
+- **If it stops because the search is over `--max-files`**, split it by subfolder and run the parts one after another. If one folder is over the limit by itself, split it with several `--file-glob` values that together cover every name, for example `'dbo.[a-m]*'`, `'dbo.[!a-m]*'` and one for each other schema. Don't raise the limit: the default is about what fits in the 10-minute timeout when Azure DevOps isn't throttling.
+- **If the timeout ends a search**, its results are incomplete. Say so, and split the scope.
+- **If it exits with 3**, tell the user that the results are incomplete, and how many files could not be read.
+- In your answer, say which scope you searched and how many files that was.
 
 ## Out of scope
 

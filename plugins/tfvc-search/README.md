@@ -12,7 +12,7 @@ Search and read Azure DevOps TFVC content (typically SQL schema scripts — stor
 
 - **Azure CLI (`az`)** on `PATH` — the script picks up your existing credentials via `az account get-access-token`.
 - **`az login`** completed at least once. If not, the skill will tell you.
-- **Python 3** on `PATH` — stdlib only, no external dependencies.
+- **Python 3.9 or later** on `PATH` — stdlib only, no external dependencies.
 
 ## Usage
 
@@ -24,6 +24,7 @@ python path/to/tfvc-search.py grep \
   --scope '$/Path/To/Scope' \
   --pattern 'RegexHere' \
   [--file-glob '*.sql'] \
+  [--workers 16] [--max-files 30000] \
   [--mirror /local/path --mirror-prefix '$/Matching/Tfvc/Path']
 
 python path/to/tfvc-search.py read \
@@ -69,6 +70,17 @@ If you only have a mirror for some subtrees, document just those — the skill f
 - `grep` → `path:line:text` (grep-compatible)
 - `read` → raw file content to stdout
 - `ls` → one path per line; folders get a trailing `/`
+
+Output is UTF-8. `grep` also reports on stderr: the number of files it will search, progress every 10 seconds, retries and pauses, and a total.
+
+| `grep` exit code | Meaning |
+|---|---|
+| 0 | Every file was searched (whether or not anything matched) |
+| 3 | Some files could not be read, so the results are incomplete |
+| 1 or 2 | The search could not run, or was stopped by an error. Matches already printed are incomplete |
+| 130 | Stopped with Ctrl-C |
+
+Over REST, `grep` downloads every file in scope, 16 at a time (`--workers`, 1 to 32). When measured, a 20,000-file database took about 5 minutes. A search that would download more than 30,000 files stops before it starts (`--max-files`). Throttled requests, timeouts and dropped connections are retried, and all workers pause when Azure DevOps asks for it. The search stops when 10 files in a row fail because of the server or the network.
 
 ## Path-escaping note
 
