@@ -65,6 +65,30 @@ SHIPPED_ASK = (
     "Bash(git *push * -d*)",
     "Bash(git *push *--no-verify*)",
     "Bash(git *commit *--am*)",
+    "Bash(git config list *)",
+    "Bash(git -* config list)",
+    "Bash(git -* config list *)",
+    "Bash(git -* config *--list*)",
+    "Bash(git -* config -l*)",
+    "Bash(git -* config --* -l*)",
+    "Bash(git *credential fill*)",
+    "Bash(gh auth token*)",
+    "Bash(az account get-access-token*)",
+    "Bash(git *push* -uf*)",
+    "Bash(git *push* -qf*)",
+    "Bash(git *push* -vf*)",
+    "Bash(git *push *--mi*)",
+    "Bash(git *push* --m *)",
+    "Bash(git *push *--del*)",
+    "Bash(git *push *--pru*)",
+    "Bash(git *push * :*/*)",
+    "Bash(git *push * ':*/*)",
+    "Bash(git *push * \":*/*)",
+    "Bash(git *push *--no-veri*)",
+    "Bash(git commit -n*)",
+    "Bash(git -* commit -n -*)",
+    "Bash(git -* commit -nm*)",
+    "Bash(git *commit *--no-veri*)",
 )
 
 
@@ -680,6 +704,10 @@ class RuleMatcherTests(unittest.TestCase):
             ("Bash(git log *)", "git log", True),
             ("Bash(git log *)", "git log --oneline", True),
             ("Bash(git log:*)", "git log --oneline", True),
+            ("Bash(git log:*)", "git log", True),
+            ("Bash(git log:*)", "git logs", False),
+            ("Bash(git * log *)", "git -C . log", False),
+            ("Bash(git *commit *--am*)", "git commit -m 'a\nb' --amend", True),
             ("Bash(ls *)", "lsof", False),
             ("Bash(ls*)", "lsof", True),
             ("Bash(git * main)", "git push origin main", True),
@@ -714,6 +742,26 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -d origin x", "git push origin -d x", "git push --no-verify origin main",
             "git -C . push --force", "git commit --amend", "git commit --am -m x",
             "git commit -a --amend --no-edit", "git -C . commit --amend",
+            "git push -fu origin x", "git push origin -fu", "git push -qf origin x", "git push -qfu origin x",
+            "git push -vf origin x", "git push --mirr origin", "git push --del origin x",
+            "git push --prune origin", "git push --pru origin", "git push origin :branches/12-x",
+            "git push origin :refs/heads/x", "git push --no-veri origin x", "git -C . push --no-verify",
+            "git commit --no-verify -m x", "git commit -m x --no-veri", "git commit -n -m x",
+            "git commit -nm x", "git -C . commit -n -m x", "git -C . commit --no-verify",
+            "git config list", "git config list --show-origin", "git -C . config list",
+            "git -C . config --list", "git --no-pager config --global --list", "git --no-pager config -l",
+            "git credential fill", "git -C . credential fill", "gh auth token",
+            "gh auth token --hostname github.com", "az account get-access-token",
+            "az account get-access-token --resource x",
+            "git push --m origin", "git -C . push --m origin", "git push --mi origin",
+            "git push origin ':branches/12-x'", 'git push origin ":refs/heads/x"',
+            "git -C . config --global -l", "git --no-pager config --global -l --show-origin",
+            "git -C . config list --show-origin", "git --no-pager config list",
+            "git -C . config --list --show-origin", "git -C . config -l --show-origin",
+            "git push origin -qf", "git push origin -vf", "git -C . push -qf", "git -C . push -vf",
+            "git push origin -uf", "git -C . push -uf origin x",
+            "git -C . push --mirror", "git -C . push --delete origin x", "git -C . push --prune origin",
+            "git -C . push origin :branches/x", "git -C . commit -nm x", "git --no-pager commit -n -m x",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -721,6 +769,20 @@ class CommittedAskRuleTests(unittest.TestCase):
                 prompted = self.prompts(command)
                 # Assert
                 self.assertTrue(prompted)
+
+    def test_askRules_documentedGaps_doNotPrompt(self):
+        # Arrange: the gaps that validate-settings.py records next to POLICY_ASK
+        commands = [
+            "git remote -v", "git -C . config --get remote.origin.url", "git push origin :name",
+            "git push -qd origin x", "git push -uvf origin x", "git push --de origin x",
+            "git commit -m x -n", "git commit -an -m x",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                # Act
+                prompted = self.prompts(command)
+                # Assert
+                self.assertFalse(prompted)
 
     def test_askRules_withdrawnForms_doNotPrompt(self):
         # Arrange: these have no guaranteed prompt; in auto mode they are Claude Code's to judge
@@ -749,6 +811,19 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -u origin branches/206-settings-lockdown", "git push origin HEAD:refs/heads/x",
             "git commit -m x", 'git -C /repo commit -m "Opt out" -- CLAUDE.md',
             "git diff --no-ext-diff", "git log -p --no-textconv",
+            "git push origin branches/12-full-sync", "git push -u origin branches/7-fuzzy-search",
+            "git push -q origin x", "git push -v origin x", "git push --dry-run origin x",
+            "git push --porcelain --progress origin x", "git push origin HEAD:branches/12-x",
+            "git stash push -m wip", "git commit -am x", "git commit --no-edit", "git commit -F msg.txt",
+            "git commit -m 'explain grep -n'", "git log --grep commit -n 5", "git -C . log -n 5",
+            "git -C . config --get user.email", "git config listener.port", "git credential-manager --version",
+            "git -C . config listener.port", "git -C . commit -m 'document config list'",
+            "git -C . log --grep commit -n 5", "git -C . commit --no-edit", "git -C . commit -m 'explain grep -n'",
+            "git push origin branches/12-vfs-cache", "git push origin branches/9-qfix",
+            "git push origin branches/7-ufo", "git push -qu origin branches/3-qf-x",
+            "git log --grep=push --decorate", "git log --grep=push --merges",
+            "git commit -m 'push uses --detect false'", "git stash push --message wip",
+            "git push --no-thin origin x",
         ]
         for command in commands:
             with self.subTest(command=command):

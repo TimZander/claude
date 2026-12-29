@@ -30,9 +30,9 @@ fails (exit 1) unless:
     `Write(...)`, `Read(...)`, `WebFetch(...)` and every other type fail;
   - commands in `EXACT_ONLY` appear only in their exact, argument-free form;
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
-    team policy (no force push, no amend, no `git push --no-verify`) and
-    cover some of the commands that can print credentials, plus two MCP tools
-    that write local files;
+    team policy (no force push, no amend, no --no-verify on push or commit)
+    and cover some of the commands that can print credentials, plus two MCP
+    tools that write local files;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -213,11 +213,24 @@ EXACT_ONLY = {
 # Keep this list short: the repository's CLAUDE.md says when a rule earns a place.
 # Withdrawn rules are in standards/withdrawn-allow.json.
 POLICY_ASK = {
-    # Commands that can print credentials.
+    # Commands that can print credentials. Not covered, because nearly every use is
+    # harmless: `git remote -v`, and `git -C dir config` on a remote URL, which is
+    # mostly scripts setting one.
     "Bash(git config *url*)": "remote URLs can embed credentials",
     "Bash(git config *--list*)": "revokes the removed `git config --list:*` grant (prints credentials)",
     "Bash(git config -l*)": "short form of --list",
     "Bash(git config * -l*)": "short form of --list after other options",
+    "Bash(git config list *)": "the newer spelling of --list",
+    # Two rules, because a trailing ` *` matches the bare command only when it is the
+    # rule's sole wildcard, and `list*` would match keys such as listener.port.
+    "Bash(git -* config list)": "the same after a global option (git -C dir)",
+    "Bash(git -* config list *)": "the same with arguments",
+    "Bash(git -* config *--list*)": "--list after a global option",
+    "Bash(git -* config -l*)": "-l after a global option",
+    "Bash(git -* config --* -l*)": "-l after a global option and a config option (--global)",
+    "Bash(git *credential fill*)": "prints the stored password or token",
+    "Bash(gh auth token*)": "prints the auth token",
+    "Bash(az account get-access-token*)": "prints an access token",
     "Bash(gh auth status *t*)": ("revokes the removed `gh auth status:*` grant; -t, -ht and --show-token "
                                  "print the token (also prompts for other argument forms)"),
     # Tools that write local files.
@@ -225,20 +238,37 @@ POLICY_ASK = {
     "mcp__azure-devops__wit_work_item_attachment": "same tool under the consolidated ADO MCP name",
     # Team policy: never force push, never amend (standards/CLAUDE.md). `git *push`
     # also matches global options before the subcommand (git -C dir push --force).
-    # Not covered: `git push origin :branch` deletes a ref, but a rule ending in `:*`
-    # is read as the legacy prefix suffix, so that form cannot be written as a rule.
+    # git accepts any unambiguous abbreviation of a long option, so these rules match
+    # shortened ones. Bundled flags need a space before them, so that branch names such
+    # as 12-vfs-cache don't match. Not covered: --de for --delete (it would match
+    # --decorate and --detect); rarer -f or -d bundles such as -uvf and -qd; and
+    # `git push origin :name` when the name has no slash, because a colon can't be
+    # matched before a final `*` (a trailing `:*` means ` *`).
     "Bash(git *push *--force*)": "--force, --force-with-lease, --force-if-includes",
     "Bash(git *push -f*)": "-f as the first argument",
     "Bash(git *push * -f*)": "-f after other arguments",
-    "Bash(git *push *-uf*)": "-f bundled with -u",
-    "Bash(git *push *-fu*)": "-f bundled with -u",
+    "Bash(git *push* -uf*)": "-f bundled with -u",
+    "Bash(git *push* -qf*)": "-f bundled with -q",
+    "Bash(git *push* -vf*)": "-f bundled with -v",
     "Bash(git *push *+*)": "+refspec force push, also quoted",
-    "Bash(git *push *--mirror*)": "--mirror overwrites and deletes remote refs",
-    "Bash(git *push *--delete*)": "deletes remote refs",
+    "Bash(git *push *--mi*)": "--mirror overwrites and deletes remote refs",
+    "Bash(git *push* --m *)": "--m is --mirror; `--m*` would match --merges and --message",
+    "Bash(git *push *--del*)": "--delete deletes remote refs",
+    "Bash(git *push *--pru*)": "--prune deletes remote refs",
+    "Bash(git *push * :*/*)": "an empty source (:branches/x) deletes the remote ref",
+    "Bash(git *push * ':*/*)": "the same, single-quoted",
+    'Bash(git *push * ":*/*)': "the same, double-quoted",
     "Bash(git *push -d*)": "-d deletes remote refs",
     "Bash(git *push * -d*)": "-d after other arguments",
-    "Bash(git *push *--no-verify*)": "skips the pre-push hook that blocks pushes to main",
+    "Bash(git *push *--no-veri*)": "--no-verify skips the pre-push hook that blocks pushes to main",
     "Bash(git *commit *--am*)": "--amend, also abbreviated (--am, --ame, --amen)",
+    "Bash(git *commit *--no-veri*)": "--no-verify skips the pre-commit hook",
+    # Not covered: -n after other arguments (` -n` is common in commit messages) or
+    # bundled behind another flag (-an). After a global option the rules need what
+    # follows -n, or they would match `git -C dir log --grep commit -n 5`.
+    "Bash(git commit -n*)": "short form of --no-verify",
+    "Bash(git -* commit -n -*)": "short form of --no-verify after a global option",
+    "Bash(git -* commit -nm*)": "the same, bundled with -m",
 }
 
 # Substrings that mark an MCP tool as mutating (read-only tools use
