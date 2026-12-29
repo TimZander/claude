@@ -104,6 +104,51 @@ if on_windows; then
         body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === '/c/Archive c-one'" || fail "the title was rewritten with OSTYPE=$ostype: $(cat "$AZ_FIX/create-body.json")"
     done
 fi
+# As Azure CLI's Windows installer sets it up: az.cmd in wbin, and the python.exe above it, started
+# with no shell between, so every argument arrives as it is. The Scripts folder of a virtual
+# environment stands in for the installer's.
+if on_windows && python="$(command -v python)" && "$python" -c 'import venv' 2>/dev/null; then
+    venv="$TMP_ROOT/Azure CLI (100%)"
+    msi="$venv/Scripts" cli="$venv/Lib/site-packages/azure/cli"
+    "$python" -m venv --without-pip "$(node_path "$venv")"
+    mkdir -p "$msi/wbin" "$cli"
+    printf '@echo off\r\nexit /b 9\r\n' > "$msi/wbin/az.cmd"
+    cat > "$cli/__main__.py" <<'PY'
+import json, os, shutil, sys
+args, fix = sys.argv[1:], os.environ["AZ_FIX"]
+with open(os.path.join(fix, "calls.json"), "a", encoding="utf-8") as f:
+    f.write(json.dumps([args, sys.flags.utf8_mode, os.environ.get("AZ_INSTALLER")]) + "\n")
+if args[0] == "rest":
+    shutil.copy(args[args.index("--body") + 1][1:], os.path.join(fix, "create-body.json"))
+    print('{"pullRequestId":12}')
+elif args[0] == "extension":
+    print("{}")
+else:
+    with open(os.path.join(fix, "list.json" if args[2] == "list" else "repo.json"), encoding="utf-8") as f:
+        print(f.read())
+PY
+    : > "$cli/__init__.py"
+    ado_scenario "$ahead" && echo '[]' > "$AZ_FIX/list.json"
+    title='/c/x "q" * %PATH% & @a.md é'
+    (cd "$awc" && PATH="$msi/wbin:$PATH" bash "$APR" open --default main --source archive/c-one --title "$title" --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "open with the installer's az"; }
+    grep -qx pr=12 "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "open's output with the installer's az"; }
+    TITLE="$title" MSYS2_ENV_CONV_EXCL=TITLE body_check "$(cat "$AZ_FIX/create-body.json")" "b.title === process.env.TITLE" || fail "the installer's az: $(cat "$AZ_FIX/create-body.json")"
+    git -C "$awc" config remote.origin.url 'https://dev.azure.com/example/%22My%22%20s*%20%25PATH%25/_git/@package.json'
+    (cd "$awc" && PATH="$msi/wbin:$PATH" bash "$APR" find --default main) > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "find with the installer's az"; }
+    git -C "$awc" config remote.origin.url "$ADO_URL"
+    grep -qF '"--project", "\"My\" s* %PATH%", "--repository", "@package.json"' "$AZ_FIX/calls.json" && ! grep -qv '1, "MSI"\]' "$AZ_FIX/calls.json" || { cat "$AZ_FIX/calls.json"; fail "the installer's az got other arguments"; }
+    pass "sdd-azure-pr starts the az of Azure CLI's Windows installer, with every argument as it is"
+elif on_windows; then
+    echo "skip: no python with venv, so the installer's az isn't tested"
+fi
+# An az that can't be started when the PR is to be opened: nothing was sent. (On Windows, bash
+# starts this az, so its failure is az's own.)
+if ! on_windows; then
+    mkdir "$TMP_ROOT/gone" && cp "$azbin/az" "$TMP_ROOT/gone/az"
+    ado_scenario "$ahead" && echo "rm '$TMP_ROOT/gone/az'" > "$AZ_FIX/repo.1.hook"
+    (cd "$awc" && PATH="$TMP_ROOT/gone:$PATH" bash "$APR" open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 && fail "an open without az succeeded"
+    grep -q '^- cannot run .*/gone/az' "$TMP_ROOT/out" && ! grep -q 'may have been opened' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open whose az can't be started"; }
+fi
 # Refused by Azure DevOps: no PR was opened, and nothing says one may be.
 ado_scenario "$ahead" && touch "$AZ_FIX/refuse"
 expect_exit 1 apr open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md"

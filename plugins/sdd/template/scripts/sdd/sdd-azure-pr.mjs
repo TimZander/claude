@@ -84,28 +84,30 @@
 //       source branch when it is an `archive/` branch.
 //
 // Every mode first checks that node and az are installed, and warns when az's azure-devops
-// extension isn't (az may install it on first use). open and merge call the REST API with
-// `az rest`, which needs `az login`: a PAT alone isn't enough. Options belong to a mode, each
-// given once. Branch names follow sdd-azure.mjs's rule: [A-Za-z0-9._/-], starting with a letter
+// extension isn't (az may install it on first use, but can't ask: it gets no standard input).
+// open and merge call the REST API with `az rest`, which needs `az login`: a PAT alone isn't
+// enough. Options belong to a mode, each given once. Branch names follow sdd-azure.mjs's rule: [A-Za-z0-9._/-], starting with a letter
 // or digit, without `..`, `//`, a trailing `/` or `.lock`.
 //
 // Environment: SDD_AZ_WAIT_MERGE (default 120), SDD_AZ_WAIT_POLICIES (1200) and
-// SDD_AZ_WAIT_COMPLETE (120) are the longest waits in seconds (0: don't wait); SDD_AZ_POLL (10,
-// at least 1) the interval. Each is at most 86400. az is told to write UTF-8 (see findAz and
+// SDD_AZ_WAIT_COMPLETE (120) are the longest waits in seconds, the az calls in them included (one
+// that is running ends first; 0: don't wait); SDD_AZ_POLL (10, at least 1) the pause between
+// tries. Each is at most 86400. az is told to write UTF-8 (see findAz and
 // azJson), so non-ASCII names reach the helpers intact on Windows, where it otherwise writes in
 // the system's code page.
 //
 // A signal: the program running at that moment ends first, then the run ends `failed` (1). After
 // the PATCH was sent it says that the PR may have merged, as every `failed` after it does unless
-// Azure DevOps refused it. sdd-azure-pr.sh notes a signal in a file, SDD_AZURE_PR_STOP_FILE, for
-// one that node misses while it starts. On Windows only Ctrl+C reaches this file; another signal
-// ends it at once, and sdd-azure-pr.sh says what may have happened.
+// Azure DevOps refused it. sdd-azure-pr.sh notes a signal in its folder SDD_AZURE_PR_NOTES, for one
+// that node misses: while it starts, or any but Ctrl+C on Windows. If node itself is killed or
+// crashes, sdd-azure-pr.sh reads there what had been sent, says what may have happened, and
+// deletes what the run left.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
 // status.
 import { spawn } from 'node:child_process'
-import { accessSync, closeSync, constants, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -168,10 +170,26 @@ class Ended extends Error {
  * Ctrl+C in a terminal reaches the child too, and may.)
  */
 const stop = new AbortController()
-/** Where sdd-azure-pr.sh notes a signal: a file, empty until then. */
-const STOP_FILE = process.env.SDD_AZURE_PR_STOP_FILE ?? ''
+/** The folder of notes shared with sdd-azure-pr.sh, which lists them; empty when run without it. */
+const NOTES = process.env.SDD_AZURE_PR_NOTES ?? ''
+/** How often a pause looks for a noted signal. */
+const NOTE_CHECK_MS = 1000
 /** What a request already sent may have done, for a run that then fails. */
 let sent = ''
+
+/** Leaves sdd-azure-pr.sh a note, for when this process is killed. @param {'sent' | 'ref'} name @param {string} text */
+function note(name, text) {
+  if (NOTES !== '') {
+    writeFileSync(join(NOTES, name), text)
+  }
+}
+
+/** @param {string} what what the request about to be sent may do; empty once it is known to have done nothing */
+function setSent(what) {
+  // The note first: if it can't be written, nothing is sent.
+  note('sent', what)
+  sent = what
+}
 
 // --- output ----------------------------------------------------------------------------------
 
@@ -268,7 +286,7 @@ export function waitsFrom(env) {
 
 function stopNoted() {
   try {
-    return STOP_FILE !== '' && statSync(STOP_FILE).size > 0
+    return NOTES !== '' && statSync(join(NOTES, 'signal')).size > 0
   } catch {
     return false
   }
@@ -279,6 +297,18 @@ function stopIfSignalled() {
     throw new Ended('failed', ['- stopped by a signal'])
   }
 }
+
+/** Waits, unless a signal ends the run. @param {number} ms */
+async function pause(ms) {
+  const end = performance.now() + ms
+  for (let left = ms; left > 0; left = end - performance.now()) {
+    await delay(Math.min(left, NOTE_CHECK_MS), undefined, { signal: stop.signal }).catch(() => {})
+    stopIfSignalled()
+  }
+}
+
+/** A program that couldn't be started, so it did nothing. */
+class NotStarted extends Ended {}
 
 /**
  * Runs a program to its end, and returns what it printed.
@@ -300,7 +330,7 @@ async function spawned(command, args, { env = {}, log, input } = {}) {
       child.stdin?.on('error', () => {}).end(input)
       child.stdout?.on('data', x => { out.push(x) })
       child.stderr?.on('data', x => { err.push(x) })
-      child.on('error', error => reject(new Ended('failed', [`- cannot run ${command}: ${error.message}`])))
+      child.on('error', error => reject(new NotStarted('failed', [`- cannot run ${command}: ${error.message}`])))
       child.on('close', (status, signal) => {
         const why = signal === null ? '' : `stopped by ${signal}\n`
         done({ status, out: Buffer.concat(out), err: Buffer.concat(err).toString('utf8') + why })
@@ -328,12 +358,14 @@ const lineOf = result => result.out.toString('utf8').replace(/[\r\n]+$/, '')
 
 /**
  * How to start az, or null when it isn't installed. Throws when it is, but can't be started, or
- * is only in the repository. On Windows, az is a batch file and a bash script. Node can't run the first without cmd.exe, which would read `%` and `&` in a project's
- * name as its own, so this does what both do: start the python.exe that the installer puts next to
- * them. Another kind of install (pip's, say) has the bash script, which Git Bash runs.
+ * is only in the repository. On Windows, az is a batch file and a bash script. Node can't run the
+ * first without cmd.exe, which would read `%` and `&` in a project's name as its own, so this does
+ * what both do: start the python.exe that the installer puts in the folder above them. Another
+ * kind of install (pip's, say) has the bash script, which Git Bash runs. An az.exe is started as
+ * it is.
  * `-X utf8` is this script's own: `-I` makes Python ignore PYTHONIOENCODING.
  * @param {{ platform: string, env: Record<string, string | undefined>, exists: (file: string) => boolean, repo: string, real: (file: string) => string }} options
- *   exists: is this a file that can be run? repo, real: findBash's; neither az nor bash is ever run from the repository or a node_modules/.bin
+ *   exists: is this a file that can be run? repo, real: findBash's; neither az nor bash is ever run from the repository or a node_modules/.bin, nor through a link into the repository
  * @returns {Launcher | null}
  */
 export function findAz({ platform, env, exists, repo, real }) {
@@ -344,7 +376,8 @@ export function findAz({ platform, env, exists, repo, real }) {
   // Absolute entries only, as in bash.mjs: never an az committed in the current folder.
   const all = path.split(paths.delimiter).map(x => (platform === 'win32' ? x.trim().replace(/^"(.*)"$/, '$1') : x)).filter(x => paths.isAbsolute(x))
   const dirs = all.filter(x => !ours(x))
-  const planted = all.filter(ours).flatMap(x => ['az', 'az.cmd', 'az.exe'].map(y => paths.join(x, y))).find(exists)
+  const planted = all.flatMap(x => ['az', 'az.cmd', 'az.exe'].map(y => paths.join(x, y)).filter(y => exists(y) && (ours(x) || ours(y))))[0]
+  const usable = (/** @type {string} */ x) => exists(x) && !ours(x)
   const none = () => {
     if (planted !== undefined) {
       throw new Ended('failed', [`- the only az on PATH is ${planted}, and one in the repository or in a node_modules/.bin is never run: install the Azure CLI (https://aka.ms/azcli), then run again`])
@@ -352,21 +385,21 @@ export function findAz({ platform, env, exists, repo, real }) {
     return null
   }
   if (platform !== 'win32') {
-    const az = dirs.map(x => posix.join(x, 'az')).find(exists)
+    const az = dirs.map(x => posix.join(x, 'az')).find(usable)
     return az === undefined ? none() : { command: az, args: [], env: {} }
   }
   let unusable = ''
   for (const dir of dirs) {
     const exe = win32.join(dir, 'az.exe')
-    if (exists(exe)) {
+    if (usable(exe)) {
       return { command: exe, args: [], env: {} }
     }
     const python = win32.join(dir, '..', 'python.exe')
-    if (exists(win32.join(dir, 'az.cmd')) && exists(python)) {
+    if (usable(win32.join(dir, 'az.cmd')) && usable(python)) {
       return { command: python, args: ['-X', 'utf8', '-IBm', 'azure.cli'], env: { AZ_INSTALLER: 'MSI' } }
     }
     const script = win32.join(dir, 'az')
-    const bash = exists(script) ? findBash({ platform, env, exists, repo, real }) : null
+    const bash = usable(script) ? findBash({ platform, env, exists, repo, real }) : null
     if (bash !== null) {
       // The script starts a Windows program: Git Bash must not rewrite an argument as a path.
       return {
@@ -374,7 +407,7 @@ export function findAz({ platform, env, exists, repo, real }) {
         env: { MSYS2_ARG_CONV_EXCL: '*', SDD_AZ_START: FROM_STDIN },
       }
     }
-    unusable ||= [script, win32.join(dir, 'az.cmd')].find(exists) ?? ''
+    unusable ||= [script, win32.join(dir, 'az.cmd')].find(usable) ?? ''
   }
   if (unusable !== '') {
     throw new Ended('failed', [`- az is installed (${unusable}), but can't be started from here: that takes the python.exe Azure CLI's installer puts in the folder above it, or az's bash script and Git Bash (install Git for Windows, or name its bash.exe in SDD_BASH)`])
@@ -439,11 +472,37 @@ function azRest({ az, tmp }, method, url, body) {
 }
 
 /**
+ * Sends azRest's request, noting what it may do until it is known to have done nothing.
+ * @param {string} mayHave
+ * @param {Parameters<typeof azRest>} args
+ */
+async function sendOnce(mayHave, ...args) {
+  // A signal that came before it is sent: nothing was.
+  stopIfSignalled()
+  setSent(mayHave)
+  try {
+    const result = await azRest(...args)
+    const refused = result.status !== 0 && isRefusal(result.err)
+    if (refused) {
+      setSent('')
+    }
+    return { ...result, refused }
+  } catch (error) {
+    if (error instanceof NotStarted) {
+      setSent('')
+    }
+    throw error
+  }
+}
+
+// How az rest names the HTTP statuses that mean the request was refused, before the answer's body.
+const REFUSED = /^ERROR: (Bad Request|Unauthorized|Forbidden|Not Found|Method Not Allowed|Conflict|Gone|Precondition Failed|Unsupported Media Type|Unprocessable Entity)\(\{/im
+/**
  * Did Azure DevOps itself refuse the request? It then did nothing. After any other failure (the
- * connection lost, a server error) it may have done what was asked.
+ * connection lost, a timeout, a server error, a proxy's answer) it may have done what was asked.
  * @param {string} said az's error output
  */
-export const isRefusal = said => /\bTF\d{5,}\b|"typeKey":/.test(said) && !/^ERROR: (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b/im.test(said)
+export const isRefusal = said => REFUSED.test(said) && /\bTF\d{5,}\b|"typeKey":/.test(said)
 
 /** @param {string} file @returns {any} */
 function jsonIn(file) {
@@ -544,10 +603,8 @@ async function open(ctx) {
   }
   // A JSON body, so the description reaches Azure DevOps as written, newlines and all.
   const body = { sourceRefName: `refs/heads/${opts.source}`, targetRefName: `refs/heads/${opts.default}`, title: opts.title, description }
-  sent = 'the PR may have been opened: run `find` before opening it again'
-  const created = await azRest(ctx, 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
+  const created = await sendOnce('the PR may have been opened: run `find` before opening it again', ctx, 'post', repoUrl(remote, ids, 'pullrequests?api-version=7.1'), JSON.stringify(body))
   if (created.status !== 0) {
-    sent = isRefusal(created.err) ? '' : sent
     throw failure('creating the PR failed:', created.err)
   }
   const file = join(ctx.tmp, 'created.json')
@@ -675,23 +732,25 @@ async function checkCheckout(ctx) {
 }
 
 /**
- * Tries again every `poll` seconds until it gets a result, for at most `most` seconds.
+ * Tries until it gets a result, with a pause of `poll` seconds between tries. The last try starts
+ * within `most` seconds, or one pause after them.
  * @template T
  * @param {number} most
  * @param {number} poll
  * @param {() => Promise<{ done: T } | { timeout: string[] }>} attempt timeout: the lines to end with
  * @returns {Promise<T>}
  */
-async function until(most, poll, attempt) {
-  for (let waited = 0; ; waited += poll) {
+export async function until(most, poll, attempt) {
+  const start = performance.now()
+  for (;;) {
     const result = await attempt()
     if ('done' in result) {
       return result.done
     }
-    if (waited >= most) {
+    if (performance.now() - start >= most * MS_PER_SECOND) {
       throw new Ended('timeout', result.timeout)
     }
-    await delay(poll * MS_PER_SECOND, undefined, { signal: stop.signal }).catch(stopIfSignalled)
+    await pause(poll * MS_PER_SECOND)
   }
 }
 
@@ -822,7 +881,8 @@ async function completion(ctx, verified, tip) {
   const { remote, opts, tmp } = ctx
   // At the same time: each az call takes seconds to start on Windows, and what they read has to be
   // as fresh as it can be. All of them end before the first failure, in this order, is reported.
-  // az has no lock on its files in ~/.azure, but calls that only read were not seen to write any.
+  // Each may rewrite the azure-devops extension's cache of the REST API's routes under
+  // ~/.azure-devops, which has no lock; the extension fetches one it can't read again.
   const reads = await Promise.allSettled([
     readPr(ctx),
     readPolicies(ctx),
@@ -898,7 +958,7 @@ async function confirm(ctx, waits, tip, head, strategy) {
       throw new Ended('refused', ['- the PR was abandoned while it was completing'])
     }
     if (FAILED_MERGES.includes(pr?.mergeStatus)) {
-      sent = ''
+      setSent('')
       throw new Ended('failed', [`- the completion failed: merge status ${pr.mergeStatus}`])
     }
     return { timeout: [`- the completion was still pending after ${waits.complete}s (status ${pr?.status}, merge status ${pr?.mergeStatus}): check the PR`] }
@@ -930,6 +990,7 @@ async function merge(ctx, waits, ref) {
   const { opts } = ctx
   const tip = await checkCheckout(ctx)
   ref.root = ctx.root
+  note('ref', ref.name)
   const pr = await settledPr(ctx, waits, tip, ref.name)
   say(`PR ${opts.pr}: head ${pr.head} from ${pr.source}`)
   await checkBased(ctx, tip, pr.head)
@@ -954,12 +1015,9 @@ async function merge(ctx, waits, ref) {
   // verified commit is kept unless it ends `completed`.
   stopIfSignalled()
   ref.keep = true
-  sent = 'the completion had been sent, so the PR may have merged: check it on Azure DevOps before running again'
-  const patched = await azRest(ctx, 'patch', url, body)
+  const patched = await sendOnce('the completion had been sent, so the PR may have merged: check it on Azure DevOps before running again', ctx, 'patch', url, body)
   if (patched.status !== 0) {
-    const refused = isRefusal(patched.err)
-    sent = refused ? '' : sent
-    throw new Ended('failed', [...failure(refused ? 'Azure DevOps refused the completion:' : 'the completion call failed:', patched.err).lines, '- don\'t retry with other options'])
+    throw new Ended('failed', [...failure(patched.refused ? 'Azure DevOps refused the completion:' : 'the completion call failed:', patched.err).lines, '- don\'t retry with other options'])
   }
   return confirm(ctx, waits, tip, pr.head, JSON.parse(body).completionOptions.mergeStrategy)
 }
@@ -978,6 +1036,20 @@ function removeFolder(folder) {
   }
 }
 
+/** Deletes the run's ref, if it was made. Not through run(): a signal doesn't stop the cleanup. @param {HeadRef} ref */
+async function deleteRef({ root, name }) {
+  try {
+    const deleted = await spawned('git', ['-C', root, 'update-ref', '-d', name])
+    if (deleted.status === 0 || (await spawned('git', ['-C', root, 'rev-parse', '--verify', '-q', name])).status !== 0) {
+      return
+    }
+    quoted(deleted.err).forEach(print)
+  } catch {
+    // git can't be started.
+  }
+  say(`cannot delete ${name}: delete it with \`git update-ref -d ${name}\``)
+}
+
 /**
  * Runs a mode, prints how it ended, and returns that.
  * @param {Options} opts
@@ -991,7 +1063,8 @@ async function runMode(opts, waits) {
   let tmp = ''
   try {
     gitFromPathOnly()
-    tmp = scratchFolder('sdd-azure-pr-')
+    tmp = NOTES === '' ? scratchFolder('sdd-azure-pr-') : join(NOTES, 'work')
+    mkdirSync(tmp, { recursive: true })
     const ctx = await prepare(opts, tmp)
     if (opts.mode === 'merge') {
       state = await merge(ctx, waits, ref)
@@ -1016,8 +1089,7 @@ async function runMode(opts, waits) {
   if (ref.keep && state !== 'completed') {
     say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d ${ref.name}\` once the PR is settled`)
   } else if (ref.root !== '') {
-    // Not through run(): a signal doesn't stop the cleanup.
-    await spawned('git', ['-C', ref.root, 'update-ref', '-d', ref.name]).catch(() => {})
+    await deleteRef(ref)
   }
   return state
 }
@@ -1028,9 +1100,10 @@ async function runMode(opts, waits) {
  */
 async function main(argv) {
   // git here must read this script's own repository, and its commits as they are: not what these
-  // name, nor what a refs/replace/ entry shows. The same as cleanEnv() in sdd-archive.mjs. The
-  // last three are sdd-azure-pr.sh's, for this process only.
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_STOP_FILE', 'MSYS2_ARG_CONV_EXCL']) {
+  // name, nor what a refs/replace/ entry shows. cleanEnv() in sdd-archive.mjs drops the same GIT_
+  // names for verify, and GitHub's tokens too. The last three are sdd-azure-pr.sh's, for this
+  // process only.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_NOTES', 'MSYS2_ARG_CONV_EXCL']) {
     delete process.env[name]
   }
   process.env.GIT_NO_REPLACE_OBJECTS = '1'

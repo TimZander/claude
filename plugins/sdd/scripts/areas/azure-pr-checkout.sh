@@ -43,6 +43,27 @@ ado_scenario "$ahead"
 echo 'not json' > "$awc/node_modules/.package-lock.json"
 os_refused "an unreadable install record"
 grep -q 'sdd-azure.mjs installed failed' "$TMP_ROOT/out" && grep -q 'npm 7 or later' "$TMP_ROOT/out" || fail "the helper failure's remedy"
+# npm ci prefers npm-shrinkwrap.json, so its pins count, not package-lock.json's. No lock at all
+# pins nothing.
+relock() { # what to do in the origin's main, commit message
+    (cd "$ao" && eval "$1" && git add -A && git commit -q -m "$2")
+    git -C "$awc" pull -q
+}
+relock 'cp package-lock.json npm-shrinkwrap.json' shrinkwrap
+lock_file "$ao" "$(lock_entry @fission-ai/openspec 1.14.1 sha512-evil),$DEP_GOOD"
+relock : 'another package-lock.json'
+ado_scenario "$ahead"
+expect_exit 1 apr merge --default main --pr 7
+ends behind "an install from npm-shrinkwrap.json"
+relock 'git rm -q npm-shrinkwrap.json' 'no shrinkwrap'
+ado_scenario "$ahead"
+os_refused "an install from a lock that only npm-shrinkwrap.json pinned"
+relock 'git rm -q package-lock.json' 'no lock'
+ado_scenario "$ahead"
+expect_exit 1 apr merge --default main --pr 7
+ends failed "no lock file"
+grep -q 'main has no package-lock.json, so nothing pins the OpenSpec CLI' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing lock not explained"; }
+ado_setup '{"host":"azure-devops"}'
 # Only from a clean checkout of the tip.
 ado_scenario "$ahead"
 echo dirty > "$awc/dirty.txt"
@@ -163,44 +184,42 @@ expect_exit 1 bash "$TMP_ROOT/alone/sdd-azure-pr.sh" merge --default main --pr 7
 ends failed "a missing sdd-azure-pr.mjs"
 grep -q 'is missing: re-run /sdd:init' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing sdd-azure-pr.mjs not explained"; }
 # A signal while it waits: the state line comes last, and the ref it fetched into is gone.
-if ! on_windows; then
-    # A fresh origin: the archive branch above is behind its default branch by now.
-    ado_setup '{"host":"azure-devops"}'
-    ado_scenario "$ahead"
-    printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
-    (cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=60 SDD_AZ_WAIT_POLICIES=600 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
-    merging=$!
-    for _ in $(seq 100); do [ ! -f "$AZ_FIX/policies.count" ] || break; sleep 0.2; done
-    [ -f "$AZ_FIX/policies.count" ] || { cat "$TMP_ROOT/out"; fail "test setup: the merge never waited for the build"; }
-    [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "test setup: the merge fetched no ref"
-    sleep 1; kill -TERM "$merging"
-    got=0; wait "$merging" || got=$?
-    [ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a stopped merge exited $got"; }
-    ends failed "a merge stopped by a signal"
-    [ -z "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a stopped merge left its ref"
-    ! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped before the completion says it may have merged"; }
-    no_patch "a merge stopped while it waits"
-    # While az completes the PR: that ends first, and the output says the PR may have merged.
-    ado_scenario "$ahead"
-    sed 's/^            patch)$/            patch) touch "$F\/patching"; sleep 2/' "$azbin/az" > "$TMP_ROOT/slow-az" && cp "$TMP_ROOT/slow-az" "$azbin/az"
-    grep -q patching "$azbin/az" || fail "test setup: az's completion isn't slow"
-    (cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
-    merging=$!
-    for _ in $(seq 100); do [ ! -f "$AZ_FIX/patching" ] || break; sleep 0.2; done
-    kill -TERM "$merging"
-    got=0; wait "$merging" || got=$?
-    [ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
-    ends failed "a merge stopped while completing"
-    grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
-    # While az opens a PR.
-    ado_scenario "$ahead" && touch "$AZ_FIX/slow" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
-    echo x > "$TMP_ROOT/desc.md"
-    (cd "$awc" && PATH="$azbin:$PATH" exec bash "$APR" open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 &
-    opening=$!
-    for _ in $(seq 100); do [ ! -f "$AZ_FIX/posting" ] || break; sleep 0.2; done
-    kill -TERM "$opening"
-    got=0; wait "$opening" || got=$?
-    [ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
-    [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
-fi
+# A fresh origin: the archive branch above is behind its default branch by now.
+ado_setup '{"host":"azure-devops"}'
+ado_scenario "$ahead"
+printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.json"
+(cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=60 SDD_AZ_WAIT_POLICIES=600 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+for _ in $(seq 100); do [ ! -f "$AZ_FIX/policies.count" ] || break; sleep 0.2; done
+[ -f "$AZ_FIX/policies.count" ] || { cat "$TMP_ROOT/out"; fail "test setup: the merge never waited for the build"; }
+[ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "test setup: the merge fetched no ref"
+sleep 1; kill -TERM "$merging"
+got=0; wait "$merging" || got=$?
+[ "$got" = 1 ] || { cat "$TMP_ROOT/out"; fail "a stopped merge exited $got"; }
+ends failed "a merge stopped by a signal"
+[ -z "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a stopped merge left its ref"
+! grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped before the completion says it may have merged"; }
+no_patch "a merge stopped while it waits"
+# While az completes the PR: that ends first, and the output says the PR may have merged.
+ado_scenario "$ahead"
+sed 's/^            patch)$/            patch) touch "$F\/patching"; sleep 2/' "$azbin/az" > "$TMP_ROOT/slow-az" && cp "$TMP_ROOT/slow-az" "$azbin/az"
+grep -q patching "$azbin/az" || fail "test setup: az's completion isn't slow"
+(cd "$awc" && PATH="$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+for _ in $(seq 100); do [ ! -f "$AZ_FIX/patching" ] || break; sleep 0.2; done
+kill -TERM "$merging"
+got=0; wait "$merging" || got=$?
+[ "$got" = 1 ] && [ -f "$AZ_FIX/patched" ] || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing exited $got, or stopped az"; }
+ends failed "a merge stopped while completing"
+grep -q 'the completion had been sent, so the PR may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a merge stopped while completing doesn't say so"; }
+# While az opens a PR.
+ado_scenario "$ahead" && touch "$AZ_FIX/slow" && echo '{"pullRequestId":12}' > "$AZ_FIX/created.json"
+echo x > "$TMP_ROOT/desc.md"
+(cd "$awc" && PATH="$azbin:$PATH" exec bash "$APR" open --default main --source archive/c-one --title t --description-file "$TMP_ROOT/desc.md") > "$TMP_ROOT/out" 2>&1 &
+opening=$!
+for _ in $(seq 100); do [ ! -f "$AZ_FIX/posting" ] || break; sleep 0.2; done
+kill -TERM "$opening"
+got=0; wait "$opening" || got=$?
+[ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
+[ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
 pass "sdd-azure-pr merge runs only the lock's OpenSpec from a clean checkout of the tip, stops on a moved tip or failing git, and refuses bad usage"

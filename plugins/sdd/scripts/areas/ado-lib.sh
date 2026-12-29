@@ -113,7 +113,7 @@ serve() {
     # A hook runs as the test would: without the no-path-conversion setting az is called with.
     [ ! -f "$F/$1.$n.hook" ] || env -u MSYS2_ARG_CONV_EXCL bash "$F/$1.$n.hook" >/dev/null 2>&1 \
         || { echo "stub az: $1 call $n's hook failed" >&2; exit 9; }
-    if [ -f "$F/$1.$n.fail" ]; then echo "ERROR: stub az: $1 call $n failed" >&2; exit 1; fi
+    if [ -f "$F/$1.$n.fail" ]; then echo "ERROR: stub az: $1 call $n failed" >&2; cat "$F/$1.$n.fail" >&2; exit 1; fi
     [ ! -f "$F/bom" ] || printf '\357\273\277'
     if [ -f "$F/$1.$n.json" ]; then cat "$F/$1.$n.json"; else cat "$F/$1.json"; fi
 }
@@ -135,13 +135,13 @@ case "$1 $2 $3" in
         printf 'rest %s %s\n' "$method" "$(arg --url "$@")" >> "$F/rest.log"
         case "$method" in
             patch)
-                [ ! -f "$F/refuse" ] || { echo "ERROR: TF401181: The pull request was updated" >&2; exit 1; }
+                [ ! -f "$F/refuse" ] || { echo 'ERROR: Conflict({"message":"TF401181: The pull request was updated","typeKey":"X"})' >&2; exit 1; }
                 cp "$body" "$F/body.json" || exit 9; touch "$F/patched"
                 [ ! -f "$F/lost" ] || { echo "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))" >&2; exit 1; }
                 echo '{}' ;;
             post)
                 [ ! -f "$F/slow" ] || { touch "$F/posting"; sleep 2; }
-                [ ! -f "$F/refuse" ] || { echo "ERROR: TF401179: An active pull request already exists" >&2; exit 1; }
+                [ ! -f "$F/refuse" ] || { echo 'ERROR: Conflict({"message":"TF401179: An active pull request already exists","typeKey":"X"})' >&2; exit 1; }
                 cp "$body" "$F/create-body.json" || exit 9; serve created ;;
             *) echo "stub az: unexpected rest $method" >&2; exit 9 ;;
         esac ;;

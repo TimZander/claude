@@ -102,9 +102,13 @@ if [ $installed -eq 1 ]; then
     fi
 fi
 
-# 2. State.
-active_status=0
-active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)" || active_status=$?
+# 2. State. Without node, the active changes can't be read, and step 1 or the next line says so.
+active_status=0 active=""
+if command -v node >/dev/null 2>&1; then
+    active="$(bash scripts/sdd/sdd-archive.sh active 2>/dev/null)" || active_status=$?
+elif [ ! -f package-lock.json ]; then
+    echo "sdd: warning: node not found, so the active changes weren't read."
+fi
 active="$(printf '%s' "$active" | tr '\n' ' ' | sed 's/ *$//')"
 if [ -n "$active" ]; then
     echo "sdd: active change(s) on this branch: $active."

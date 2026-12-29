@@ -721,11 +721,25 @@ for (const [what, flag] of [['a short target id', '--target'], ['a short commit 
   })
 }
 
+test('run_completeBody_AMessageThatLooksLikeAnOption_IsTheMessage', t => {
+  // Arrange
+  const message = '--bypass-reviewers'
+
+  // Act
+  const r = completeBody(t, { policies: [pol(MR, 'approved')], pr: prVotes(sha_a), more: ['--message', message] })
+
+  // Assert
+  const { completionOptions } = JSON.parse(r.all().join('\n'))
+  assert.equal(completionOptions.mergeCommitMessage, message)
+  assert.equal(completionOptions.bypassPolicy, undefined)
+})
+
 for (const [what, args] of [
   ['no --target', x => ['--commit', sha_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
   ['--target twice', x => ['--commit', sha_a, '--target', tgt_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
   ['--commit twice', x => ['--commit', sha_a, '--target', tgt_a, '--commit', sha_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
-  ['a flag as --message', x => ['--commit', sha_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp, '--message', '--bypass-reviewers']],
+  ['a flag as --target', x => ['--commit', sha_a, '--target', '--bypass-reviewers', '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp]],
+  ['--message without one', x => ['--commit', sha_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol, '--merge-policies', x.mp, '--message']],
   ['no --merge-policies', x => ['--commit', sha_a, '--target', tgt_a, '--pr', x.pr, '--policies', x.pol]],
   ['two from standard input', x => ['--commit', sha_a, '--target', tgt_a, '--pr', '-', '--policies', '-', '--merge-policies', x.mp]],
 ]) {

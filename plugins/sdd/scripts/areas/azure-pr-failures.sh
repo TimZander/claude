@@ -36,6 +36,24 @@ ado_scenario "$ahead" && touch "$AZ_FIX/pr.2.fail"
 expect_exit 1 apr merge --default main --pr 7
 ends failed "az failing right before completing"
 no_patch "an az failure right before completing"
+for call in policies.2 merge-policies.1; do
+    ado_scenario "$ahead" && touch "$AZ_FIX/$call.fail"
+    expect_exit 1 apr merge --default main --pr 7
+    ends failed "$call failing right before completing"
+    grep -q "^  | ERROR: stub az: ${call%.*} call ${call#*.} failed" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$call failing not explained"; }
+    no_patch "$call failing right before completing"
+done
+# The branches are gone from origin.
+ado_scenario "$ahead"
+printf 'git -C %s branch -q -D archive/c-one\n' "$ao" > "$AZ_FIX/policies.2.hook"
+expect_exit 1 apr merge --default main --pr 7
+git -C "$ao" branch -q archive/c-one "$ahead"
+ends refused "the PR's branch deleted after the verify"
+grep -q "archive/c-one is gone on origin" "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a deleted source branch not explained"; }
+no_patch "the PR's branch deleted after the verify"
+expect_exit 1 apr merge --default trunk --pr 7
+ends failed "a default branch that origin doesn't have"
+grep -q 'origin has no branch trunk' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a missing default branch not explained"; }
 # Right before completing, a build queued again is a wait to run again, not a refusal.
 ado_scenario "$ahead"
 printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.2.json"
