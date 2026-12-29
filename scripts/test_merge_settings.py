@@ -164,6 +164,11 @@ PINNED_ASK = [
     "Bash(gh *-R*/*/*)",
     "Bash(gh *--repo*/*/*)",
     "Bash(gh repo view */*/*)",
+    "Bash(git *push *-fu*)",
+    "Bash(git *push *--mirror*)",
+    "Bash(git *push *--delete*)",
+    "Bash(git *push *--no-verify*)",
+    "Bash(git *push *-uf*)",
 ]
 chk(committed_ask[:len(PINNED_ASK)] == PINNED_ASK,
     "the first withdrawn ask rules are unchanged (append new ones at the end)")
