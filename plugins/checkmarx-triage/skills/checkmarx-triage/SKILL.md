@@ -78,7 +78,7 @@ The scan link is `https://<Checkmarx host>/projects/<project_id>/scans?id=<scan_
 | `Completed`, and every requested engine completed | **Complete** |
 | Anything else | Quote the status, and treat nothing as checked |
 
-**Does it cover the latest push?** The server doesn't return the scanned commit, so only times can tell. For an open pull request, warn if the scan was created before `lastMergeCommit.committer.date`. If the pull request is closed, that date is the closing time; if it is missing, there may be a merge conflict. In both cases say that you couldn't check.
+**Does it cover the latest push?** The server doesn't return the scanned commit, so only times can tell. For an open pull request, warn if the scan was created before `lastMergeCommit.committer.date`. If it was created later, say only that, not that it covers the push. If the pull request is closed, that date is the closing time; if it is missing, there may be a merge conflict. In both cases say that you couldn't check.
 
 ## 4. The findings
 
