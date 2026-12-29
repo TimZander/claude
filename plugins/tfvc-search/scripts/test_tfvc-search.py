@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Smoke tests for tfvc-search.py — run via `python test_tfvc-search.py`.
 
-Mocks `az` (token fetch) and `urllib.request.urlopen` (REST calls). No network required.
+Mocks `az` (token fetch) and `urllib.request.urlopen` (REST calls). No network required:
+the one test that starts the real script searches a local mirror.
 """
 
 import importlib.util
+import http.client
 import io
 import json
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -37,10 +42,13 @@ def _fake_token_subprocess():
     return result
 
 
-def _http_response(body_bytes):
+def _http_response(body_bytes, *, status=200, headers=None, url="https://dev.azure.com/o/p/_apis/tfvc/items"):
     resp = mock.MagicMock()
     resp.__enter__.return_value = resp
     resp.read.return_value = body_bytes
+    resp.status = status
+    resp.headers = headers or {}
+    resp.geturl.return_value = url
     return resp
 
 
@@ -579,7 +587,8 @@ class CmdGrepTests(unittest.TestCase):
         urlopen.side_effect = [list_resp, a_error, b_body]
 
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
-             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+             self.assertRaises(SystemExit) as cm:
             tfvc.main([
                 "grep", "--workers", "1", "--org", "o", "--project", "p",
                 "--scope", "$/S", "--pattern", "ColumnX",
@@ -587,12 +596,14 @@ class CmdGrepTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue().strip(), "$/S/b.sql:1:ColumnX is here")
         self.assertIn("403", err.getvalue())
+        self.assertEqual(cm.exception.code, tfvc.EXIT_INCOMPLETE)
 
     @mock.patch("subprocess.run")
     @mock.patch("urllib.request.urlopen")
     def test_list_call_failure_is_fatal(self, urlopen, run):
         run.return_value = _fake_token_subprocess()
-        urlopen.side_effect = _http_error(code=401, reason="Unauthorized", body=b"")
+        # Two responses only, so an endless refresh loop would fail here instead of hanging.
+        urlopen.side_effect = [_http_error(code=401, reason="Unauthorized") for _ in range(2)]
         with self.assertRaises(SystemExit) as cm:
             tfvc.main([
                 "grep", "--workers", "1", "--org", "o", "--project", "p",
@@ -879,31 +890,103 @@ class CmdChangesetFilesTests(unittest.TestCase):
         self.assertIn("404", str(cm.exception))
 
 
-class RetryTests(unittest.TestCase):
+class FakeClock:
+    """Replaces the module's clock and waits, so tests of pauses take no time."""
+
+    def __init__(self, test):
+        self.now = 1000.0
+        self.sleeps = []
+        for patcher in (
+            mock.patch.object(tfvc.time, "monotonic", lambda: self.now),
+            mock.patch.object(tfvc.RequestGate, "sleep", lambda _gate, seconds: self._sleep(seconds)),
+        ):
+            patcher.start()
+            test.addCleanup(patcher.stop)
+
+    def _sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class RequestTests(unittest.TestCase):
+    URL = "https://dev.azure.com/o/p/_apis/tfvc/items"
+
     def setUp(self):
         tfvc.get_access_token.cache_clear()
         self.addCleanup(tfvc.get_access_token.cache_clear)
-        for target, attr in (("subprocess.run", "run"), ("urllib.request.urlopen", "urlopen"), ("time.sleep", "sleep")):
-            patcher = mock.patch(target)
-            setattr(self, attr, patcher.start())
-            self.addCleanup(patcher.stop)
-        self.run.return_value = _fake_token_subprocess()
+        self.az = self._patch("subprocess.run")
+        self.urlopen = self._patch("urllib.request.urlopen")
+        self.az.return_value = _fake_token_subprocess()
+        self.clock = FakeClock(self)
+        gate = mock.patch.object(tfvc, "_gate", tfvc.RequestGate())
+        gate.start()
+        self.addCleanup(gate.stop)
 
-    def _request(self):
-        with mock.patch("sys.stderr", new_callable=io.StringIO):
-            return tfvc._ado_request("https://example.com", "text/plain", fatal=False)
+    def _patch(self, target):
+        patcher = mock.patch(target)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _request(self, *, fatal=False):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            result = tfvc._ado_request(self.URL, "text/plain", fatal=fatal)
+        self.stderr = err.getvalue()
+        return result
 
     def test_ado_request_throttled_waits_for_retry_after(self):
         # Arrange
+        too_many_requests = 429
         retry_after = 7
-        throttled = _http_error(code=429, reason="Too Many Requests")
+        throttled = _http_error(code=too_many_requests, reason="Too Many Requests")
         throttled.headers = {"Retry-After": str(retry_after)}
         self.urlopen.side_effect = [throttled, _http_response(b"ok")]
         # Act
         result = self._request()
         # Assert
         self.assertEqual(result, b"ok")
-        self.sleep.assert_called_once_with(retry_after)
+        self.assertEqual(self.clock.sleeps, [retry_after])
+        self.assertIn("asked for a pause: waiting 7s", self.stderr)
+
+    def test_ado_request_success_with_retry_after_pauses_next_request(self):
+        # Arrange
+        retry_after = 5
+        self.urlopen.side_effect = [
+            _http_response(b"one", headers={"Retry-After": str(retry_after)}), _http_response(b"two"),
+        ]
+        # Act
+        first = self._request()
+        sleeps_after_first = list(self.clock.sleeps)
+        second = self._request()
+        # Assert
+        self.assertEqual((first, second), (b"one", b"two"))
+        self.assertEqual(sleeps_after_first, [])
+        self.assertEqual(self.clock.sleeps, [retry_after])
+
+    def test_ado_request_transient_failures_are_retried(self):
+        # Arrange
+        first_backoff = 1
+        failures = {
+            "502": lambda: _http_error(code=502),
+            "503": lambda: _http_error(code=503),
+            "504": lambda: _http_error(code=504),
+            "timeout": lambda: TimeoutError("timed out"),
+            "timeout before Python 3.10": lambda: socket.timeout("timed out"),
+            "wrapped timeout": lambda: urllib.error.URLError(TimeoutError("timed out")),
+            "reset": lambda: ConnectionResetError("reset"),
+            "truncated body": lambda: http.client.IncompleteRead(b""),
+            "dropped TLS": lambda: ssl.SSLEOFError(8, "EOF"),
+            "wrapped dropped TLS": lambda: urllib.error.URLError(ssl.SSLEOFError(8, "EOF")),
+            "DNS": lambda: urllib.error.URLError(socket.gaierror(11002, "try again")),
+        }
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.clock.sleeps.clear()
+                self.urlopen.side_effect = [failure(), _http_response(b"ok")]
+                # Act
+                result = self._request()
+                # Assert
+                self.assertEqual(result, b"ok")
+                self.assertEqual(self.clock.sleeps, [first_backoff])
 
     def test_ado_request_timeout_reading_body_is_retried(self):
         # Arrange
@@ -915,33 +998,234 @@ class RetryTests(unittest.TestCase):
         # Assert
         self.assertEqual(result, b"ok")
 
+    def test_ado_request_error_body_unreadable_is_still_retried(self):
+        # Arrange
+        unavailable = 503
+        failures = (TimeoutError("timed out"), ConnectionResetError("reset"), http.client.IncompleteRead(b""))
+        for failure in failures:
+            with self.subTest(type(failure).__name__):
+                error = _http_error(code=unavailable)
+                error.read = mock.Mock(side_effect=failure)
+                self.urlopen.side_effect = [error, _http_response(b"ok")]
+                # Act
+                result = self._request()
+                # Assert
+                self.assertEqual(result, b"ok")
+
+    def test_ado_request_error_body_unreadable_reports_original_error(self):
+        # Arrange
+        forbidden = 403
+        error = _http_error(code=forbidden, reason="Forbidden")
+        error.read = mock.Mock(side_effect=TimeoutError("timed out"))
+        self.urlopen.side_effect = [error]
+        # Act
+        result = self._request()
+        # Assert
+        self.assertIsNone(result)
+        self.assertIn("403 Forbidden", self.stderr)
+
+    def test_ado_request_permanent_failures_are_not_retried(self):
+        # Arrange
+        failures = {
+            "404": _http_error(code=404, reason="Not Found"),
+            "certificate": urllib.error.URLError(ssl.SSLCertVerificationError("self-signed")),
+            "unknown": urllib.error.URLError("unknown url type"),
+        }
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.urlopen.side_effect = [failure]
+                # Act
+                result = self._request()
+                # Assert
+                self.assertIsNone(result)
+                self.assertEqual(self.clock.sleeps, [])
+
     def test_ado_request_repeated_timeout_gives_up(self):
         # Arrange
-        self.urlopen.side_effect = TimeoutError("timed out")
+        backoffs = [1, 2]
+        attempts = 3
+        self.urlopen.side_effect = [TimeoutError("timed out")] * attempts
         # Act
         result = self._request()
         # Assert
         self.assertIsNone(result)
-        self.assertEqual(self.urlopen.call_count, tfvc.MAX_ATTEMPTS)
+        self.assertEqual(self.clock.sleeps, backoffs)
+        self.assertIn("Retrying after a failed request", self.stderr)
 
-    def test_ado_request_not_found_is_not_retried(self):
+    def test_ado_request_fatal_repeated_failure_exits(self):
         # Arrange
-        self.urlopen.side_effect = _http_error(code=404, reason="Not Found")
+        attempts = 3
+        unavailable = 503
+        self.urlopen.side_effect = [_http_error(code=unavailable) for _ in range(attempts)]
         # Act
-        result = self._request()
+        with self.assertRaises(SystemExit) as cm:
+            self._request(fatal=True)
         # Assert
-        self.assertIsNone(result)
-        self.assertEqual(self.urlopen.call_count, 1)
+        self.assertIn(str(unavailable), str(cm.exception))
 
-    def test_ado_request_expired_token_is_replaced(self):
+    def test_ado_request_expired_token_is_replaced_without_using_a_retry(self):
         # Arrange
-        self.run.side_effect = [mock.Mock(stdout="OLD\n"), mock.Mock(stdout="NEW\n")]
-        self.urlopen.side_effect = [_http_error(code=401, reason="Unauthorized"), _http_response(b"ok")]
+        self.az.side_effect = [mock.Mock(stdout="OLD\n"), mock.Mock(stdout="NEW\n")]
+        self.urlopen.side_effect = [
+            _http_error(code=401), _http_error(code=503), _http_error(code=503), _http_response(b"ok"),
+        ]
         # Act
         result = self._request()
         # Assert
         self.assertEqual(result, b"ok")
         self.assertEqual(self.urlopen.call_args[0][0].get_header("Authorization"), "Bearer NEW")
+
+    def test_ado_request_same_token_again_exits_even_when_not_fatal(self):
+        # Arrange: az returns the same token both times.
+        self.urlopen.side_effect = [_http_error(code=401)]
+        # Act
+        with self.assertRaises(SystemExit) as cm:
+            self._request()
+        # Assert
+        self.assertIn("no newer token", str(cm.exception))
+
+    def test_ado_request_new_token_rejected_exits_even_when_not_fatal(self):
+        # Arrange
+        az_runs = 2
+        self.az.side_effect = [mock.Mock(stdout="OLD\n"), mock.Mock(stdout="NEW\n")]
+        self.urlopen.side_effect = [_http_error(code=401), _http_error(code=401)]
+        # Act
+        with self.assertRaises(SystemExit) as cm:
+            self._request()
+        # Assert
+        self.assertIn("also with a new token", str(cm.exception))
+        self.assertEqual(self.az.call_count, az_runs)
+
+    def test_ado_request_sign_in_page_is_not_returned_as_content(self):
+        # Arrange
+        non_authoritative = 203
+        pages = {
+            "203": {"status": non_authoritative},
+            "other host": {"url": "https://login.microsoftonline.com/x"},
+            "sign-in path": {"url": "https://dev.azure.com/_signin?reply_to=x"},
+        }
+        for name, page in pages.items():
+            with self.subTest(name):
+                tfvc.get_access_token.cache_clear()
+                self.az.side_effect = [mock.Mock(stdout="OLD\n"), mock.Mock(stdout="NEW\n")]
+                self.urlopen.side_effect = [_http_response(b"<html>", **page), _http_response(b"ok")]
+                # Act
+                result = self._request()
+                # Assert
+                self.assertEqual(result, b"ok")
+
+    def test_ado_request_asks_for_401_instead_of_sign_in_redirect(self):
+        # Arrange
+        self.urlopen.side_effect = [_http_response(b"ok")]
+        # Act
+        self._request()
+        # Assert
+        self.assertEqual(self.urlopen.call_args[0][0].get_header("X-tfs-fedauthredirect"), "Suppress")
+
+    def test_discard_token_already_replaced_keeps_the_new_token(self):
+        # Arrange
+        self.az.return_value = mock.Mock(stdout="NEW\n")
+        tfvc.get_access_token()
+        # Act
+        tfvc._discard_token("OLD")
+        # Assert
+        self.assertEqual(tfvc.get_access_token(), "NEW")
+        self.az.assert_called_once()
+
+    def test_discard_token_already_cleared_does_not_start_az(self):
+        # Act
+        tfvc._discard_token("OLD")
+        # Assert
+        self.az.assert_not_called()
+
+    def test_current_token_parallel_workers_start_az_once(self):
+        # Arrange
+        workers = 8
+        az_seconds = 0.05
+
+        def slow_az(*_args, **_kwargs):
+            time.sleep(az_seconds)
+            return mock.Mock(stdout="T\n")
+
+        self.az.side_effect = slow_az
+        # Act
+        with tfvc.ThreadPoolExecutor(workers) as pool:
+            tokens = list(pool.map(lambda _: tfvc._current_token(), range(workers)))
+        # Assert
+        self.assertEqual(tokens, ["T"] * workers)
+        self.az.assert_called_once()
+
+    def test_get_access_token_hung_az_exits(self):
+        # Arrange
+        timeout = 0.05
+        finished = threading.Event()
+        self.addCleanup(finished.set)
+        self.az.side_effect = lambda *_args, **_kwargs: finished.wait()
+        # Act
+        with mock.patch.object(tfvc, "AZ_TIMEOUT_SECONDS", timeout), self.assertRaises(SystemExit) as cm:
+            tfvc.get_access_token()
+        # Assert
+        self.assertIn("did not finish", str(cm.exception))
+
+
+class RetryAfterTests(unittest.TestCase):
+    def test_retry_after_number_is_kept_within_limits(self):
+        # Arrange
+        longest = tfvc.MAX_PAUSE_SECONDS
+        cases = {"12": 12, "0": 0, "-5": 0, str(longest * 10): longest}
+        for value, expected in cases.items():
+            with self.subTest(value):
+                # Act
+                seconds = tfvc._retry_after({"Retry-After": value})
+                # Assert
+                self.assertEqual(seconds, expected)
+
+    def test_retry_after_missing_or_date_is_zero(self):
+        # Arrange
+        none = 0
+        for headers in (None, {}, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}):
+            with self.subTest(headers):
+                # Act
+                seconds = tfvc._retry_after(headers)
+                # Assert
+                self.assertEqual(seconds, none)
+
+
+class RequestGateTests(unittest.TestCase):
+    def test_gate_stop_releases_a_waiting_worker(self):
+        # Arrange
+        long_pause = 300
+        join_timeout = 10
+        gate = tfvc.RequestGate()
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            gate.pause(long_pause)
+        released = threading.Event()
+
+        def worker():
+            try:
+                gate.wait()
+            except tfvc.SearchStopped:
+                released.set()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        # Act
+        gate.stop()
+        # Assert
+        self.assertTrue(released.wait(join_timeout))
+
+    def test_gate_note_retry_is_limited_across_workers(self):
+        # Arrange
+        clock = FakeClock(self)
+        gate = tfvc.RequestGate()
+        # Act
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            gate.note_retry("first")
+            gate.note_retry("too soon")
+            clock.now += tfvc.PROGRESS_INTERVAL_SECONDS
+            gate.note_retry("second")
+        # Assert
+        self.assertEqual(err.getvalue().splitlines(), ["first", "second"])
 
 
 class LoadInOrderTests(unittest.TestCase):
@@ -957,62 +1241,347 @@ class LoadInOrderTests(unittest.TestCase):
             return path.upper()
 
         # Act
-        result = list(tfvc._load_in_order(paths, load, workers, lambda: None))
+        result = list(tfvc._load_in_order(paths, load, workers))
         # Assert
         self.assertEqual(result, [(x, x.upper()) for x in paths])
 
-    def test_load_in_order_slow_file_reports_while_waiting(self):
-        # Arrange: the load ends only once on_wait has been called.
-        interval = 0.01
-        load_timeout = 10
-        reported = threading.Event()
-        # Act
-        with mock.patch.object(tfvc, "PROGRESS_INTERVAL_SECONDS", interval):
-            result = list(tfvc._load_in_order(["a"], lambda _: reported.wait(load_timeout), 1, reported.set))
-        # Assert
-        self.assertEqual(result, [("a", True)])
-
-    def test_load_in_order_error_in_load_is_raised(self):
+    def test_load_in_order_queues_only_a_few_files_per_worker(self):
         # Arrange
-        load = mock.Mock(side_effect=SystemExit("az failed"))
-        # Act / Assert
+        workers = 2
+        total = 1000
+        taken = []
+
+        def paths():
+            for i in range(total):
+                taken.append(i)
+                yield str(i)
+
+        results = tfvc._load_in_order(paths(), lambda x: x, workers)
+        # Act
+        next(results)
+        # Assert
+        self.assertEqual(len(taken), workers * tfvc.QUEUED_FILES_PER_WORKER)
+        results.close()
+
+    def test_load_in_order_error_in_load_is_raised_and_cancels_the_rest(self):
+        # Arrange: the second load blocks, so later ones can only run if they aren't cancelled.
+        workers = 1
+        settle_seconds = 0.1
+        blocked = threading.Event()
+        self.addCleanup(blocked.set)
+        loaded = []
+
+        def load(path):
+            loaded.append(path)
+            if path == "bad":
+                raise SystemExit("az failed")
+            blocked.wait()
+
+        # Act
         with self.assertRaises(SystemExit):
-            list(tfvc._load_in_order(["a"], load, 1, lambda: None))
+            list(tfvc._load_in_order(["bad", "blocked", "queued"], load, workers))
+        blocked.set()
+        time.sleep(settle_seconds)
+        # Assert
+        self.assertNotIn("queued", loaded)
 
 
-class GrepProgressTests(unittest.TestCase):
-    def _grep(self, contents):
-        items = [{"path": x, "isFolder": False} for x in contents]
+class ProgressTests(unittest.TestCase):
+    def test_status_while_listing_says_so(self):
+        # Arrange
+        clock = FakeClock(self)
+        progress = tfvc._Progress()
+        clock.now += 25
+        # Act
+        status = progress.status()
+        # Assert
+        self.assertEqual(status, "Progress: still listing files, 25s elapsed")
+
+    def test_status_before_first_file_has_no_estimate(self):
+        # Arrange
+        FakeClock(self)
+        progress = tfvc._Progress()
+        progress.total = 4
+        # Act
+        status = progress.status()
+        # Assert
+        self.assertEqual(status, "Progress: 0/4 files, 0 matching lines, 0s elapsed")
+
+    def test_status_estimates_time_left(self):
+        # Arrange
+        elapsed = 30
+        matches = 2
+        clock = FakeClock(self)
+        progress = tfvc._Progress()
+        progress.total = 6
+        clock.now += elapsed
+        progress.record(matches)
+        progress.record(None)
+        # Act
+        status = progress.status()
+        # Assert
+        self.assertEqual(status, "Progress: 2/6 files, 2 matching lines, 30s elapsed, about 60s left")
+
+
+class GrepReportTests(unittest.TestCase):
+    """Runs grep with the listing and the downloads replaced."""
+
+    def _grep(self, contents, *flags, extra_items=(), load=None):
+        items = [{"path": x, "isFolder": False} for x in contents] + list(extra_items)
+        self.exit_code = 0
         with mock.patch.object(tfvc, "tfvc_items_list", return_value=items), \
-             mock.patch.object(tfvc, "tfvc_item_content", side_effect=lambda o, p, path, fatal: contents[path]), \
-             mock.patch.object(tfvc, "PROGRESS_INTERVAL_SECONDS", 0), \
+             mock.patch.object(
+                 tfvc, "tfvc_item_content", side_effect=load or (lambda o, p, path, fatal: contents[path]),
+             ) as self.download, \
              mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
              mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "hit"])
+            try:
+                tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "hit", *flags])
+            except SystemExit as e:
+                self.exit_code = e.code
         return out.getvalue(), err.getvalue()
 
-    def test_grep_reports_size_progress_and_total_on_stderr(self):
+    def test_grep_reports_listing_size_and_total_on_stderr(self):
+        # Arrange
+        contents = {"$/S/a.sql": "hit\nhit", "$/S/b.sql": "miss"}
+        success = 0
         # Act
-        out, err = self._grep({"$/S/a.sql": "hit", "$/S/b.sql": "miss"})
+        out, err = self._grep(contents)
+        # Assert
+        self.assertEqual(out, "$/S/a.sql:1:hit\n$/S/a.sql:2:hit\n")
+        self.assertIn("Listing files under $/S", err)
+        self.assertIn("Searching 2 files", err)
+        self.assertIn("Done: 2 files, 2 matching lines", err)
+        self.assertNotIn("incomplete", err)
+        self.assertEqual(self.exit_code, success)
+
+    def test_grep_slow_file_reports_progress_while_waiting(self):
+        # Arrange: the download ends only once a progress line has been printed.
+        interval = 0.01
+        deadline_seconds = 10
+        reported = threading.Event()
+        real_status = tfvc._Progress.status
+
+        def status(progress):
+            if progress.total is not None:
+                reported.set()
+            return real_status(progress)
+
+        def load(_org, _project, _path, fatal):
+            return "hit" if reported.wait(deadline_seconds) else "no progress"
+
+        # Act
+        with mock.patch.object(tfvc, "PROGRESS_INTERVAL_SECONDS", interval), \
+             mock.patch.object(tfvc._Progress, "status", status):
+            out, err = self._grep({"$/S/a.sql": ""}, load=load)
+        # Assert
+        self.assertIn("hit", out)
+        self.assertIn("Progress: 0/1 files", err)
+
+    def test_grep_unreadable_files_warn_and_set_exit_code(self):
+        # Arrange
+        contents = {"$/S/a.sql": "hit", "$/S/b.sql": None, "$/S/c.sql": None}
+        # Act
+        out, err = self._grep(contents)
+        # Assert
+        self.assertIn("a.sql:1:hit", out)
+        self.assertIn("Warning: 2 files or folders could not be read", err)
+        self.assertEqual(self.exit_code, tfvc.EXIT_INCOMPLETE)
+
+    def test_grep_folders_and_items_without_path_are_not_downloaded(self):
+        # Arrange
+        extra_items = [{"path": "$/S/folder", "isFolder": True}, {"isFolder": False}]
+        # Act
+        self._grep({"$/S/a.sql": "hit"}, extra_items=extra_items)
+        # Assert
+        self.download.assert_called_once()
+
+    def test_grep_over_max_files_downloads_nothing(self):
+        # Arrange
+        contents = {"$/S/a.sql": "hit", "$/S/b.sql": "hit"}
+        # Act
+        self._grep(contents, "--max-files", "1")
+        # Assert
+        self.assertIn("would download 2 files, over the limit of 1", str(self.exit_code))
+        self.download.assert_not_called()
+
+    def test_grep_at_max_files_searches(self):
+        # Arrange
+        success = 0
+        # Act
+        out, _ = self._grep({"$/S/a.sql": "hit"}, "--max-files", "1")
+        # Assert
+        self.assertIn("hit", out)
+        self.assertEqual(self.exit_code, success)
+
+    def test_grep_workers_flag_sets_parallel_downloads(self):
+        # Arrange: every download waits for the others, so fewer workers break the barrier.
+        workers = 3
+        barrier_timeout = 10
+        success = 0
+        barrier = threading.Barrier(workers, timeout=barrier_timeout)
+
+        def load(_org, _project, _path, fatal):
+            barrier.wait()
+            return "hit"
+
+        # Act
+        self._grep({f"$/S/{x}.sql": "" for x in range(workers)}, "--workers", str(workers), load=load)
+        # Assert
+        self.assertEqual(self.exit_code, success)
+
+    def test_grep_worker_count_accepts_only_1_to_32(self):
+        # Arrange
+        usage_error = 2
+        success = 0
+        cases = {"1": success, "32": success, "0": usage_error, "33": usage_error, "abc": usage_error}
+        for value, expected in cases.items():
+            with self.subTest(value):
+                # Act
+                _, err = self._grep({}, "--workers", value)
+                # Assert
+                self.assertEqual(self.exit_code, expected)
+                self.assertEqual("must be a number from 1 to 32" in err, expected == usage_error)
+
+    def test_grep_failed_search_releases_waiting_workers(self):
+        # Arrange: one download is waiting for a long pause when another ends the search.
+        long_pause = 300
+        release_timeout = 10
+        waiting = threading.Event()
+        released = threading.Event()
+
+        def load(_org, _project, path, fatal):
+            if path == "$/S/a.sql":
+                waiting.wait(release_timeout)
+                raise SystemExit("credentials rejected")
+            waiting.set()
+            try:
+                tfvc._gate.sleep(long_pause)
+            except tfvc.SearchStopped:
+                released.set()
+
+        # Act
+        self._grep({"$/S/a.sql": "", "$/S/b.sql": ""}, load=load)
+        # Assert
+        self.assertEqual(self.exit_code, "credentials rejected")
+        self.assertTrue(released.wait(release_timeout))
+
+    def test_emit_matches_flushes_only_when_something_matched(self):
+        # Arrange
+        pattern = tfvc.re.compile("hit")
+        for content, expected in {"hit": True, "miss": False}.items():
+            with self.subTest(content), mock.patch("sys.stdout") as out:
+                # Act
+                tfvc._emit_matches("$/S/a.sql", content, pattern)
+                # Assert
+                self.assertEqual(out.flush.called, expected)
+
+    def test_grep_finished_search_does_not_stop_the_next(self):
+        # Arrange
+        contents = {"$/S/a.sql": "hit"}
+        first, _ = self._grep(contents)
+        # Act
+        second, _ = self._grep(contents)
+        # Assert
+        self.assertEqual(second, first)
+
+
+class GrepMirrorTests(unittest.TestCase):
+    """Runs grep with a mirror folder on disk."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.mirror = Path(folder.name)
+
+    def _grep(self, *flags, scope, prefix, items=(), download=None, unreadable=()):
+        real_read = Path.read_bytes
+
+        def read_bytes(path):
+            if path.name in unreadable:
+                raise PermissionError(f"locked: {path.name}")
+            return real_read(path)
+
+        self.exit_code = 0
+        with mock.patch.object(Path, "read_bytes", read_bytes), \
+             mock.patch.object(tfvc, "tfvc_items_list", return_value=[{"path": x} for x in items]), \
+             mock.patch.object(tfvc, "tfvc_item_content", return_value=download) as self.download, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            try:
+                tfvc.main([
+                    "grep", "--org", "o", "--project", "p", "--scope", scope, "--pattern", "hit",
+                    "--mirror", str(self.mirror), "--mirror-prefix", prefix, *flags,
+                ])
+            except SystemExit as e:
+                self.exit_code = e.code
+        return out.getvalue(), err.getvalue()
+
+    def test_grep_full_mirror_reports_size_and_total(self):
+        # Arrange
+        (self.mirror / "a.sql").write_text("hit")
+        # Act
+        out, err = self._grep(scope="$/S", prefix="$/S")
         # Assert
         self.assertEqual(out, "$/S/a.sql:1:hit\n")
-        self.assertIn("Searching 2 files", err)
-        self.assertIn("Progress: 1/2 files, 1 matching lines", err)
-        self.assertIn("Done: 2 files, 1 matching lines", err)
-        self.assertNotIn("incomplete", err)
+        self.assertIn("Searching 1 files in the local mirror", err)
+        self.assertIn("Done: 1 files, 1 matching lines", err)
 
-    def test_grep_unreadable_file_warns_results_are_incomplete(self):
+    def test_grep_full_mirror_unreadable_file_warns(self):
+        # Arrange
+        (self.mirror / "a.sql").write_text("hit")
+        (self.mirror / "b.sql").write_text("hit")
         # Act
-        _, err = self._grep({"$/S/a.sql": "hit", "$/S/b.sql": None})
+        out, err = self._grep(scope="$/S", prefix="$/S", unreadable=("b.sql",))
         # Assert
-        self.assertIn("Warning: 1 files could not be read", err)
+        self.assertEqual(out, "$/S/a.sql:1:hit\n")
+        self.assertIn("incomplete", err)
+        self.assertEqual(self.exit_code, tfvc.EXIT_INCOMPLETE)
 
-    def test_grep_worker_count_out_of_range_is_rejected(self):
+    def test_grep_full_mirror_unreadable_folder_warns(self):
+        # Arrange
+        def walk(_root, onerror):
+            onerror(PermissionError("locked folder"))
+            return iter(())
+
         # Act
-        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
-            tfvc.main(["grep", "--org", "o", "--project", "p", "--scope", "$/S", "--pattern", "x", "--workers", "0"])
+        with mock.patch("os.walk", walk):
+            _, err = self._grep(scope="$/S", prefix="$/S")
         # Assert
-        self.assertIn("must be from 1 to 32", err.getvalue())
+        self.assertIn("could not list mirror folder", err)
+        self.assertEqual(self.exit_code, tfvc.EXIT_INCOMPLETE)
+
+    def test_grep_partial_mirror_downloads_only_missing_files(self):
+        # Arrange
+        (self.mirror / "a.sql").write_text("hit from mirror")
+        # Act
+        out, _ = self._grep(
+            scope="$/S", prefix="$/S/sub", items=("$/S/sub/a.sql", "$/S/b.sql"), download="hit from server",
+        )
+        # Assert
+        self.assertEqual(out, "$/S/sub/a.sql:1:hit from mirror\n$/S/b.sql:1:hit from server\n")
+        self.download.assert_called_once()
+
+    def test_grep_partial_mirror_counts_only_downloads_toward_max_files(self):
+        # Arrange
+        success = 0
+        (self.mirror / "a.sql").write_text("hit")
+        # Act
+        self._grep("--max-files", "0", scope="$/S", prefix="$/S/sub", items=("$/S/sub/a.sql",))
+        # Assert
+        self.assertEqual(self.exit_code, success)
+
+    def test_grep_partial_mirror_unreadable_file_is_downloaded(self):
+        # Arrange
+        success = 0
+        (self.mirror / "a.sql").write_text("hit from mirror")
+        # Act
+        out, _ = self._grep(
+            scope="$/S", prefix="$/S/sub", items=("$/S/sub/a.sql",), download="hit from server", unreadable=("a.sql",),
+        )
+        # Assert
+        self.assertEqual(out, "$/S/sub/a.sql:1:hit from server\n")
+        self.assertEqual(self.exit_code, success)
 
 
 class OutputEncodingTests(unittest.TestCase):
