@@ -65,6 +65,23 @@ SHIPPED_ASK = (
     "Bash(git *push * -d*)",
     "Bash(git *push *--no-verify*)",
     "Bash(git *commit *--am*)",
+    "Bash(git config list *)",
+    "Bash(git -* config list*)",
+    "Bash(git -* config *--list*)",
+    "Bash(git -* config -l*)",
+    "Bash(git *credential fill*)",
+    "Bash(gh auth token*)",
+    "Bash(az account get-access-token*)",
+    "Bash(git *push *-qf*)",
+    "Bash(git *push *-vf*)",
+    "Bash(git *push *--mi*)",
+    "Bash(git *push *--de*)",
+    "Bash(git *push *--pru*)",
+    "Bash(git *push * :*/*)",
+    "Bash(git *push *--no-veri*)",
+    "Bash(git commit -n*)",
+    "Bash(git -* commit -n*)",
+    "Bash(git *commit *--no-veri*)",
 )
 
 
@@ -714,6 +731,17 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -d origin x", "git push origin -d x", "git push --no-verify origin main",
             "git -C . push --force", "git commit --amend", "git commit --am -m x",
             "git commit -a --amend --no-edit", "git -C . commit --amend",
+            "git push -fu origin x", "git push origin -fu", "git push -qf origin x", "git push -qfu origin x",
+            "git push -vf origin x", "git push --mirr origin", "git push --del origin x",
+            "git push --prune origin", "git push --pru origin", "git push origin :branches/12-x",
+            "git push origin :refs/heads/x", "git push --no-veri origin x", "git -C . push --no-verify",
+            "git commit --no-verify -m x", "git commit -m x --no-veri", "git commit -n -m x",
+            "git commit -nm x", "git -C . commit -n -m x", "git -C . commit --no-verify",
+            "git config list", "git config list --show-origin", "git -C . config list",
+            "git -C . config --list", "git --no-pager config --global --list", "git --no-pager config -l",
+            "git credential fill", "git -C . credential fill", "gh auth token",
+            "gh auth token --hostname github.com", "az account get-access-token",
+            "az account get-access-token --resource x",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -749,6 +777,13 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push -u origin branches/206-settings-lockdown", "git push origin HEAD:refs/heads/x",
             "git commit -m x", 'git -C /repo commit -m "Opt out" -- CLAUDE.md',
             "git diff --no-ext-diff", "git log -p --no-textconv",
+            "git push origin branches/12-full-sync", "git push -u origin branches/7-fuzzy-search",
+            "git push -q origin x", "git push -v origin x", "git push --dry-run origin x",
+            "git push --porcelain --progress origin x", "git push origin HEAD:branches/12-x",
+            "git stash push -m wip", "git commit -am x", "git commit --no-edit", "git commit -F msg.txt",
+            "git commit -m 'explain grep -n'", "git log --grep commit -n 5", "git -C . log -n 5",
+            "git -C . config --get user.email", "git config listener.port", "git credential-manager --version",
+            "gh auth status", "az account show",
         ]
         for command in commands:
             with self.subTest(command=command):

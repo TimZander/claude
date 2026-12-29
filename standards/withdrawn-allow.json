@@ -128,6 +128,10 @@
     "Bash(gh *git@*)",
     "Bash(gh *-R*/*/*)",
     "Bash(gh *--repo*/*/*)",
-    "Bash(gh repo view */*/*)"
+    "Bash(gh repo view */*/*)",
+    "Bash(git *push *-fu*)",
+    "Bash(git *push *--mirror*)",
+    "Bash(git *push *--delete*)",
+    "Bash(git *push *--no-verify*)"
   ]
 }
