@@ -118,7 +118,7 @@ Slug rules:
 Examples:
 - "Add two-factor auth to login flow" → `add-two-factor-auth-to-login-flow`
 - "Bug: payment rounding (PR #123)" → `bug-payment-rounding-pr-123`
-- "Umbraco 17 — Bulk Import Stand alone Features" → `umbraco-17-bulk-import-stand-alone-features`
+- "Release 17 — Bulk Import and Export" → `release-17-bulk-import-and-export`
 
 If the title produces an empty slug (e.g., a non-Latin title with no obvious transliteration), use AskUserQuestion to ask the user for a slug.
 

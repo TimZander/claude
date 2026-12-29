@@ -180,9 +180,9 @@ Present a scannable **plan** and then stop and wait for explicit approval. Nothi
 **5c. Findings — pick which to post as inline PR comments.** Enumerate every deep-review finding as a numbered, selectable list, one per line, carrying its severity emoji, `file:line`, and description:
 
 ```
-[1] 🔴 UmbracoSite/Foo.cs:42 — null deref when bar is empty
-[2] 🟡 UmbracoSite/Foo.cs:88 — swallowed exception, no logging
-[3] 💡 UmbracoSite/Baz.cs:12 — extract magic number to a named const
+[1] 🔴 ContosoSite/Foo.cs:42 — null deref when bar is empty
+[2] 🟡 ContosoSite/Foo.cs:88 — swallowed exception, no logging
+[3] 💡 ContosoSite/Baz.cs:12 — extract magic number to a named const
 ```
 
 Then ask which to post as **individual inline comments anchored to their `file:line`**, offering shortcuts:
@@ -230,14 +230,14 @@ Under ADO's **comment-requirements branch policy** an unresolved thread blocks P
    git show origin/<sourceBranchShort>:<path>
    ```
 
-   `<path>` here is the repo-relative path **without** a leading slash — the leading `/` belongs only to ADO's `filePath` field, and `git show origin/x:/UmbracoSite/Foo.cs` fails outright. Take line N and check it:
+   `<path>` here is the repo-relative path **without** a leading slash — the leading `/` belongs only to ADO's `filePath` field, and `git show origin/x:/ContosoSite/Foo.cs` fails outright. Take line N and check it:
    - If the file has fewer than N lines, or the line's content plainly is not what the finding describes, **demote**. The usual cause is a finding about **deleted** code: its line number refers to the base side, and the tool exposes only `rightFile*` parameters — there is no left-side anchor — so anchoring it would pin the comment to unrelated content. This content check is the only mechanical test available; `file:line` alone cannot tell a removed line from an added one.
    - If the `git show` itself fails (ref not fetched, path absent from the source branch), **demote** rather than anchor on a guess. Do not fall back to a column-1 anchor here: a wrong-but-plausible anchor is worse than an honest top-level comment, and the fallback would hide a systematic problem (e.g. a leading slash on every path) behind results that all look fine.
 
    Read from `origin/<source>` by name, never from disk — by this point the checked-out ref is whatever deep-review restored (see Step 2), which is usually neither the source nor the base.
 
    **2c. Anchor** — for a finding that survives 2a and 2b:
-   - `filePath` = the finding's path **with** a leading `/` (e.g. `/UmbracoSite/Foo.cs`).
+   - `filePath` = the finding's path **with** a leading `/` (e.g. `/ContosoSite/Foo.cs`).
    - Anchor the whole line: `rightFileStartLine` and `rightFileEndLine` = the finding's line, `rightFileStartOffset: 1`, `rightFileEndOffset` = (length of the line read in 2b) + 1. For an empty line use `rightFileEndOffset: 2`, which anchors at column 1 — a zero-width `1 → 1` range is not verified against the API and there would be no second fallback.
    - `content` = the finding as a short comment: severity emoji + description (+ a one-line suggestion if deep-review gave one).
    - `status` per the rule at the top of this step.

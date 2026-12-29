@@ -48,7 +48,7 @@ Skill instructions and context for Claude.
 
 ## Example Values
 
-This is a public marketplace, so examples in READMEs, commands, scripts, tests and comments use placeholder names, never a real employer's organization, project, repository, server or source-control path. Use `contoso` throughout: org `contoso`, projects `Contoso Development` / `Contoso Databases`, repo `ContosoCore`, TFVC paths under `$/Contoso Databases/...`. Keep the space in a project name where a test covers URL encoding: the space is what it tests.
+This is a public marketplace, so examples are invented, never copied from a real employer's systems. [CLAUDE.md](CLAUDE.md#example-values-must-be-generic) has the full rule, the `contoso` names to prefer, and the one exception.
 
 ## Registering Your Plugin
 

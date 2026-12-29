@@ -52,9 +52,11 @@ The `pre-push` hook blocks pushes to `main`/`master` globally. To opt out for a 
 
 ## Example Values Must Be Generic
 
-This repository is public. Examples in docs, commands, scripts, tests and comments use placeholder names, never a real employer's organization, project, repository, server, database or source-control path. Use `contoso` throughout: org `contoso`, projects `Contoso Development` / `Contoso Databases`, repo `ContosoCore`, TFVC paths under `$/Contoso Databases/...`. Keep the space in a project name where a test covers URL encoding: the space is what it tests.
+This repository is public. Examples in docs, commands, scripts, tests and comments are invented, never copied from a real employer's systems. That covers organization, project, repository, branch, server, database, schema and object names, source-control paths, people's names, work item titles and commit messages. A bare ticket, PR or changeset number gives nothing away and is fine.
 
-The exception is the team's real default organization, which is configuration: `setup-env.sh`, `setup-env.ps1`, the tests of that step, `standards/`, and the step's description above.
+Any obviously generic name is fine; prefer `contoso` in new examples: org `contoso`, projects `Contoso Development` / `Contoso Databases`, repo `ContosoCore`, database `ContosoCustom`, TFVC paths under `$/Contoso Databases/...`. In a command an agent might run as written, use `<ORG>`-style placeholders instead.
+
+The one exception is the team's real default Azure DevOps organization, in the files that set or test it: `setup-env.sh`, `setup-env.ps1`, step 4 of Environment Setup above, `scripts/test_set-az-default-org.sh`, `scripts/test-set-azdevopsdefaultorg.ps1` and `standards/test-validate-settings.py`.
 
 ## Adding a New Plugin
 

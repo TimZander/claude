@@ -36,8 +36,8 @@
 #                                     CRLF on Windows
 #
 # NOT covered: real gh/az authentication and live network behavior. The output
-# shapes above were verified by hand against real tooling (GitHub PR 170, ADO
-# PR 4506); re-verify manually if a lookup section changes.
+# shapes above were verified by hand against real tooling (GitHub and
+# Azure DevOps pull requests); re-verify manually if a lookup section changes.
 
 set -u
 
@@ -220,7 +220,7 @@ cat > "$STUB_DIR/az" <<'STUB'
 # stderr, so the new call's stderr redirection could never be exercised by it.
 #
 # CRLF ON EVERY LINE, not just the last: real az on Windows terminates each line
-# with \r\n (verified against a live PR: `8421\r\n`). A `printf '%b\r\n'` over
+# with \r\n (verified against a live PR). A `printf '%b\r\n'` over
 # the whole list only marked the final id, so the strip-before-numeric-filter
 # invariant was tested on one element.
 case "$*" in
@@ -246,12 +246,12 @@ case "${STUB_MODE:-ok}" in
     empty)
         printf '\r\n'; exit 0 ;;
     short)
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\n'; exit 0 ;;
     noisy)
         echo "Command group 'repos pr' is in preview and under development." >&2
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\nrefs/heads/main\r\ncompleted\r\nContosoCore\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\nrefs/heads/main\r\ncompleted\r\nContosoCore\r\n'; exit 0 ;;
     otherrepo)
-        printf 'refs/heads/branches/7493-apm-errors-noticeerror-poc\r\nrefs/heads/main\r\ncompleted\r\nSomeOtherRepo\r\n'; exit 0 ;;
+        printf 'refs/heads/branches/7493-example-feature\r\nrefs/heads/main\r\ncompleted\r\nSomeOtherRepo\r\n'; exit 0 ;;
 esac
 # Work-item lookup's description query — see the note on the gh stub above.
 # CRLF here too: the body path must strip \r exactly like the branch path does.
@@ -263,7 +263,7 @@ case "$*" in
         fi
         printf '%b\r\n' "${STUB_PR_BODY:-A description with no linked work item.}"; exit 0 ;;
 esac
-printf '%s\r\n%s\r\n%s\r\nContosoCore\r\n' "${STUB_SOURCE:-refs/heads/branches/7493-apm-errors-noticeerror-poc}" "${STUB_TARGET:-refs/heads/main}" "${STUB_STATE:-completed}"
+printf '%s\r\n%s\r\n%s\r\nContosoCore\r\n' "${STUB_SOURCE:-refs/heads/branches/7493-example-feature}" "${STUB_TARGET:-refs/heads/main}" "${STUB_STATE:-completed}"
 STUB
 
 chmod +x "$STUB_DIR/gh" "$STUB_DIR/az"
@@ -511,7 +511,7 @@ assert_contains "KIND=pr" "$out" "ADO pr <N> resolves to a PR"
 # The trap: the branch legitimately contains a `branches/` segment, so only an
 # anchored refs/heads/ strip is correct. A greedy strip yields a branch that
 # does not exist.
-assert_contains "SOURCE_BRANCH=branches/7493-apm-errors-noticeerror-poc" "$out" \
+assert_contains "SOURCE_BRANCH=branches/7493-example-feature" "$out" \
     "ADO ref strips only the anchored refs/heads/ prefix"
 assert_contains "TARGET_BRANCH=main" "$out" "ADO target ref normalized"
 assert_contains "STATE=merged" "$out" "ADO 'completed' maps to merged"
@@ -525,7 +525,7 @@ unset STUB_ARGS_FILE
 
 out=$(STUB_MODE=noisy run_in "$ADO_REPO" --args "pr 4506"); rc=$?
 assert_exit 0 "$rc" "ADO preview notice on stderr still exits 0"
-assert_contains "SOURCE_BRANCH=branches/7493-apm-errors-noticeerror-poc" "$out" \
+assert_contains "SOURCE_BRANCH=branches/7493-example-feature" "$out" \
     "az stderr notice does not contaminate SOURCE_BRANCH"
 assert_contains "STATE=merged" "$out" "az stderr notice does not shift the fields"
 
@@ -903,7 +903,7 @@ assert_line "WORKITEM_LOOKUP=pr-body-unreadable" "$out" "pr-link: a body-only fa
 # is exactly how this block shipped red.
 ADO_WI_REPO="$TEST_TMPDIR/ado-branchprefix-repo"
 setup_repo "$ADO_WI_REPO" "https://dev.azure.com/contoso/Contoso%20Development/_git/ContosoCore" || exit 1
-git -C "$ADO_WI_REPO" checkout -q -b "branches/7493-apm-errors-noticeerror-poc" || exit 1
+git -C "$ADO_WI_REPO" checkout -q -b "branches/7493-example-feature" || exit 1
 out=$(STUB_WI_LINKS="8421" run_in "$ADO_WI_REPO" --args "focus on error handling")
 assert_line "KIND=none" "$out" "pr-link: no PR reference is still no PR"
 assert_ran "$out" "pr-link: no-PR run produced output" \
@@ -1112,7 +1112,7 @@ assert_line "WORKITEM_ID=7775" "$out" "ADO org comparison is case-insensitive"
 
 # The legacy and modern ADO hosts are the same organization spelled two ways.
 ADO_VS_REPO="$TEST_TMPDIR/ado-vs-repo"
-setup_repo "$ADO_VS_REPO" "https://contoso.visualstudio.com/Contoso/_git/ContosoCore" || exit 1
+setup_repo "$ADO_VS_REPO" "https://contoso.visualstudio.com/Proj/_git/ContosoCore" || exit 1
 out=$(run_in "$ADO_VS_REPO" --args "https://dev.azure.com/contoso/Proj/_workitems/edit/7775")
 assert_line "WORKITEM_ID=7775" "$out" "visualstudio.com origin accepts a dev.azure.com URL for the same org"
 
@@ -1459,10 +1459,10 @@ legit_remotes=(
     "https://dev.azure.com/contoso|ssh://git@ssh.dev.azure.com:22/v3/contoso/P/ContosoCore"
     "https://dev.azure.com/contoso|git@vs-ssh.visualstudio.com:v3/contoso/P/ContosoCore"
     "https://dev.azure.com/contoso|ssh://contoso@vs-ssh.visualstudio.com:22/v3/contoso/P/ContosoCore"
-    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/Contoso/_git/ContosoCore"
-    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/DefaultCollection/Contoso/_git/ContosoCore"
-    "https://contoso.visualstudio.com|https://u@contoso.visualstudio.com/Contoso/_git/ContosoCore"
-    "https://CONTOSO.visualstudio.com|https://CONTOSO.VisualStudio.com/Contoso/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/Proj/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://contoso.visualstudio.com/DefaultCollection/Proj/_git/ContosoCore"
+    "https://contoso.visualstudio.com|https://u@contoso.visualstudio.com/Proj/_git/ContosoCore"
+    "https://CONTOSO.visualstudio.com|https://CONTOSO.VisualStudio.com/Proj/_git/ContosoCore"
     "https://dev.azure.com/contoso|https://me%40corp.com@dev.azure.com/contoso/P/_git/ContosoCore"
     "https://contoso.visualstudio.com|https://me%40corp.com:p%2Fw@contoso.visualstudio.com/P/_git/ContosoCore"
     "https://dev.azure.com/contoso|ssh.dev.azure.com:v3/contoso/P/ContosoCore"

@@ -29,11 +29,11 @@ Translate natural-language asks into the right subcommand:
 | *"find procs that reference ColumnX under `$/Foo/Bar`"* | `grep --scope '$/Foo/Bar' --pattern 'ColumnX' --file-glob '*.sql'` |
 | *"show me the body of `$/Foo/Bar/dbo.MyProc.sql`"* | `read --path '$/Foo/Bar/dbo.MyProc.sql'` |
 | *"what's under `$/Foo/Bar`"* | `ls --scope '$/Foo/Bar'` (or add `--recursive` if they ask for the full tree) |
-| *"is there a function called `dbo.GetSalesAgents` under `$/Contoso/RedGate/Custom`"* | `ls --scope '$/Contoso/RedGate/Custom/Functions' --recursive` first, then `read --path '...'` on the hit |
-| *"what's in changeset 1391?"* or *"who made changeset 1391?"* | `changeset --id 1391` |
-| *"what files did changeset 1391 touch?"* | `changeset-files --id 1391` |
+| *"is there a function called `sales.GetCustomerOrders` under `$/Contoso Databases/RedGate/ContosoCustom`"* | `ls --scope '$/Contoso Databases/RedGate/ContosoCustom/Functions' --recursive` first, then `read --path '...'` on the hit |
+| *"what's in changeset 1234?"* or *"who made changeset 1234?"* | `changeset --id 1234` |
+| *"what files did changeset 1234 touch?"* | `changeset-files --id 1234` |
 
-When the user names a SQL object by schema-qualified name (e.g. `dbo.GetSalesAgents`), the RedGate SQL Source Control layout is `$/<Project>/RedGate/<Db>/{Stored Procedures,Functions,Views,Tables,Synonyms,Security/Schemas}/<schema>.<Name>.sql`. Narrow the `--scope` by kind when you can (`Functions/` vs `Stored Procedures/`) — much faster than recursive grep over the whole DB.
+When the user names a SQL object by schema-qualified name (e.g. `sales.GetCustomerOrders`), the RedGate SQL Source Control layout is `$/<Project>/RedGate/<Db>/{Stored Procedures,Functions,Views,Tables,Synonyms,Security/Schemas}/<schema>.<Name>.sql`. Narrow the `--scope` by kind when you can (`Functions/` vs `Stored Procedures/`) — much faster than recursive grep over the whole DB.
 
 ## Invocation
 
@@ -93,11 +93,11 @@ SCRIPT=$(find ~/.claude -name tfvc-search.py -path "*/tfvc-search/*" -type f 2>/
 # then block MSYS path translation for the TFVC $/... args via MSYS_NO_PATHCONV=1.
 command -v cygpath >/dev/null 2>&1 && { SCRIPT=$(cygpath -m "$SCRIPT") || exit 1; }
 MSYS_NO_PATHCONV=1 python "$SCRIPT" grep \
-  --org contoso --project "Contoso Databases" \
-  --scope '$/Contoso Databases/RedGate/ContosoCustom' \
+  --org <ORG> --project "<PROJECT>" \
+  --scope '<TFVC_PATH>' \
   --pattern 'ColumnX' --file-glob '*.sql' \
-  --mirror '/c/temp/contoso-tfvc-readonly' \
-  --mirror-prefix '$/Contoso Databases/RedGate/ContosoCustom'
+  --mirror '<MIRROR_PATH>' \
+  --mirror-prefix '<MIRROR_PREFIX>'
 ```
 
 When the mirror covers the full scope, the script skips REST entirely and walks the local filesystem — orders of magnitude faster and works offline. `read` also prefers the mirror on a per-file basis. The two flags must be given together or the script errors out.
