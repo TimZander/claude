@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Merges the team settings into the developer's settings.json, then removes
-# the allow entries the team has withdrawn. Called by setup-env.sh; the
+# the allow and ask entries the team has withdrawn. Called by setup-env.sh; the
 # PowerShell twin is scripts/Sync-TeamSettings.ps1, and the two must behave
 # the same.
 #
@@ -9,7 +9,7 @@
 #
 # - No target yet: the team file is copied in as the target.
 # - Otherwise scripts/merge_settings.py merges (team = base, the developer's
-#   values win, arrays are unioned) and drops the withdrawn allow entries.
+#   values win, arrays are unioned) and drops the withdrawn entries.
 # - A withdrawn list that is missing or malformed never blocks the merge: the
 #   team ask rules are still written, nothing is removed, and the exit code is 1.
 # - Before an update the previous file is copied to <target>.team-sync.bak and

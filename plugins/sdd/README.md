@@ -380,6 +380,13 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.5.15
+
+Update the plugin (`/plugin update sdd`). Only the `/sdd:spec-review` skill changes, so nothing in
+a repository does; `/sdd:init` only records the version. The skill no longer pre-approves `git log`, `git diff` and `git show`,
+because such a grant also covers flags that write files (`--output`) or read outside the
+repository (`--no-index`). Your own permission settings now decide.
+
 ## Upgrading to 0.5.14
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.

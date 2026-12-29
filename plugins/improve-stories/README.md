@@ -37,7 +37,7 @@ The command pre-approves no shell command and no write. It pre-approves only Rea
 What that means in use:
 
 - `gh` and `az` commands follow your own permission settings. Reads you have allowed (such as `gh issue view`) run without asking; the rest ask.
-- The iteration lookup runs `az devops invoke --org ...`, which asks under many settings. If you decline, the command asks you which iteration to use.
+- The iteration lookup runs `az devops invoke --org ...`, which may ask, depending on your settings. It uses only a `dev.azure.com` or `visualstudio.com` address without checking with you first. If you decline, the command asks you which iteration to use.
 - Every write is shown and confirmed in the chat first: descriptions, child items, split notes and audit comments in full, links as blocked/blocking pairs. The write itself (`gh issue edit`/`comment`/`create`, or the ADO `*_write` tools) then asks again unless you allowed it, so expect about two prompts per description written. GitHub links add a `gh api graphql` read and a write, and each asks. Denying a prompt skips just that write: one item's description, or one link.
 
 ## Multi-feature story detection

@@ -131,7 +131,7 @@ Write-Host ''
 
 Write-Host '=== Team Settings ==='
 
-# The merge and the removal of withdrawn grants live in their own script so
+# The merge and the removal of withdrawn rules live in their own script so
 # they can be tested in isolation (scripts/test-setup-env-integration.ps1). An
 # incomplete sync (an unreadable withdrawn list) is reported there; carry on
 # and fail at the end.
