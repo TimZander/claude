@@ -100,7 +100,7 @@ again() { : > "$NPM_LOG"; : > "$STUB_INIT_LOG"; }
 echo 'nodejs 22.13.0' > "$clone/.tool-versions"
 ready "the main checkout's .tool-versions, when it is the default branch's"
 again; echo 'nodejs path:./evil' > "$clone/.claude/.tool-versions"
-person "a .tool-versions between the worktree and the main checkout" ".claude/.tool-versions"
+person "a .tool-versions between the worktree and the main checkout" ".tool-versions, above this checkout"
 rm "$clone/.claude/.tool-versions"
 # Corepack looks above for a package.json that names a package manager, and reads .corepack.env there.
 echo 'COREPACK_NPM_REGISTRY=http://127.0.0.1:9' > "$clone/.corepack.env"
