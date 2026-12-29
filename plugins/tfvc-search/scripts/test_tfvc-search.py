@@ -81,6 +81,33 @@ def _http_error(code=500, reason="Server Error", body=b""):
     )
 
 
+class CommandFileTests(unittest.TestCase):
+    """The command file is what an agent follows, so its invocation is part of the behavior."""
+
+    TEXT = (SCRIPT.parents[1] / "commands" / "tfvc-search.md").read_text(encoding="utf-8")
+
+    def test_command_runs_the_script_of_its_own_plugin_copy(self):
+        # Arrange
+        own_script = "python '${CLAUDE_PLUGIN_ROOT}/scripts/tfvc-search.py' "
+        # Act
+        commands = [x for x in self.TEXT.splitlines() if x.startswith("MSYS_NO_PATHCONV=1 python ")]
+        # Assert
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertIn(own_script, command)
+
+    def test_command_does_not_search_for_a_script(self):
+        # Assert: a search can find an old version that is still on disk.
+        self.assertNotIn("find ~", self.TEXT)
+
+    def test_command_runs_in_the_users_conversation(self):
+        # Act
+        frontmatter = self.TEXT.split("---")[1]
+        # Assert: a fork hides progress, and a model setting would apply to the whole turn.
+        self.assertNotIn("context:", frontmatter)
+        self.assertNotIn("model:", frontmatter)
+
+
 class CliValidationTests(unittest.TestCase):
     # argparse writes validation errors to stderr and exits with code 2. Assertions
     # check stderr content (not just "any SystemExit") so a regression where the
