@@ -50,6 +50,12 @@ The `pre-push` hook blocks pushes to `main`/`master` globally. To opt out for a 
 - `plugins/` — First-party plugin directories.
 - `external_plugins/` — Community-submitted plugin directories.
 
+## Example Values Must Be Generic
+
+This repository is public. Examples in docs, commands, scripts, tests and comments use placeholder names, never a real employer's organization, project, repository, server, database or source-control path. Use `contoso` throughout: org `contoso`, projects `Contoso Development` / `Contoso Databases`, repo `ContosoCore`, TFVC paths under `$/Contoso Databases/...`. Keep the space in a project name where a test covers URL encoding: the space is what it tests.
+
+The exception is the team's real default organization, which is configuration: `setup-env.sh`, `setup-env.ps1`, the tests of that step, `standards/`, and the step's description above.
+
 ## Adding a New Plugin
 
 1. Create a plugin directory under `plugins/` or `external_plugins/` with at least a `README.md`.

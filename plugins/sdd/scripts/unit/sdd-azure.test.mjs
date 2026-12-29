@@ -637,7 +637,7 @@ test('run_completeBody_bypassReviewersWithApprovedPolicies_addsNoBypass', t => {
 // merge strategy" policy allows, squash first; named even under a bypass.
 for (const [what, mergePolicies, policies, more, want] of [
   ['no merge policy', [], [], [], 'squash'],
-  // As BgvSites' policy reads: only the allowed strategy is listed.
+  // As Azure DevOps returns it: only the allowed strategy is listed.
   ['a no-fast-forward-only policy', [mpol({ allowNoFastForward: true, scope: [{ refName: 'refs/heads/main', matchKind: 'Exact' }] })], [], [], 'noFastForward'],
   ['a squash-or-rebase policy', [mpol({ allowRebase: true, allowSquash: true })], [], [], 'squash'],
   ['a semi-linear policy', [mpol({ allowRebaseMerge: true })], [], [], 'rebaseMerge'],

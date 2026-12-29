@@ -136,7 +136,7 @@ Using the fields already fetched, skip items without needing their full descript
 - Scope mentions multiple distinct user-facing deliverables (separate pages, dashboards, workflows, APIs that users would reasonably treat as separate features)
 - Story size is at or above the team's threshold for "one story" (if points/hours are consistently scored)
 
-Use judgment: "update the settings panel and fix the breadcrumb bug" is a bugfix + small polish, not multi-feature. "Add day-use parking, parking restrictions, and parking override" clearly is. When an item is both multi-feature AND needs improvement, classify it as multi-feature — the split comes first, and the children get improved separately.
+Use judgment: "update the settings panel and fix the breadcrumb bug" is a bugfix + small polish, not multi-feature. "Add CSV export, scheduled exports, and export templates" clearly is. When an item is both multi-feature AND needs improvement, classify it as multi-feature — the split comes first, and the children get improved separately.
 
 **Detecting item type:** For ADO, use `System.WorkItemType`. For GitHub, infer from labels — issues labeled `bug` are bugs, others are features. If no labels exist, infer from the title and body content (error reports, "broken", "doesn't work" → bug; otherwise feature).
 

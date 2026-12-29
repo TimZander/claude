@@ -420,10 +420,10 @@ class CmdReadTests(unittest.TestCase):
     def test_project_with_spaces_is_url_encoded(self, urlopen, run):
         run.return_value = _fake_token_subprocess()
         urlopen.return_value = _http_response(b"")
-        tfvc.main(["read", "--org", "o", "--project", "BGV Databases", "--path", "$/S/F.sql"])
+        tfvc.main(["read", "--org", "o", "--project", "Contoso Databases", "--path", "$/S/F.sql"])
         called_url = urlopen.call_args[0][0].full_url
-        self.assertIn("/BGV%20Databases/", called_url)
-        self.assertNotIn("BGV Databases", called_url)
+        self.assertIn("/Contoso%20Databases/", called_url)
+        self.assertNotIn("Contoso Databases", called_url)
 
 
 class CmdGrepTests(unittest.TestCase):
