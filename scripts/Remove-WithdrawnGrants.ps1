@@ -43,13 +43,13 @@ function Read-WithdrawnGrants {
 }
 
 # Removes every entry of -Withdrawn from one list, $Settings.permissions.allow
-# (the default) or .ask (-List ask); "allow" below stands for the chosen list.
+# (the default) or .ask (-List ask).
 #  - The match is exact and case-sensitive (Ordinal), like the merge's dedup, so
 #    a personal entry that differs by one character is kept; every copy of a
-#    withdrawn entry goes. Non-string items in allow stay where they are. The
-#    "permissions" and "allow" keys are matched case-sensitively too.
-#  - $Settings is modified in place: permissions.allow is replaced with the kept
-#    entries. If permissions.allow is not a list, nothing is removed.
+#    withdrawn entry goes. Non-string items in the list stay where they are. The
+#    "permissions" and list keys are matched case-sensitively too.
+#  - $Settings is modified in place: the list is replaced with the kept
+#    entries. If it is not a list, nothing is removed.
 #  - -Withdrawn must hold only strings (Read-WithdrawnGrants guarantees it);
 #    anything else throws rather than being coerced to text.
 #  - Writes the removed entries to the pipeline, in the order they appeared.

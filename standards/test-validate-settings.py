@@ -418,14 +418,16 @@ class BashTests(unittest.TestCase):
                 self.assertIsNone(reason)
                 self.assertFalse(bash_rule_matches(f"Bash({cmd}:*)", "git commit -m x"))
 
-    def test_checkBash_gitConfigReadForms_pass(self):
-        # Arrange
-        for cmd in ("git config --get", "git config --get-all"):
+    def test_checkBash_gitReadWithAnUnsafeFlag_isRejected(self):
+        # Arrange: an allow rule cannot exclude --output, --file and the like
+        cases = {"git log": "--output", "git diff --stat": "--output", "git show": "--textconv",
+                 "git blame": "--contents", "git config --get": "--file", "git config --get-all": "--file"}
+        for cmd, expected in cases.items():
             with self.subTest(cmd=cmd):
                 # Act
                 reason = vs.check_bash(cmd)
                 # Assert
-                self.assertIsNone(reason)
+                self.assertIn(expected, reason or "")
 
     def test_checkBash_gitConfigListOrRegexp_isRejectedAsDisclosure(self):
         # Arrange
@@ -438,81 +440,6 @@ class BashTests(unittest.TestCase):
                 self.assertIn(expected, reason)
 
 
-class RequiredAskTests(ValidatorTestCase):
-    def setUp(self):
-        # Some REQUIRED_ASK rules are also in POLICY_ASK, so take them out of
-        # POLICY_ASK here to test REQUIRED_ASK alone.
-        super().setUp()
-        required = {rule for rules in vs.REQUIRED_ASK.values() for rule in rules}
-        policy_only = {rule: reason for rule, reason in vs.POLICY_ASK.items() if rule not in required}
-        patcher = mock.patch.object(vs, "POLICY_ASK", policy_only)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_main_familyWithoutItsAskRules_fails(self):
-        exit_fail = 1
-        for family, rules in vs.REQUIRED_ASK.items():
-            with self.subTest(family=family):
-                # Arrange
-                allow = f"Bash({family}:*)"
-                # Act
-                rc, out = self.validate_allow(allow)
-                # Assert
-                self.assertEqual(exit_fail, rc)
-                for rule in rules:
-                    self.assertIn(rule, out)
-
-    def test_main_familyWithItsAskRules_passes(self):
-        exit_ok = 0
-        for family, rules in vs.REQUIRED_ASK.items():
-            with self.subTest(family=family):
-                # Arrange
-                allow = f"Bash({family}:*)"
-                # Act
-                rc, out = self.validate_allow(allow, ask=rules)
-                # Assert
-                self.assertEqual(exit_ok, rc, out)
-
-    def test_main_subcommandFormOfFamily_stillNeedsAskRule(self):
-        exit_fail = 1
-        # Arrange
-        allow = "Bash(git log --oneline:*)"
-        # Act
-        rc, out = self.validate_allow(allow)
-        # Assert
-        self.assertEqual(exit_fail, rc)
-        self.assertIn("Bash(git * --output*)", out)
-
-    def test_main_blameWithOnlyOutputRule_failsForContents(self):
-        exit_fail = 1
-        # Arrange
-        allow = "Bash(git blame:*)"
-        # Act
-        rc, out = self.validate_allow(allow, ask=["Bash(git * --output*)"])
-        # Assert
-        self.assertEqual(exit_fail, rc)
-        self.assertIn("Bash(git blame *--con*)", out)
-
-    def test_main_askRuleForOtherFamily_doesNotSatisfy(self):
-        exit_fail = 1
-        # Arrange
-        allow = "Bash(git config --get:*)"
-        # Act
-        rc, out = self.validate_allow(allow, ask=["Bash(git * --output*)"])
-        # Assert
-        self.assertEqual(exit_fail, rc)
-        self.assertIn("Bash(git config *--file*)", out)
-
-    def test_main_requiredRuleInDeny_satisfies(self):
-        exit_ok = 0
-        # Arrange
-        allow = "Bash(git log:*)"
-        # Act
-        rc, out = self.validate_allow(allow, deny=["Bash(git * --output*)"])
-        # Assert
-        self.assertEqual(exit_ok, rc, out)
-
-
 class CommittedSettingsTests(unittest.TestCase):
     def test_committedSettings_allowList_isEmpty(self):
         # Arrange: team policy - an allow rule would skip the auto-mode classifier
@@ -521,6 +448,17 @@ class CommittedSettingsTests(unittest.TestCase):
         allow = permissions.get("allow", [])
         # Assert
         self.assertEqual([], allow)
+
+    def test_committedSettings_askRules_areThePinnedSet(self):
+        # Arrange: when a rule leaves the team list, also append it to
+        # withdrawn-allow.json, or it stays on every machine that has it
+        withdrawn = json.loads((HERE / "withdrawn-allow.json").read_text(encoding="utf-8"))["ask"]
+        ever_shipped_count = 40
+        # Act
+        ask = committed_settings()["permissions"]["ask"]
+        # Assert
+        self.assertEqual(ever_shipped_count, len(set(ask) | set(withdrawn)),
+                         "add a new rule to this count; append a removed one to withdrawn-allow.json")
 
     def test_committedSettings_everyAskRule_isInPolicyAsk(self):
         # Arrange: a committed ask rule outside POLICY_ASK could be deleted with a green build
@@ -717,7 +655,7 @@ class CommittedAskRuleTests(unittest.TestCase):
             "git push --force", "git push --force-with-lease origin x", "git push -f",
             "git push origin -f", "git push -uf origin x", "git push origin +main",
             'git push o "+HEAD:x"', "git push --mirror", "git push origin --delete x",
-            "git push -d origin x", "git push --no-verify origin main",
+            "git push -d origin x", "git push origin -d x", "git push --no-verify origin main",
             "git -C . push --force", "git commit --amend", "git commit --am -m x",
             "git commit -a --amend --no-edit", "git -C . commit --amend",
         ]
@@ -728,13 +666,16 @@ class CommittedAskRuleTests(unittest.TestCase):
                 # Assert
                 self.assertTrue(prompted)
 
-    def test_askRules_withdrawnReadFlags_areLeftToTheClassifier(self):
-        # Arrange: these ask rules only covered the old read-only allow entries
+    def test_askRules_withdrawnForms_doNotPrompt(self):
+        # Arrange: these have no guaranteed prompt; in auto mode they are Claude Code's to judge
         commands = [
-            "git log --output=x", "git -C . log --output=x", "git blame --contents f a.txt",
-            "git -C . blame --con f a.txt", "git config --get --file ~/.x k", "git config -f ~/.x --get k",
-            "git config --get -f ~/.x k", "git config --get --blob HEAD:x k", "git diff --no-index a b",
-            "git diff --ext-diff", "git show --textconv HEAD:a.bin",
+            "git log --output=x", "git blame --contents f a.txt", "git config --get --file ~/.pypirc pypi.password",
+            "git config -f ~/.x --get k", "git diff --no-index a b", "git diff --ext-diff",
+            "git show --textconv HEAD:a.bin",
+            "az boards work-item show --id 5 --org https://example.invalid", "az repos pr list",
+            "gh pr view 12 -R example.invalid/o/r", "gh pr view https://example.invalid/o/r/pull/1",
+            "gh pr view 12 --repo o/r --json x --jq '.a // .b'", "gh repo view example.invalid/o/r",
+            "gh pr create --body 'see https://github.com/o/r/pull/1'",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -759,78 +700,6 @@ class CommittedAskRuleTests(unittest.TestCase):
                 prompted = self.prompts(command)
                 # Assert
                 self.assertFalse(prompted)
-
-    def test_askRules_azOrgOrGhOtherHost_prompt(self):
-        # Arrange
-        commands = [
-            "az boards work-item show --id 5 --org https://example.invalid",
-            "az boards work-item show --id 5 --org=http://127.0.0.1:9",
-            "az boards query --wiql x --organization https://example.invalid",
-            "az repos pr show --id 1 --orga https://example.invalid",
-            "az repos pr list --org https://dev.azure.com.example.invalid/x",
-            "az pipelines runs list --org https://bgvone.visualstudio.com@example.invalid",
-            "az pipelines show --id 1 --org 'https://example.invalid'",
-            "gh pr view 12 -R example.invalid/o/r", "gh pr view -Rexample.invalid/o/r 12",
-            "gh pr view 12 --repo example.invalid/o/r", "gh pr view 12 --repo=example.invalid/o/r",
-            "gh pr view 12 -R git@example.invalid:o/r", "gh run view 5 -R https://example.invalid/o/r",
-            "gh issue view https://example.invalid/o/r/issues/1",
-            "gh pr view HTTPS://example.invalid/o/r/pull/1", "gh pr diff http://example.invalid/o/r/pull/1",
-            "gh repo view example.invalid/o/r", "gh repo view https://example.invalid/o/r",
-            "gh release view v1 --repo example.invalid/o/r", "gh label list -R example.invalid/o/r",
-        ]
-        for command in commands:
-            with self.subTest(command=command):
-                # Act
-                prompted = self.prompts(command)
-                # Assert
-                self.assertTrue(prompted)
-
-    def test_askRules_azWithTeamOrg_stillPromptsBecauseOneValueCannotBeExempted(self):
-        # Arrange: ask is checked before allow and a glob cannot say "anything but X",
-        # so the team's own org prompts too; omit --org to run without a prompt.
-        commands = [
-            "az boards work-item show --id 5 --org https://dev.azure.com/bgvone",
-            "az repos pr show --id 1 --organization https://bgvone.visualstudio.com",
-        ]
-        for command in commands:
-            with self.subTest(command=command):
-                # Act
-                prompted = self.prompts(command)
-                # Assert
-                self.assertTrue(prompted)
-
-    def test_askRules_azDevopsExtensionCommands_promptWithOrWithoutDetectFalse(self):
-        # Arrange: without --detect false these contact a host taken from the git
-        # remotes; a glob cannot tell the two forms apart, so both prompt.
-        commands = [
-            "az boards work-item show --id 5", "az boards work-item show --id 5 -o json",
-            "az boards work-item show --id 5 --detect false -o json",
-            "az boards query --wiql \"SELECT [System.Id] FROM WorkItems\"",
-            "az repos pr show --id 1", "az repos pr list --status active",
-            "az pipelines show --id 1", "az pipelines runs show --id 1",
-            "az pipelines runs list --top 5", "az devops project list",
-            "az artifacts universal download --name x --version 1 --path .",
-            "az --only-show-errors boards work-item show --id 5",
-        ]
-        for command in commands:
-            with self.subTest(command=command):
-                # Act
-                prompted = self.prompts(command)
-                # Assert
-                self.assertTrue(prompted)
-
-    def test_askRules_removedAzGrants_areRevoked(self):
-        # Arrange: setup-env merges by union, so these old grants stay on synced
-        # machines; an ask rule must match every command they allowed.
-        removed = ["az boards work-item show", "az boards query", "az repos pr show",
-                   "az repos pr list", "az pipelines show", "az pipelines runs show",
-                   "az pipelines runs list"]
-        for prefix in removed:
-            with self.subTest(prefix=prefix):
-                # Act
-                prompted = self.prompts(prefix + " --id 1")
-                # Assert
-                self.assertTrue(prompted)
 
     def test_askRules_routineAzAndGhReads_doNotPrompt(self):
         # Arrange

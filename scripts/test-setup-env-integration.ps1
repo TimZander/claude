@@ -110,6 +110,24 @@ Chk ($ask5c -cnotcontains 'Bash(git *--no-index*)' -and $ask5c -ccontains 'Bash(
 Chk ($raw5c -match $EmptyAllow) "the old allow entry goes in the same run"
 Chk (@($script:Output | Where-Object { $_ -ceq 'removed withdrawn team ask rule: Bash(git *--no-index*)' }).Count -eq 1) "the ask removal is reported"
 
+# 5d. The committed list removes every withdrawn ask rule and nothing else, reports
+#     them in file order after the write, and re-syncs without churn.
+$list5d = Get-Content -LiteralPath $WithdrawnSource -Raw | ConvertFrom-Json
+$user5d = [PSCustomObject]@{ permissions = [PSCustomObject]@{
+    allow = @($list5d.ask[0]); ask = @($list5d.ask) + @($TeamFile.permissions.ask) + @('Bash(mine *)') } }
+$raw5d = Invoke-Sync ($user5d | ConvertTo-Json -Depth 10)
+$b5d = $raw5d | ConvertFrom-Json
+$askLines5d = @($script:Output | Where-Object { $_ -like 'removed withdrawn team ask rule: *' } | ForEach-Object { $_.Substring(33) })
+Chk ((@($b5d.permissions.ask) -join '|') -ceq ((@($TeamFile.permissions.ask) + 'Bash(mine *)') -join '|')) "every withdrawn ask rule goes; team and personal rules stay"
+Chk (@($b5d.permissions.allow).Count -eq 1 -and $b5d.permissions.allow[0] -ceq $list5d.ask[0]) "an allow entry with a withdrawn ask rule's text is kept"
+Chk (($askLines5d -join '|') -ceq (@($list5d.ask) -join '|')) "every removed ask rule is reported, in file order"
+$mergedAt5d = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'Merged team settings into *' })
+$firstAsk5d = [array]::FindIndex([string[]]$script:Output, [Predicate[string]]{ param($x) $x -like 'removed withdrawn team ask rule: *' })
+Chk ($mergedAt5d -ge 0 -and $firstAsk5d -gt $mergedAt5d) "ask removals are reported after the write"
+Chk (@($script:Output | Where-Object { $_ -like 'To keep a grant*' }).Count -eq 0) "a removed ask rule alone prints no hint about allow entries"
+$raw5e = Invoke-Sync $raw5d
+Chk ($raw5e.Trim() -ceq $raw5d.Trim() -and $null -eq $script:Backup) "a second sync after ask removals changes nothing"
+
 # 6. A missing or malformed withdrawn list never blocks the merge: the ask rules
 #    still arrive, nothing is removed, and the sync reports incomplete.
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("itest-list-" + [guid]::NewGuid().ToString('N'))

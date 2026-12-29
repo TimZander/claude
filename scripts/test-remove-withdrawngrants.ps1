@@ -97,13 +97,14 @@ try {
     $listPath = Join-Path $scratch 'list.json'
     foreach ($case in $fixtures) {
         [System.IO.File]::WriteAllText($listPath, [string]$case.content, (New-Object System.Text.UTF8Encoding($false)))
-        $got = $null; $gotAsk = $null; $threw = $false
-        try { $got = Read-WithdrawnGrants -Path $listPath; $gotAsk = Read-WithdrawnGrants -Path $listPath -List ask } catch { $threw = $true }
+        $got = $null; $gotAsk = $null; $threw = $false; $threwAsk = $false
+        try { $got = Read-WithdrawnGrants -Path $listPath } catch { $threw = $true }
+        try { $gotAsk = Read-WithdrawnGrants -Path $listPath -List ask } catch { $threwAsk = $true }
         if ($case.valid) {
-            Assert ((-not $threw) -and $got -is [string[]] -and (Test-SameList $got $case.entries) -and $gotAsk -is [string[]] -and (Test-SameList $gotAsk @($case.askEntries | Where-Object { $null -ne $_ }))) "Read-WithdrawnGrants: $($case.name)"
+            Assert ((-not $threw) -and (-not $threwAsk) -and $got -is [string[]] -and (Test-SameList $got $case.entries) -and $gotAsk -is [string[]] -and (Test-SameList $gotAsk @($case.askEntries | Where-Object { $null -ne $_ }))) "Read-WithdrawnGrants: $($case.name)"
         }
         else {
-            Assert $threw "Read-WithdrawnGrants: $($case.name)"
+            Assert ($threw -and $threwAsk) "Read-WithdrawnGrants: $($case.name)"
         }
     }
     $threw = $false

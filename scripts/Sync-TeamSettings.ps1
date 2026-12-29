@@ -1,6 +1,6 @@
 # Merges the team settings into the developer's settings.json, then removes
-# the allow and ask entries the team has withdrawn. Dot-sourced by setup-env.ps1 and by
-# the tests (scripts/test-setup-env-integration.ps1). The bash twin is
+# the allow and ask entries the team has withdrawn. Dot-sourced by setup-env.ps1
+# and by the tests (scripts/test-setup-env-integration.ps1). The bash twin is
 # scripts/sync-settings.sh, and the two must behave the same.
 #
 # - No target yet: the team file is copied in as the target.
@@ -71,8 +71,10 @@ function Sync-TeamSettings {
     foreach ($rule in $removedAsk) {
         Write-Host "removed withdrawn team ask rule: $rule"
     }
-    if ($removed.Count + $removedAsk.Count -gt 0) {
-        Write-Host 'To keep one as your own rule, re-add it in another form, e.g. Bash(git log *) for Bash(git log:*).'
+    if ($removed.Count -gt 0) {
+        Write-Host ('To keep a grant as your own rule, re-add it in another form, e.g. Bash(git log *) for ' +
+            'Bash(git log:*). It then skips the auto-mode classifier for every flag, including ' +
+            'ones that write files, such as --output.')
     }
     return $complete
 }

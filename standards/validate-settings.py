@@ -26,12 +26,10 @@ fails (exit 1) unless:
         (currently empty).
     `Write(...)`, `Read(...)`, `WebFetch(...)` and every other type fail;
   - commands in `EXACT_ONLY` appear only in their exact, argument-free form;
-  - every allowed command family with a known file-writing, outside-repo-read
-    or disclosure flag is paired with the `ask` rules in `REQUIRED_ASK`;
   - every rule in `POLICY_ASK` is present in `ask` (or `deny`). These enforce
-    team policy (no force push, no amend) and keep commands that can print or
-    send a credential prompting. setup-env removes a withdrawn allow or ask
-    entry (standards/withdrawn-allow.json) only when a developer re-runs it;
+    team policy (no force push, no amend, no skipped hooks) and cover the
+    commands whose purpose is to print credentials, plus two MCP tools that
+    write local files;
   - `ask` and `deny` entries are well-formed rule strings.
 
 The surfaces are gated differently on purpose:
@@ -127,6 +125,14 @@ WRITE_CAPABLE = {
     "git bisect": "checks out commits; run executes a command",
     "git gc": "rewrites the object store", "git notes": "writes notes refs",
     "git replace": "writes replace refs", "git filter-branch": "rewrites history",
+    # read commands with a flag that writes a file, runs a program or reads any
+    # file; an allow rule cannot exclude a flag, and it skips the classifier
+    **{f"git {name}": "--output writes a file; --ext-diff/--textconv run a configured program"
+       for name in ("log", "diff", "show", "rev-list", "shortlog", "diff-tree", "diff-index",
+                    "diff-files", "range-diff", "whatchanged")},
+    "git blame": "--contents reads any file; --output writes one",
+    "git config --get": "--file/--blob read any file, including one that holds credentials",
+    "git config --get-all": "--file/--blob read any file, including one that holds credentials",
     "git config --list": "prints credentials embedded in remote URLs; --file reads any path",
     "git config --get-regexp": "a pattern like `.` dumps the whole config, incl. credentials in remote URLs",
     "git remote": "add/set-url/remove change where fetch and push go",
@@ -186,10 +192,6 @@ WRITE_CAPABLE = {
 FAMILY_ROOTS = {"git", "gh", "az", "aws", "gcloud", "docker", "kubectl",
                 "psql", "mysql", "sqlcmd", "cargo", "go"}
 
-# git read forms explicitly allowed through (more specific than the
-# "git config" write key above).
-BASH_READONLY_EXCEPTIONS = ("git config --get", "git config --get-all")
-
 # A family root followed by an option (`git -C dir`, `git -c k=v`,
 # `git --no-pager`) reaches every subcommand, just like the bare root. These
 # argument-free version checks are the only option-first forms allowed.
@@ -201,39 +203,20 @@ EXACT_ONLY = {
     "gh auth status": "-t/--show-token prints the auth token; allow only the bare `Bash(gh auth status)`",
 }
 
-# Allowed command families with a flag that writes a file or reads outside the
-# repo. An allow entry for the family is valid only if every rule listed here is
-# in `ask` (or `deny`), so that flag keeps prompting. The rules start at `git *`
-# so they also catch global options (`git -C . log --output=x`). The committed
-# allow list is empty, so most of these rules are withdrawn from the team file
-# (standards/withdrawn-allow.json). To allow such a family again, write its rules
-# here in another form: the sync removes the withdrawn text.
-_OUTPUT_ASK = "Bash(git * --output*)"
-_GIT_CONFIG_READ_ASK = (
-    "Bash(git config *--file*)", "Bash(git config -f*)", "Bash(git config * -f*)",
-    "Bash(git config *--blob*)", "Bash(git config *url*)",
-)
-REQUIRED_ASK = {
-    **{family: (_OUTPUT_ASK,) for family in (
-        "git log", "git diff", "git show", "git rev-list", "git shortlog", "git diff-tree",
-        "git diff-index", "git diff-files", "git range-diff", "git whatchanged")},
-    # git accepts --contents abbreviated down to --con; it reads any file.
-    "git blame": (_OUTPUT_ASK, "Bash(git blame *--con*)", "Bash(git * blame *--con*)"),
-    # --file/-f/--blob read any file; remote URLs can embed credentials.
-    "git config --get": _GIT_CONFIG_READ_ASK,
-    "git config --get-all": _GIT_CONFIG_READ_ASK,
-}
-
 # Ask rules the team file must always carry, each with the reason. Deleting one
 # reopens what it closes, so CI fails without it.
+#
+# Keep this list short. An ask rule prompts even in auto mode, and a rule that
+# prompts on harmless commands teaches people to approve without reading, which
+# protects less than the classifier. Add one only if it rarely fires and is
+# nearly always right when it does. Withdrawn so far (standards/withdrawn-allow.json):
+# the gh host rules mostly matched harmless text such as a jq filter, the az
+# rules mostly the team's own organization, and the git read-flag rules covered
+# allow entries that are withdrawn too.
 POLICY_ASK = {
-    # Ten rules for file-writing and outside-repo git flags (--output, --no-index,
-    # git config --file, ...) used to be here. They covered the read-only allow
-    # list withdrawn in 2026-11 on machines that had not re-synced; the sync now
-    # removes both (standards/withdrawn-allow.json), and the auto-mode classifier
-    # judges those flags. The rules below stay: they can print credentials.
+    # Commands that print credentials. They also override old allow grants on
+    # machines that have not re-synced.
     "Bash(git config *url*)": "remote URLs can embed credentials",
-    # These also override old `allow` grants on machines that have not re-synced.
     "Bash(git config *--list*)": "revokes the removed `git config --list:*` grant (prints credentials)",
     "Bash(git config -l*)": "short form of --list",
     "Bash(git config * -l*)": "short form of --list after other options",
@@ -241,31 +224,6 @@ POLICY_ASK = {
                                  "print the token (also prompts for other argument forms)"),
     "mcp__azure-devops__wit_get_work_item_attachment": "revokes the removed grant; savePath writes local files",
     "mcp__azure-devops__wit_work_item_attachment": "same tool under the consolidated ADO MCP name",
-    # Keep az/gh on the team's own hosts. An allow rule cannot limit flags, and
-    # an ask rule cannot exempt one value (ask beats allow), so these prompt for
-    # every form that can name a host: az sends the signed-in credential to
-    # whatever --org says, and gh connects to any host in -R or a URL.
-    "Bash(az *--org*)": ("--org/--organization (and every abbreviation az accepts, --orga...) can "
-                         "point az at any host, which receives the credential; even the team's "
-                         "own org prompts because one value cannot be exempted"),
-    # Without --org, azure-devops extension commands auto-detect the
-    # organization from the repo's git remotes (not only Azure DevOps hosts)
-    # and send the credential to the remote they pick, unless `--detect false`
-    # is passed. No setting turns detection off (the extension registers
-    # --detect without a configured default), and no glob can match "lacks
-    # --detect false", so every command in these groups prompts. These also
-    # revoke the removed `az boards work-item show`, `az boards query`,
-    # `az repos pr show/list`, `az pipelines show` and `az pipelines runs
-    # show/list` grants. The leading `*` catches global options before the group.
-    **{f"Bash(az *{group} *)": ("azure-devops extension commands send the credential to a host taken "
-                                "from the repo's git remotes unless --detect false is passed, and no "
-                                "rule can require that flag")
-       for group in ("boards", "repos", "pipelines", "devops", "artifacts")},
-    "Bash(gh *://*)": "a URL argument or -R URL can name any host (scheme matched in any case)",
-    "Bash(gh *git@*)": "-R git@HOST:OWNER/REPO names any host",
-    "Bash(gh *-R*/*/*)": "-R HOST/OWNER/REPO names any host (also -RHOST/...; github.com/... prompts too)",
-    "Bash(gh *--repo*/*/*)": "--repo HOST/OWNER/REPO and --repo=HOST/OWNER/REPO name any host",
-    "Bash(gh repo view */*/*)": "gh repo view HOST/OWNER/REPO names any host",
     # Team policy: never force push, never amend (standards/CLAUDE.md). `git *push`
     # also matches global options before the subcommand (git -C dir push --force).
     # Not covered: `git push origin :branch` deletes a ref, but a rule ending in `:*`
@@ -403,8 +361,6 @@ def check_bash(cmd: str):
     if "*" in cmd:
         return "wildcard inside the rule; only one trailing ` *` (or `:*`) is allowed"
     cmd = normalize_cmd(cmd)
-    if any(cmd == ex or cmd.startswith(ex + " ") for ex in BASH_READONLY_EXCEPTIONS):
-        return None
     tokens = cmd.split()
     if cmd in FAMILY_ROOTS:
         return "bare command-family root; wildcard would auto-approve every subcommand incl. writes"
@@ -549,12 +505,6 @@ def main() -> int:
     for rule, reason in POLICY_ASK.items():
         if rule not in prompting:
             violations.append(f"ask rule {rule!r} is missing  -> {reason}")
-    for family, rules in REQUIRED_ASK.items():
-        if any(cmd == family or cmd.startswith(family + " ") for cmd in allowed_cmds):
-            for rule in rules:
-                if rule not in prompting:
-                    violations.append(f"allow Bash({family} ...) needs ask rule {rule!r}  "
-                                      f"-> the flag writes a file or reads outside the repo")
 
     if violations:
         print(f"FAIL: {len(violations)} problem(s) in {path.name}:")

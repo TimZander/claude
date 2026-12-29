@@ -63,8 +63,9 @@ def merge(base, override):
     return override
 
 
-KEEP_HINT = ("To keep one as your own rule, re-add it in another form, "
-             "e.g. Bash(git log *) for Bash(git log:*).")
+KEEP_HINT = ("To keep a grant as your own rule, re-add it in another form, e.g. Bash(git log *) for "
+             "Bash(git log:*). It then skips the auto-mode classifier for every flag, including "
+             "ones that write files, such as --output.")
 
 
 def drop_withdrawn(settings, withdrawn, key="allow"):
@@ -141,7 +142,7 @@ def main(argv=None):
         print(f"removed withdrawn team grant: {rule}", file=sys.stderr)
     for rule in removed_ask:
         print(f"removed withdrawn team ask rule: {rule}", file=sys.stderr)
-    if removed or removed_ask:
+    if removed:
         print(KEEP_HINT, file=sys.stderr)
     print(json.dumps(merged, indent=2))
     return 0
