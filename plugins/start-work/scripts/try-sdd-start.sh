@@ -126,9 +126,9 @@ if [ "$rc" -ne 0 ]; then
     redact <"$TMP/setup-err" >&2
     check fail "--sdd-setup exited with $rc"
 elif grep -q '^sdd: note: setup is left to you' <<<"$setup_out"; then
-    check info "setup was left to the user (see the note above); expected only off the default branch"
+    check info "setup was left to the user (see the note above); expected only off the default branch, or below a folder the note names"
     if [ -z "$BASE" ]; then
-        check fail "setup was skipped from the default base, so the default branch wasn't recognised"
+        check fail "setup was skipped from the default base; the note above says why"
     fi
 elif grep -q '^sdd: warning:' <<<"$setup_out"; then
     redact <"$TMP/setup-err" >&2

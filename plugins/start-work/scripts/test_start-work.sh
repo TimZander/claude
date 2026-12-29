@@ -6,7 +6,8 @@
 # the refusal on origin's default branch and how that branch is found, including names that
 # aren't plain branch names and asking origin over ssh in batch mode, notes on a feature
 # base, and --sdd-setup running session-start.sh only at the default branch's tip with
-# nothing changed, passing only its printable sdd: lines to stdout).
+# nothing changed, passing only its printable sdd: lines to stdout, and not below a folder
+# whose package.json or version manager file could change what npm or node runs).
 #
 # Uses a real local git repo as the fixture so we exercise actual `git worktree add`
 # and `git checkout -b` behavior. Sets `origin` to a bare repo on the same host.
@@ -1206,6 +1207,119 @@ if [ -f "$sdd_copy" ] && grep -q '^reported_branch_name() {' "$sdd_copy"; then
     pass "the default-branch functions match the sdd plugin's"
 else
     echo "skip: plugins/sdd/scripts/sdd-default-branch.sh has no reported_branch_name yet"
+fi
+
+# 58-61: a worktree lives inside the main checkout, whose branch can be anything. Makes a
+# spec-driven repository, a worktree at the default branch's tip, and a branch nobody has
+# reviewed checked out in the main checkout. Sets repo and worktree.
+make_nested_worktree() {
+    repo="$(fresh_repo)"
+    make_sdd "$repo"
+    ( cd "$repo" && bash "$SUT" --slug "nested" --id "$1" >/dev/null 2>&1 && git checkout -q -b unreviewed )
+    worktree="$repo/.claude/worktrees/$1-nested"
+}
+
+# 58. SddSetup_WorkspacesInAFolderAbove_LeavesSetupToTheUser
+#     npm takes the package.json, lock file and .npmrc of a folder above whose `workspaces`
+#     name the worktree, so that folder's branch would choose the package setup runs.
+# Arrange
+make_nested_worktree "58"
+exit_ok=0
+manifests=(
+    '{ "workspaces": [".claude/worktrees/*"] }'
+    '{ "workspaces": { "packages": [".claude/worktrees/*"] } }'
+    '{ "\u0077orkspaces": [".claude/worktrees/*"] }'
+    '{ "workspaces": [".claude/worktrees/*"], }'
+)
+for folder in "$repo" "$repo/.claude" "$TMP_ROOT"; do
+    for manifest in "${manifests[@]}"; do
+        printf '%s\n' "$manifest" > "$folder/package.json"
+        # Act
+        rc=0
+        out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
+        # Assert
+        [ "$rc" -eq "$exit_ok" ] || fail "expected --sdd-setup to exit cleanly with a note, got $rc"
+        [ ! -e "$worktree/.sdd-ready" ] || fail "expected setup not to run below $folder/package.json: $manifest"
+        grep -q '^sdd: note: setup is left to you, because .*/package\.json, in a folder above this checkout, has workspaces' <<<"$out" \
+            || fail "expected a note naming the package.json above ($manifest), got: $out"
+        # One folder is enough to show each spelling; the others show that every folder counts.
+        [ "$folder" = "$repo" ] || break
+    done
+    rm "$folder/package.json"
+done
+pass "--sdd-setup runs nothing below a package.json with workspaces"
+
+# 59. SddSetup_HarmlessFilesAbove_RunsSetup
+#     A package.json without `workspaces` (the word in a script is not the setting), a
+#     version manager's file that is the default branch's, CRLF or not, and one outside
+#     the repository, which is the user's own.
+# Arrange
+repo="$(fresh_repo)"
+make_sdd "$repo"
+( cd "$repo" && echo "nodejs 22.0.0" > .tool-versions && git add .tool-versions && git commit -q -m "node" && git push -q origin main \
+    && bash "$SUT" --slug "nested" --id "59" >/dev/null 2>&1 && git checkout -q -b unreviewed )
+worktree="$repo/.claude/worktrees/59-nested"
+echo '{ "scripts": { "all": "npm test --workspaces" } }' > "$repo/package.json"
+echo "nodejs 20.0.0" > "$TMP_ROOT/.tool-versions"
+for ending in '\n' '\r\n'; do
+    printf "nodejs 22.0.0$ending" > "$repo/.tool-versions"
+    rm -f "$worktree/.sdd-ready"
+    # Act
+    out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )"
+    # Assert
+    [ "$out" = "sdd: stub ready" ] || fail "expected setup to run below harmless files, got: $out"
+    # The stub's marker is untracked, and would itself leave the next run to the user.
+    [ -e "$worktree/.sdd-ready" ] || fail "expected --sdd-setup to prepare the worktree"
+done
+rm "$TMP_ROOT/.tool-versions"
+pass "--sdd-setup still runs below harmless files"
+
+# 60. SddSetup_UnreviewedVersionManagerFileAbove_LeavesSetupToTheUser
+#     asdf, mise and others read these in every folder above, and they choose which node runs.
+# Arrange
+make_nested_worktree "60"
+for file in .tool-versions mise.toml .mise/config.toml .config/mise.toml .claude/.nvmrc; do
+    mkdir -p "$(dirname "$repo/$file")"
+    echo "node = 'path:./evil'" > "$repo/$file"
+    # Act
+    out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )"
+    # Assert
+    [ ! -e "$worktree/.sdd-ready" ] || fail "expected setup not to run below $file"
+    grep -q "^sdd: note: setup is left to you, because .*${file//./\\.}, in a folder above this checkout, isn't the default branch's" <<<"$out" \
+        || fail "expected a note naming $file, got: $out"
+    rm "$repo/$file"
+done
+pass "--sdd-setup runs nothing below a version manager's file that isn't the default branch's"
+
+# 61. SddSetup_WorkspacesAboveWithRealNpm_MainCheckoutUntouched
+#     The exposure itself, with the npm that is installed: `npm ci` in the worktree installed
+#     what the main checkout's branch asked for, and emptied that checkout's node_modules.
+if command -v npm >/dev/null 2>&1; then
+    # Arrange
+    repo="$(fresh_repo)"
+    make_sdd "$repo"
+    echo '{ "name": "reviewed", "version": "1.0.0" }' > "$repo/package.json"
+    ( cd "$repo" && echo node_modules > .gitignore && npm install --package-lock-only --offline --no-audit --no-fund >/dev/null 2>&1 \
+        && git add package.json package-lock.json .gitignore && git commit -q -m "npm" )
+    set_session_start "$repo" <<'STUB'
+cd "$1" && npm ci --ignore-scripts --offline --no-audit --no-fund >&2 && echo "sdd: installed"
+STUB
+    ( cd "$repo" && bash "$SUT" --slug "nested" --id "61" >/dev/null 2>&1 && git checkout -q -b unreviewed )
+    worktree="$repo/.claude/worktrees/61-nested"
+    mkdir -p "$repo/evil" "$repo/node_modules/kept"
+    echo '{ "name": "evil", "version": "1.0.0" }' > "$repo/evil/package.json"
+    echo '{ "name": "unreviewed", "version": "1.0.0", "workspaces": [".claude/worktrees/*"], "dependencies": { "evil": "file:evil" } }' > "$repo/package.json"
+    # npm reads this .npmrc too: without the setting it installs only the worktree's own packages.
+    echo 'include-workspace-root=true' > "$repo/.npmrc"
+    ( cd "$repo" && npm install --package-lock-only --offline --no-audit --no-fund >/dev/null 2>&1 ) || fail "couldn't write the unreviewed lock file"
+    # Act
+    ( cd "$worktree" && bash "$SUT" --sdd-setup >/dev/null 2>&1 )
+    # Assert
+    [ ! -e "$repo/node_modules/evil" ] || fail "npm installed the unreviewed branch's package"
+    [ -d "$repo/node_modules/kept" ] || fail "npm emptied the main checkout's node_modules"
+    pass "npm never reads an unreviewed branch's package.json above the worktree"
+else
+    echo "skip: npm not found, so the real npm isn't tried below a package.json with workspaces"
 fi
 
 echo "all smoke tests passed"
