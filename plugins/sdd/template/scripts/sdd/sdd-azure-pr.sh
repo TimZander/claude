@@ -78,9 +78,11 @@ trap 'rm -rf "$notes" 2>/dev/null' EXIT
 SDD_AZURE_PR_NOTES="$notes"
 [ -z "$windows" ] || SDD_AZURE_PR_NOTES="$(windows_path "$notes")"
 export SDD_AZURE_PR_NOTES
-# node's standard input is a pipe that only this script holds the other end of (3), so node sees it
-# close if this script is killed, and stops too.
-export SDD_AZURE_PR_PIPE=1
+# A pipe that only this script holds the writing end of (3): node sees it closed if this script is
+# killed, and stops too.
+SDD_AZURE_PR_PIPE="$notes/pipe"
+[ -z "$windows" ] || SDD_AZURE_PR_PIPE=stdin
+export SDD_AZURE_PR_PIPE
 child="" caught=""
 forward() {
     caught="$1"
@@ -100,11 +102,10 @@ if [ -n "$windows" ]; then
     child=$!
 else
     # Opened for both, since opening one end waits for the other.
-    { mkfifo "$notes/pipe" && exec 3<>"$notes/pipe" 4<"$notes/pipe"; } 2>/dev/null \
+    { mkfifo "$notes/pipe" && exec 3<>"$notes/pipe"; } 2>/dev/null \
         || cannot_run "cannot make a pipe in ${TMPDIR:-/tmp}"
-    node "$script" "$@" <&4 3>&- 4<&- &
+    node "$script" "$@" </dev/null 3>&- &
     child=$!
-    exec 4<&-
 fi
 [ -z "$caught" ] || forward "$caught"
 while :; do

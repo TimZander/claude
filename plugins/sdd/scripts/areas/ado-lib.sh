@@ -108,8 +108,8 @@ cat > "$azbin/az" <<'EOF'
 # fail, printing what it holds, and <kind>.<n>.hook runs first. A file named bom puts a byte order
 # mark first; signed-out makes az rest fail before it sends anything, as without `az login`;
 # die makes a completion touch kill-node, for die_shim, and then take a while; hang-patch makes one
-# take $HANG seconds, in a program that az starts and waits for, as the real az does; with
-# ignore-term, both ignore a polite stop. slow makes opening a PR, and slow-patch a completion, take 2 seconds.
+# take $HANG seconds, in a program that az starts and waits for, as the real az does, and hang-read
+# a read of the policies; with ignore-term, both ignore a polite stop. slow makes opening a PR, and slow-patch a completion, take 2 seconds.
 printf '%s\n' "$*" >> "$AZ_LOG"
 printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}" >> "$AZ_FIX/prompt.log"
 printf 'PYTHONIOENCODING=%s\n' "${PYTHONIOENCODING:-}" >> "$AZ_FIX/env.log"
@@ -124,10 +124,18 @@ serve() {
     [ ! -f "$F/bom" ] || printf '\357\273\277'
     if [ -f "$F/$1.$n.json" ]; then cat "$F/$1.$n.json"; else cat "$F/$1.json"; fi
 }
-hang() { # hanging gets the ids of az and of what it started
+hang() { # hanging gets the ids of az and of what it started, as the system knows them
     [ ! -f "$F/ignore-term" ] || trap '' TERM
-    sleep "$HANG" &
-    echo "$$ $!" > "$F/hanging.new" && mv "$F/hanging.new" "$F/hanging"
+    if [ -r "/proc/$$/winpid" ]; then
+        # A Windows program, like az's Python: Git Bash's own aren't children of what starts them.
+        NODE_OPTIONS="" node -e 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, process.env.HANG * 1000)' "$(cygpath -m "$F/started")" &
+        until [ -s "$F/started" ]; do sleep 0.2; done
+        echo "$(cat "/proc/$$/winpid") $(cat "$F/started")" > "$F/hanging.new"
+    else
+        sleep "$HANG" &
+        echo "$$ $!" > "$F/hanging.new"
+    fi
+    mv "$F/hanging.new" "$F/hanging"
     wait
 }
 arg() { # the value after a flag
@@ -137,7 +145,7 @@ arg() { # the value after a flag
 case "$1 $2 $3" in
     "repos pr list") serve list ;;
     "repos pr show") if [ -f "$F/patched" ]; then serve done; else serve pr; fi ;;
-    "repos pr policy") serve policies ;;
+    "repos pr policy") [ ! -f "$F/hang-read" ] || hang; serve policies ;;
     "repos policy list") serve merge-policies ;;
     "repos show --org") serve repo ;;
     "extension show --name")

@@ -172,12 +172,14 @@ until_there() { # file, what
     for _ in $(seq 300); do [ ! -e "$1" ] || return 0; sleep 0.2; done
     cat "$TMP_ROOT/out"; fail "test setup: $2: never got there"
 }
+runs() { # id, as the system knows it
+    if on_windows; then MSYS2_ARG_CONV_EXCL='*' tasklist /NH /FI "PID eq $1" | grep -qw "$1"; else kill -0 "$1" 2>/dev/null; fi
+}
 all_gone() { # what: neither the az that hung nor what it started is left
     local pid
     [ -s "$AZ_FIX/hanging" ] || fail "test setup: $1: nothing hung"
     for pid in $(cat "$AZ_FIX/hanging"); do
-        for _ in $(seq 25); do kill -0 "$pid" 2>/dev/null || continue 2; sleep 0.2; done
-        ps -ef 2>/dev/null | grep "$pid" || true
+        for _ in $(seq 25); do runs "$pid" || continue 2; sleep 0.2; done
         fail "$1: process $pid is still running"
     done
 }
@@ -186,12 +188,12 @@ stops() { # what; waits for a run whose launcher was killed to end, and to clean
     for _ in $(seq 50); do [ -n "$(ls -A "$scratch")" ] || break; sleep 0.2; done
     [ -z "$(ls -A "$scratch")" ] || { cat "$TMP_ROOT/out"; ls -AR "$scratch"; fail "$1: scratch files left"; }
 }
-hang_hook="sleep $HANG & echo \"\$\$ \$!\" > '\$AZ_FIX/hanging.new'; mv '\$AZ_FIX/hanging.new' '\$AZ_FIX/hanging'; wait"
-hang_read() { ado_scenario "$ahead" && printf '%s\n' "${hang_hook//\$AZ_FIX/$AZ_FIX}" > "$AZ_FIX/policies.1.hook"; }
+hang_read() { ado_scenario "$ahead" && touch "$AZ_FIX/hang-read"; }
 # A read, a completion and a git call that hang are given up after the limit.
 hang_read
 expect_exit 1 limited 15 merge --default main --pr 7
 nothing_sent "a read that never ends" 'still running after 15s'
+! grep -q 'could not be stopped' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a read that never ends: said to be still running"; }
 all_gone "a read that never ends"
 grep -qx 'GIT_TERMINAL_PROMPT=0' "$AZ_FIX/prompt.log" && ! grep -qx 'GIT_TERMINAL_PROMPT=' "$AZ_FIX/prompt.log" || fail "git may ask in the terminal"
 for how in hang-patch ignore-term; do

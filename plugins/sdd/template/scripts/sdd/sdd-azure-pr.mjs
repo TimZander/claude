@@ -108,13 +108,13 @@
 // Ctrl+C on Windows. If node itself is killed or crashes, sdd-azure-pr.sh reads there what had
 // been sent, says what may have happened, and deletes what the run left, except the ref once the
 // PATCH was being sent. If sdd-azure-pr.sh is killed, this ends the run as a signal does:
-// SDD_AZURE_PR_PIPE says that it holds the other end of standard input.
+// SDD_AZURE_PR_PIPE names the pipe that it holds the other end of.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
 // status.
 import { spawn, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -177,10 +177,13 @@ const stop = new AbortController()
 /** The folder of notes shared with sdd-azure-pr.sh, which lists them; empty when run without it. */
 const NOTES = process.env.SDD_AZURE_PR_NOTES ?? ''
 /**
- * Was sdd-azure-pr.sh killed? It holds the other end of this process's standard input, which
- * the system closes when it ends, however it ends. (A process id wouldn't do: it can be used
- * again, and that of a killed process stays in use until its parent has waited for it.)
+ * The pipe that sdd-azure-pr.sh holds the other end of, so the system closes that end when it
+ * ends, however it ends. (A process id wouldn't do: it can be used again, and that of a killed
+ * process stays in use until its parent has waited for it.) -1 on Windows, where the pipe is
+ * standard input, and when run without that script.
  */
+let launcherPipe = -1
+/** Set once that end was seen closed. */
 let launcherGone = false
 /** How often a pause, or a call that a signal ends, looks for a reason to stop. */
 const NOTE_CHECK_MS = 1000
@@ -322,7 +325,12 @@ function stopNoted() {
   }
 }
 
-function watchLauncher() {
+/** Starts watching sdd-azure-pr.sh's pipe. @param {string} pipe its path, or `stdin` */
+function watchLauncher(pipe) {
+  if (pipe !== 'stdin') {
+    launcherPipe = openSync(pipe, constants.O_RDONLY | constants.O_NONBLOCK)
+    return
+  }
   const gone = () => { launcherGone = true }
   process.stdin.on('end', gone).on('close', gone).on('error', gone).resume()
   // It must not keep this process running. (Not every kind of standard input can.)
@@ -331,12 +339,26 @@ function watchLauncher() {
   }
 }
 
+/** Was sdd-azure-pr.sh killed? */
+function launcherKilled() {
+  // Read, not waited for: macOS doesn't tell Node that a named pipe was closed.
+  if (launcherPipe !== -1 && !launcherGone) {
+    try {
+      launcherGone = readSync(launcherPipe, Buffer.alloc(1)) === 0
+    } catch (error) {
+      // EAGAIN: it is still open.
+      launcherGone = /** @type {NodeJS.ErrnoException} */ (error).code !== 'EAGAIN'
+    }
+  }
+  return launcherGone
+}
+
 /** Why the run has to stop now, or empty. */
 function reasonToStop() {
   if (stop.signal.aborted || stopNoted()) {
     return '- stopped by a signal'
   }
-  return launcherGone ? '- stopped, since sdd-azure-pr.sh was killed: run it again' : ''
+  return launcherKilled() ? '- stopped, since sdd-azure-pr.sh was killed: run it again' : ''
 }
 
 function stopIfAsked() {
@@ -358,10 +380,10 @@ async function pause(ms) {
 /** A program that couldn't be started, so it did nothing. */
 class NotStarted extends Ended {}
 
-/** Sends a signal to a program's process group, or asks if it has one left (0). @param {number} id @param {NodeJS.Signals | 0} signal */
-function signalGroup(id, signal) {
+/** Sends a signal to a process, or to a process group (its id, negative); 0 only asks. Is anything of it left? @param {number} id @param {NodeJS.Signals | 0} signal */
+function sendTo(id, signal) {
   try {
-    process.kill(-id, signal)
+    process.kill(id, signal)
     return true
   } catch (error) {
     // ESRCH: nothing is left of it. Another error: something is, that can't be reached.
@@ -378,13 +400,16 @@ function signalGroup(id, signal) {
 async function endAll(id) {
   if (ON_WINDOWS) {
     const taskkill = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
-    return spawnSync(taskkill, ['/PID', String(id), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: KILL_AFTER_MS * RM_RETRIES }).status === 0
+    // Its status doesn't tell: it also fails for a process that ended because another one had.
+    spawnSync(taskkill, ['/PID', String(id), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: KILL_AFTER_MS * RM_RETRIES })
   }
-  for (const signal of /** @type {const} */ (['SIGTERM', 'SIGKILL'])) {
-    signalGroup(id, signal)
+  // On Windows there are no groups, and taskkill has done the ending.
+  const target = ON_WINDOWS ? id : -id
+  for (const signal of /** @type {const} */ (ON_WINDOWS ? [0] : ['SIGTERM', 'SIGKILL'])) {
+    sendTo(target, signal)
     const end = performance.now() + KILL_AFTER_MS
     while (performance.now() < end) {
-      if (!signalGroup(id, 0)) {
+      if (!sendTo(target, 0)) {
         return true
       }
       await delay(GONE_CHECK_MS)
@@ -1247,7 +1272,7 @@ async function runMode(opts, waits) {
   }
   if (tmp !== '') {
     // sdd-azure-pr.sh removes its folder, unless it was killed.
-    removeFolder(NOTES !== '' && launcherGone ? NOTES : tmp)
+    removeFolder(NOTES !== '' && launcherKilled() ? NOTES : tmp)
   }
   if (ref.root !== '' && requested && state !== 'completed') {
     say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d ${ref.name}\` once the PR is settled`)
@@ -1267,7 +1292,7 @@ async function main(argv) {
   // names for verify, and GitHub's tokens too. The last four are sdd-azure-pr.sh's, for this
   // process only.
   if (process.env.SDD_AZURE_PR_PIPE) {
-    watchLauncher()
+    watchLauncher(process.env.SDD_AZURE_PR_PIPE)
   }
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_NOTES', 'SDD_AZURE_PR_PIPE', 'MSYS2_ARG_CONV_EXCL']) {
     delete process.env[name]
