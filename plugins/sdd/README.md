@@ -38,14 +38,24 @@ default branch's, reviewed when it merged:
 
 - it fetches the default branch from origin, then compares `package.json`, the lock files
   (`yarn.lock` too, which npm reads), `.npmrc`, everything in `scripts/sdd/`, and the files that tell
-  a version manager which node to run (`.tool-versions`, `mise.toml`) or corepack where to get npm
-  (`.corepack.env`), as they are on disk
-  (uncommitted, untracked and ignored files included), with that branch's;
+  a version manager which node to run (`.tool-versions`, `mise.toml`, `mise.lock` and the like) or
+  corepack where to get npm (`.corepack.env`), as they are on disk
+  (uncommitted, untracked and ignored files included), with that branch's. One of the last two kinds
+  that may name other files is refused, since those files aren't compared. Only plain versions, mise's
+  tasks and a short list of settings (such as `experimental`, `lockfile` and
+  `idiomatic_version_file_enable_tools`) pass; everything else does not, such as mise's `[env]`,
+  `[hooks]`, `[plugins]` and `include`, a `path:` version, `volta.extends` or `COREPACK_HOME`;
 - it refuses a branch with `node_modules` committed, a symlink or submodule that isn't the same on
   the default branch, committed files where OpenSpec's skills and commands are generated, a lock
   file that installs a folder or file of the repository or an `.npmrc` that names one, npm
   workspaces, here or in a folder above (npm would use that folder's lock file), and a checkout that
   is a submodule;
+- a worktree is usually inside the main checkout, which can have any branch checked out, and npm,
+  corepack, mise, proto, fnm and Node look in the folders above too. So it also refuses when the main
+  checkout, or a folder between, has a version manager's or corepack's file that isn't the default
+  branch's, a `package.json` that names a node or an npm (`packageManager`, `devEngines`,
+  `engines`, `volta`) unless this checkout's own settles that, or `node_modules` committed, also in a
+  submodule there, and when git can't read a repository above;
 - it always installs afresh, since a branch checked out earlier may have written into
   `node_modules`. That replaces the whole folder: what `npm rebuild` or `npm link` added is gone;
 - `openspec init`, which it runs, gets an empty Codex folder, since it can delete prompts from
@@ -62,7 +72,10 @@ default branch changed one of those files is refused until the default branch is
 When `/sdd:setup` says `left-to-person`, installing is a person's decision: a person runs the two
 commands below, or asks a session to, once they have read the branch's `package.json`,
 `package-lock.json`, `scripts/sdd/` and any `.npmrc` (npm obeys a project `.npmrc`: its registry,
-its `git`, its `script-shell`). `/sdd:archive-pr` and `/start-work` also install by themselves, each
+its `git`, its `script-shell`), and the files that `/sdd:setup` named. When it names something
+above the checkout, reading the branch isn't enough: first check out the up-to-date default branch
+there and move away files of your own that git ignores, or use a worktree outside that folder, and
+run `/sdd:setup` again. What it still names there is the default branch's own: read that, too. `/sdd:archive-pr` and `/start-work` also install by themselves, each
 in a clean checkout of the default branch's tip, from that tip's lock. A session never installs any
 other way on its own initiative, and nothing installs at session start, because a session can start in a checkout of a
 branch nobody has reviewed yet (a PR worktree for a review, say), and anything run from it would
@@ -411,6 +424,27 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.19
+
+Update the plugin (`/plugin update sdd`). `/sdd:setup` runs from the plugin, so its new rules hold at
+once. Re-running `/sdd:init` updates what `.claude/sdd-workflow.md` and the comment in
+`scripts/sdd/setup.sh` say about installing by hand, and `.claude/sdd-version`. What changes
+([above](#installing-the-pinned-openspec-cli) has the whole rule):
+
+- **`/sdd:setup` refuses more of what a branch in the main checkout could change** for a worktree
+  inside it: a `package.json` there that names a node or an npm, a committed `node_modules`, more of
+  the version managers' files (`mise.lock`, `.miserc.toml`, `.prototools.<env>` and others), and a
+  repository above that git can't read. A worktree outside that folder settles all of these. Checking
+  out the up-to-date default branch there settles what differs from it.
+- **More files count in the checkout itself, too**: an ignored `mise.local.lock` or
+  `.prototools.<env>`, say, now leaves setup to a person.
+- **A version manager's or corepack's file that may name other files is refused, even when it is the
+  default branch's.** Plain versions, mise's tasks and a short list of settings pass. A repository
+  whose `mise.toml` has anything else, such as `[env]`, `[hooks]`, `[plugins]`, `[alias]`, `include`, a
+  `path:` version, a tool's `postinstall` or a setting that isn't on the list, now always gets
+  `left-to-person`, with the number of the line. So does `volta.extends` in `package.json`. Move that
+  part to a file of your own in your home folder, or keep installing by hand.
 
 ## Upgrading to 0.5.18
 

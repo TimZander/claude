@@ -91,8 +91,8 @@ write_lock "$r" sha512-good "$GOOD_URL"
 out="$(hook_out "$r")"
 printf '%s\n' "$out" | grep -q "^sdd: the pinned OpenSpec CLI isn't installed here" || { echo "$out"; fail "not installed"; }
 printf '%s\n' "$out" | grep -qF '`npm ci --ignore-scripts --include=dev`, then `node scripts/sdd/setup-agent-skills.mjs`' || { echo "$out"; fail "no install step given"; }
-printf '%s\n' "$out" | grep -qF "A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc" || { echo "$out"; fail "install not left to a person"; }
-printf '%s\n' "$out" | grep -qF "/sdd:setup does both itself when those files are the default branch's." || { echo "$out"; fail "/sdd:setup not named"; }
+printf '%s\n' "$out" | grep -qF "Otherwise a person does, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc" || { echo "$out"; fail "install not left to a person"; }
+printf '%s\n' "$out" | grep -qF "/sdd:setup installs it when that is safe." || { echo "$out"; fail "/sdd:setup not named"; }
 no_directives "$out" "not installed"
 [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 2 ] || { echo "$out"; fail "extra lines"; }
 

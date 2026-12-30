@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sdd smoke test, area trusted-attacks: what a branch, or a checkout that isn't what it seems, could
 # use to make sdd-setup.sh (/sdd:setup) run code nobody reviewed, or answer wrongly. Each of these
-# got through, or gave a wrong answer, before 0.5.17 shipped.
+# got through, or gave a wrong answer, before 0.5.17 shipped, or, for the folders above, before 0.5.19.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh trusted-attacks
 set -euo pipefail
 . "$(dirname "$0")/trusted-lib.sh"
@@ -11,6 +11,14 @@ run_at() { # folder, what
     [ "$status" = 1 ] && [ "$(last)" = "sdd-setup: left-to-person" ] || { echo "$out"; fail "$2: exit $status"; }
     printf '%s\n' "$out" | grep '^- ' | grep -qF "submodule" || { echo "$out"; fail "$2: reason not given"; }
     nothing_ran "$2"
+}
+again() { : > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"; }
+# Makes $w a worktree inside $clone, at the default branch's tip.
+nest() {
+    git -C "$clone" fetch -q
+    nested="$clone/.claude/worktrees/w1"
+    git -C "$clone" worktree add -q -b nested "$nested" origin/main
+    w="$nested"
 }
 commit_seed() { cp "$seed/$1" "$w/$1"; advance; }
 
@@ -92,15 +100,11 @@ pair; mkdir -p "$w/.config/mise"; echo 'x' > "$w/.config/mise/config.toml"
 person "mise's settings in .config" ".config/mise/config.toml"
 pair; echo 'nodejs 22.13.0' > "$seed/.tool-versions"; commit_seed .tool-versions
 ready "a .tool-versions that is the default branch's"
-nested="$clone/.claude/worktrees/w1"
-git -C "$clone" fetch -q; git -C "$clone" worktree add -q -b nested "$nested" origin/main
-: > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"
-w="$nested"
-again() { : > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"; }
+nest; again
 echo 'nodejs 22.13.0' > "$clone/.tool-versions"
 ready "the main checkout's .tool-versions, when it is the default branch's"
 again; echo 'nodejs path:./evil' > "$clone/.claude/.tool-versions"
-person "a .tool-versions between the worktree and the main checkout" ".tool-versions, above this checkout"
+person "a .tool-versions between the worktree and the main checkout" ".claude/.tool-versions isn't the default branch's"
 rm "$clone/.claude/.tool-versions"
 # Corepack looks above for a package.json that names a package manager, and reads .corepack.env there.
 echo 'COREPACK_NPM_REGISTRY=http://127.0.0.1:9' > "$clone/.corepack.env"
@@ -118,6 +122,70 @@ ready "a clone inside another repository, whose .tool-versions is the user's own
 pair; echo 'a build setting' > "$w/.config"
 ready "a file called .config"
 pass "trusted-attacks: a branch can't choose which node or npm runs"
+
+# --- what else the main checkout can change, above a nested worktree -----------------------------
+# check-above.mjs decides, and start-work's test_check-above.mjs covers its rules. Here: that sdd
+# asks it, about a checkout that may be any branch, and passes on what it says.
+theirs="$SCRIPT_DIR/../../start-work/scripts/check-above.mjs"
+# In this repository, a copy that is missing or has moved fails.
+if [ -f "$theirs" ] || [ -f "$SCRIPT_DIR/../../../.claude-plugin/marketplace.json" ]; then
+    cmp -s "$SCRIPT_DIR/check-above.mjs" "$theirs" || fail "check-above.mjs differs from start-work's: copy the file you changed over the other"
+else
+    echo "skip: the start-work plugin isn't here, so its check-above.mjs isn't compared"
+fi
+pair; nest
+mkdir -p "$clone/node_modules/.bin"; echo evil > "$clone/node_modules/.bin/node"
+ready "a node_modules above that isn't committed"
+again; echo '{"packageManager":"npm@9.1.2","devEngines":{"runtime":{"name":"node"}}}' > "$clone/package.json"
+person "a package.json above that chooses npm" "/package.json has packageManager, which may choose"
+person "a package.json above that chooses node" "/package.json has devEngines.runtime, which may choose"
+mkdir -p "$clone/.config" "$clone/.rtx"
+for file in mise.lock .config/miserc.toml .prototools.dev .rtx/config.toml; do
+    echo x > "$clone/$file"
+    person "a version manager's $file above" "/$file isn't the default branch's"
+done
+git -C "$clone" add -f node_modules
+person "a node_modules above that is committed" "/node_modules is committed"
+printf '%s\n' "$out" | grep -q '^- above this checkout: .*node_modules is committed' || { echo "$out"; fail "the line doesn't say it is about a folder above"; }
+mkdir "$TMP_ROOT/unreadable"; echo 'gitdir: nowhere' > "$TMP_ROOT/unreadable/.git"
+git clone -q -c core.autocrlf=false "$origin" "$TMP_ROOT/unreadable/app"; w="$TMP_ROOT/unreadable/app"
+person "a folder above that git can't read" "git can't read, and it may be this one's (git rev-parse failed"
+
+pair; echo '{"name":"x","packageManager":"npm@10.9.2"}' > "$seed/package.json"; commit_seed package.json; nest
+echo '{"packageManager":"npm@9.1.2"}' > "$clone/package.json"
+ready "a package.json above, when the checkout chooses its own npm"
+
+# A file that is the default branch's can name others, which are the main checkout's, or this branch's.
+pair; printf '[env]\n_.source = "env.sh"\n' > "$seed/mise.toml"; commit_seed mise.toml
+person "a mise.toml of the default branch that names a file of this branch" "- mise.toml may choose which node or npm runs, and may name other files (line 1 isn't"
+pair; mkdir -p "$seed/.claude"; printf '[env]\n_.source = "env.sh"\n' > "$seed/.claude/mise.toml"; advance; nest
+git -C "$clone" merge -q --ff-only origin/main
+person "a mise.toml of the default branch that names a file above" "/.claude/mise.toml may choose which node or npm runs, and may name other files (line 1 isn't"
+pair; printf '# see the file\n[settings]\nidiomatic_version_file_enable_tools = ["node"]\n[tools]\nnode = "22"\n' > "$seed/mise.toml"; commit_seed mise.toml; nest
+cp "$seed/mise.toml" "$clone/mise.toml"
+ready "a mise.toml of the default branch that only names versions"
+again; mv "$w/mise.toml" "$w/moved.toml"
+person "the same, missing here" "mise.toml is on the default branch, and not here"
+
+# What was found stands when the rest can't be read, or checked.
+pair; mv "$w/package.json" "$w/moved.json"; mkdir "$w/package.json"
+person "a package.json that is a folder" "package.json differs from the default branch's"
+pair; cp -R "$SCRIPT_DIR/.." "$TMP_ROOT/plugin-half"; echo 'process.exit(7)' > "$TMP_ROOT/plugin-half/scripts/check-above.mjs"
+good="$SETUP"; SETUP="$TMP_ROOT/plugin-half/scripts/sdd-setup.sh"
+stopped "a check of the folders above that breaks off" "exit status 7"
+echo ' ' >> "$w/package.json"
+person "the same, with a changed file" "package.json differs from the default branch's"
+for i in 1 2 3 4 5 6 7 8 9 10 11; do echo x > "$w/scripts/sdd/extra-$i.mjs"; done
+person "the same, with more than it shows" "- and "
+printf '%s\n' "$out" | grep '^- ' | head -n 1 | grep -q 'there may be more than this.*exit status 7' || { echo "$out"; fail "the failure isn't said first"; }
+again; pair; : > "$TMP_ROOT/plugin-half/scripts/check-above.mjs"
+stopped "a check of the folders above that says nothing" "exit status 0"
+echo 'console.error("the reason it gives"); process.exit(3)' > "$TMP_ROOT/plugin-half/scripts/check-above.mjs"
+stopped "a check of the folders above that couldn't be made" "the reason it gives"
+echo 'console.log("one\ntwo"); process.exit(20)' > "$TMP_ROOT/plugin-half/scripts/check-above.mjs"
+person "a check of the folders above that finds two problems" "- two"
+SETUP="$good"
+pass "trusted-attacks: nothing in the folders above changes which node, npm or modules run"
 
 pair; printf '# yarn lockfile v1\n' > "$w/yarn.lock"
 person "a yarn.lock, which npm ci fills an incomplete lock from" "yarn.lock"

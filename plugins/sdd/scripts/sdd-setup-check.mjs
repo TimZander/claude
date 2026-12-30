@@ -9,8 +9,7 @@
 //     its own lock from it): the same, or absent from both;
 //   - scripts/sdd/: the same files, and no others, ignored ones included;
 //   - the files that tell a version manager which node to run (.tool-versions, mise.toml and so
-//     on), or corepack where to get npm (.corepack.env), here and, for a worktree inside another
-//     checkout of the repository, above it.
+//     on), or corepack where to get npm (.corepack.env): check-above.mjs compares them.
 // A file is the same when its bytes are <commit>'s, or are once Windows line endings are undone;
 // a shell script's must be exactly <commit>'s, since bash can read a carriage return as text.
 // It also refuses what could bring other code in, or send what setup writes elsewhere:
@@ -19,19 +18,22 @@
 //   - a lock file, though it is <commit>'s, that installs a folder or a file of the repository:
 //     those aren't compared, and nor are the package.json files that `workspaces` names;
 //   - an .npmrc, though it is <commit>'s, that names a file of the repository;
-//   - a package.json with `workspaces` in a folder above: npm then takes that folder's lock file
-//     and .npmrc in place of this checkout's;
+//   - what check-above.mjs finds: in the folders above, `workspaces`, a committed node_modules and
+//     whatever else could choose node, npm or modules; and here or there, a version manager's file
+//     that may name another file, though it is <commit>'s;
 //   - a committed file where OpenSpec's skills and commands are generated, unless <commit> has it.
 // It can't see what an earlier checkout of a branch wrote into node_modules: sdd-setup.sh always
 // installs afresh.
 //
 // With no problem it prints `same` and exits 0. Else it prints a `- ` line for each and exits 20,
-// or, if it couldn't check, one with the reason and exits 3. Node itself exits 1 when it breaks off.
+// or, if it couldn't check, one with the reason and exits 3; when it had found problems by then, that
+// one comes first, and it exits 20. Node itself exits 1 when it breaks off.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { cleanEnv, gitFromPathOnly } from '../template/scripts/sdd/sdd-archive.mjs'
 import { isSpecialMode, tracksNodeModules, treeEntries } from '../template/scripts/sdd/sdd-config.mjs'
 
@@ -42,13 +44,10 @@ const SETUP = `${SCRIPTS}/setup.sh`
 const MAX_FILE_BYTES = 16 * 1024 * 1024
 const MAX_GIT_BYTES = 256 * 1024 * 1024
 const MAX_GIT_MS = 120_000
+const MAX_ABOVE_MS = 300_000
 const MAX_SHOWN = 10
 const PROBLEMS_FOUND = 20
 const COULD_NOT_CHECK = 3
-/** What asdf, mise, proto, nodenv and Volta read to choose a node, and corepack an npm, at the top of a folder. */
-const NODE_CHOOSERS = /^(\.corepack\.env|\.tool-versions|\.?mise(\..+)?\.toml|\.?mise|\.rtx\.toml|\.node-version|\.nvmrc|\.prototools|\.volta)$/i
-/** The same in a folder's .config/. */
-const NODE_CHOOSERS_IN_CONFIG = /^mise(\..+)?(\.toml)?$/i
 /** Where OpenSpec generates its skills and commands, for any tool. */
 const GENERATED = /(^|\/)(skills\/openspec-[^/]*|(commands|prompts)\/(opsx|openspec)[^/]*)(\/|$)/i
 /** npm settings that hold a path, and those that hold a program: a path only with a slash in it. */
@@ -135,27 +134,14 @@ function committed() {
   return ids
 }
 
-/** The files that choose a node in this folder, as paths from the checkout. @param {string} folder '' or ending in / @returns {string[]} */
-function nodeChoosers(folder) {
-  const found = (/** @type {string} */ within, /** @type {RegExp} */ names) => (kindOf(within || '.') === 'folder'
-    ? readdirSync(join(root, within), { withFileTypes: true }).filter(x => names.test(x.name))
-      .flatMap(x => (x.isDirectory() ? pathsUnder(`${within}${x.name}`) : [`${within}${x.name}`]))
-    : [])
-  return [...found(folder, NODE_CHOOSERS), ...found(`${folder}.config/`, NODE_CHOOSERS_IN_CONFIG)]
-}
-
 function checkFiles() {
   const inScripts = `${SCRIPTS}/`
-  const choosers = (/** @type {string} */ x) => {
-    const [top, second] = x.split('/')
-    return NODE_CHOOSERS.test(top) || (top === '.config' && NODE_CHOOSERS_IN_CONFIG.test(second ?? ''))
-  }
-  const wanted = new Map([...committed()].filter(([x]) => FILES.includes(x) || x.startsWith(inScripts) || choosers(x)))
+  const wanted = new Map([...committed()].filter(([x]) => FILES.includes(x) || x.startsWith(inScripts)))
   if (!wanted.has(SETUP)) {
     problems.push(`the default branch has no ${SETUP}`)
     return
   }
-  const onDisk = [...FILES.filter(x => kindOf(x) !== 'absent'), ...nodeChoosers('')]
+  const onDisk = FILES.filter(x => kindOf(x) !== 'absent')
   for (const folder of ['scripts', SCRIPTS]) {
     if (kindOf(folder) !== 'folder') {
       problems.push(`${folder} is not a plain folder here`)
@@ -198,49 +184,19 @@ function checkTree() {
   }
 }
 
-/** A JSON file's `workspaces`, or true when it can't be read and may have some. @param {string} file */
-function workspacesOf(file) {
-  const text = readFileSync(file, 'utf8')
-  try {
-    return JSON.parse(text.replace(/^\ufeff/, ''))?.workspaces
-  } catch {
-    return text.includes('workspaces') || undefined
-  }
-}
-
-/** What npm, and a version manager, read in the folders above the checkout. */
+/**
+ * What npm, Node, corepack and version managers read in the folders above, and what chooses node or
+ * npm here: check-above.mjs, the same file as start-work's, decides.
+ */
 function checkAbove() {
-  const gitFolder = (/** @type {string} */ x) => resolve(x, git(['-C', x, 'rev-parse', '--git-common-dir']).trim())
-  const isOurs = (/** @type {string} */ x) => {
-    try {
-      return relative(own, gitFolder(x)) === ''
-    } catch {
-      return false // Not a repository git can read, so not the one this checkout belongs to.
-    }
-  }
-  const isThere = (/** @type {string} */ x) => lstatSync(x, { throwIfNoEntry: false }) !== undefined
-  const own = gitFolder(root)
-  /** @type {string[]} */
-  let passed = []
-  for (let folder = dirname(resolve(root)), last = resolve(root); folder !== last; last = folder, folder = dirname(folder)) {
-    const manifest = join(folder, 'package.json')
-    if (isThere(manifest) && workspacesOf(manifest) !== undefined) {
-      problems.push(`${shown(manifest)}, above this checkout, has workspaces, and npm may use that folder's lock file and .npmrc instead`)
-    }
-    passed.push(folder)
-    // Another repository's checkout, or a home folder kept in git, isn't this repository's branch.
-    if (isThere(join(folder, '.git')) && isOurs(folder)) {
-      for (const above of passed) {
-        const up = `${relative(resolve(root), above).replaceAll('\\', '/')}/`
-        for (const path of nodeChoosers(up)) {
-          const id = above === folder ? committed().get(path.slice(up.length)) : undefined
-          if (id === undefined || difference(path, id) !== '') {
-            problems.push(`${shown(join(above, path.slice(up.length)))}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
-          }
-        }
-      }
-      passed = []
-    }
+  // From this process's own folder, the plugin's: Windows looks for git in the current one first.
+  const { status, stdout, stderr, error } = spawnSync(process.execPath, [fileURLToPath(new URL('check-above.mjs', import.meta.url)), resolve(root), commit], {
+    env: cleanEnv(), encoding: 'utf8', maxBuffer: MAX_GIT_BYTES, timeout: MAX_ABOVE_MS, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (status === PROBLEMS_FOUND) {
+    problems.push(...stdout.trim().split('\n'))
+  } else if (status !== 0 || stdout !== 'ok\n') {
+    throw new Error(error?.message ?? (stderr.trim() || `check-above.mjs ended with exit status ${status}`))
   }
 }
 
@@ -306,8 +262,13 @@ try {
     checkLocks()
   }
 } catch (error) {
-  console.log(`- the check of this checkout's install files failed: ${shown(String(error instanceof Error ? error.message : error))}`)
-  process.exit(COULD_NOT_CHECK)
+  const failure = `${problems.length === 0 ? '' : 'there may be more than this, since '}the check of this checkout's install files failed: ${shown(String(error instanceof Error ? error.message : error))}`
+  if (problems.length === 0) {
+    console.log(`- ${failure}`)
+    process.exit(COULD_NOT_CHECK)
+  }
+  // What was found stands, whatever the rest would have said. First, so that MAX_SHOWN keeps it.
+  problems.unshift(failure)
 }
 if (problems.length === 0) {
   console.log('same')

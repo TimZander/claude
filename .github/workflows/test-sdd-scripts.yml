@@ -20,6 +20,8 @@ on:
   pull_request:
     paths:
       - "plugins/sdd/**"
+      # sdd ships the same file; trusted-attacks fails when they differ.
+      - "plugins/start-work/scripts/check-above.mjs"
       - ".github/workflows/test-sdd-scripts.yml"
   push:
     branches: [main]
