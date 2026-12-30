@@ -37,12 +37,16 @@
 #   BRANCH=<branch>
 #   WORKTREE_PATH=<path>     (only in worktree mode)
 #
-# --sdd-setup runs the checkout's scripts/sdd/setup.sh (or session-start.sh) only when the checkout is
-# exactly the default branch's tip, with no local changes or untracked files: that script is
-# repository code, and start-work runs without a permission prompt. Otherwise it prints a
-# `sdd: note:` leaving setup to the user. It prints only `sdd:` lines on stdout (printable
-# ASCII); the script's other output, its stderr included, goes to stderr marked
-# `sdd-setup| `. A failing setup script is a `sdd: warning:` line, not an error.
+# --sdd-setup runs the checkout's scripts/sdd/setup.sh (or session-start.sh). That script is
+# repository code, and start-work runs without a permission prompt, so it runs only when:
+#   - the checkout is exactly the default branch's tip;
+#   - it has no local changes or untracked files;
+#   - no folder above it could change what npm or node runs, which check-above.mjs decides: a
+#     worktree is inside the main checkout, whose branch can be anything.
+# If any of these doesn't hold, or can't be checked, it prints a `sdd: note:` leaving setup to
+# the user. It prints only `sdd:` lines on stdout (printable ASCII); the script's other output,
+# its stderr included, goes to stderr marked `sdd-setup| `. A failing setup script is a
+# `sdd: warning:` line, not an error.
 #
 # Exit codes: 2 for an argument problem (a missing or invalid value, an unknown
 # argument, a --base that is not a plain branch name, --sdd-setup with other arguments);
@@ -57,6 +61,9 @@ SLUG=""
 BASE="main"
 USE_WORKTREE=1
 SETUP_ONLY=0
+# check-above.mjs exits with this when it found problems, and with anything else but 0 when it
+# couldn't check.
+PROBLEMS_ABOVE=20
 
 usage() {
     cat >&2 <<USAGE
@@ -208,18 +215,17 @@ read_default_branch() {
 }
 
 # --sdd-setup: prepare the current checkout with its own scripts/sdd/setup.sh (session-start.sh
-# in a repository set up before sdd 0.5.2). That
-# is repository code run without a permission prompt, so it runs only when the checkout is
-# exactly the default branch's tip (a branch start-work just created from it) with nothing
-# changed or added: what runs is then what the default branch holds. Anything else is a note
-# leaving setup to the user. Only `sdd:` lines reach stdout; the script's other output goes
-# to stderr marked `sdd-setup| `, to keep the handoff to the script's status lines.
+# in a repository set up before sdd 0.5.2), when what runs is what the default branch holds. The
+# header says when that is; anything else is a note leaving setup to the user. Only `sdd:` lines
+# reach stdout; the script's other output goes to stderr marked `sdd-setup| `, to keep the
+# handoff to the script's status lines.
 run_sdd_setup() {
-    local root mode default tip out rc=0 script=""
+    local root mode default tip above again here out rc=0 script=""
     if ! root="$(git rev-parse --show-toplevel 2>/dev/null)" || [ ! -f "$root/.claude/sdd-workflow.md" ]; then
         echo "error: --sdd-setup must run inside a checkout of a spec-driven repository (one with .claude/sdd-workflow.md)" >&2
         exit 1
     fi
+    here="$(cd "$(dirname "$0")" && pwd)"
     cd "$root"
     # setup.sh since sdd 0.5.2; session-start.sh in a repository set up by an earlier sdd.
     for candidate in scripts/sdd/setup.sh scripts/sdd/session-start.sh; do
@@ -246,6 +252,19 @@ run_sdd_setup() {
     fi
     if [ -n "$(git status --porcelain)" ]; then
         echo "sdd: note: setup is left to you, because this checkout has local changes or untracked files, so what would run isn't exactly origin/$default. /sdd:setup (sdd 0.5.17 or later) may still do it; otherwise, once you have checked them, run \`bash $script\` here."
+        return
+    fi
+    # From /, where no version manager's file of the checkout can choose the node this runs on.
+    # Checked once: a branch switched above while npm ci runs isn't seen.
+    above="$(cd / && node "$here/check-above.mjs" "$root" "$tip" </dev/null)" || rc=$?
+    again="\`start-work.sh --sdd-setup\` checks again; running \`bash $script\` yourself doesn't check, so do that only when you trust those files."
+    if [ "$rc" -eq "$PROBLEMS_ABOVE" ]; then
+        above="$(printf '%s\n' "$above" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')"
+        printf 'sdd: note: setup is left to you, because files outside this branch could change what it runs: %s. Read them, then restore or remove them, or start in the main checkout itself with --no-worktree. %s\n' "$above" "$again" | printable
+        return
+    fi
+    if [ "$rc" -ne 0 ] || [ "$above" != "ok" ]; then
+        echo "sdd: note: setup is left to you, because the folders above this checkout couldn't be checked for files that change what it runs: node is missing, didn't start from /, or reported the error shown on stderr. $again"
         return
     fi
     echo "sdd: preparing this checkout ($script; npm ci may take a few minutes)..." >&2
