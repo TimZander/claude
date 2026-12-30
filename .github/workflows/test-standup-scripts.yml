@@ -1,0 +1,34 @@
+name: test-standup-scripts
+
+# The tests use real git repositories and mocked gh answers, and need no network. Windows is in the
+# matrix because paths and output encoding work differently there; Python 3.9 is the oldest supported.
+on:
+  pull_request:
+    paths:
+      - "plugins/standup/**"
+      - ".github/workflows/test-standup-scripts.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  standup-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.9" } # not offered on newer Ubuntu
+          - { os: ubuntu-latest, python: "3.x" }
+          - { os: macos-latest, python: "3.x" }
+          - { os: windows-latest, python: "3.x" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python plugins/standup/scripts/test_collect.py

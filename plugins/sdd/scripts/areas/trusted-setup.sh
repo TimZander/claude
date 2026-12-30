@@ -52,7 +52,7 @@ NPM_FAILS=1 run_setup "$w"
 pass "trusted-setup says when setup didn't complete"
 
 # --- anything else: left to a person, and nothing runs ----------------------------------------
-evil='import("node:fs").then(x => x.writeFileSync(process.env.RAN, ""))'
+evil='import("node:fs").then(x => x.writeFileSync(process.env.OPENSPEC_STUB_RAN, ""))'
 
 pair; echo ' ' >> "$w/package.json"; commit "$w"
 person "a committed package.json" "package.json"
@@ -64,7 +64,7 @@ pair; echo 'registry=https://evil.example/' > "$w/.npmrc"
 person "an untracked .npmrc" ".npmrc"
 pair; echo "$evil" >> "$w/scripts/sdd/setup-agent-skills.mjs"; commit "$w"
 person "a changed script" "scripts/sdd/setup-agent-skills.mjs"
-pair; echo 'touch "$RAN"' >> "$w/scripts/sdd/setup.sh"; git -C "$w" update-index --assume-unchanged scripts/sdd/setup.sh
+pair; echo 'touch "$OPENSPEC_STUB_RAN"' >> "$w/scripts/sdd/setup.sh"; git -C "$w" update-index --assume-unchanged scripts/sdd/setup.sh
 person "a change git is told to ignore" "scripts/sdd/setup.sh"
 pair; echo "$evil" > "$w/scripts/sdd/extra.mjs"; echo extra.mjs >> "$(git -C "$w" rev-parse --git-common-dir)/info/exclude"
 person "an ignored extra file" "scripts/sdd/extra.mjs"
@@ -104,7 +104,7 @@ pass "trusted-setup leaves a lock that installs from the checkout to a person"
 pair; echo ' ' >> "$seed/package.json"; advance
 person "a default branch that moved on" "package.json"
 # Local names that look like the remote's change nothing.
-pair; echo 'touch "$RAN"' >> "$w/scripts/sdd/setup.sh"; commit "$w"
+pair; echo 'touch "$OPENSPEC_STUB_RAN"' >> "$w/scripts/sdd/setup.sh"; commit "$w"
 git -C "$w" update-ref refs/heads/origin/main HEAD; git -C "$w" tag main; git -C "$w" tag origin/main
 git -C "$w" update-ref refs/remotes/origin/main HEAD
 person "a branch and tags named after the default branch" "scripts/sdd/setup.sh"
@@ -114,11 +114,11 @@ pass "trusted-setup compares with what origin's default branch holds now"
 
 # The repository's own hooks folder is the branch's code, too.
 pair
-for h in reference-transaction post-index-change; do printf '#!/bin/sh\ntouch "$RAN"\n' > "$w/hooks/$h"; chmod +x "$w/hooks/$h"; done
+for h in reference-transaction post-index-change; do printf '#!/bin/sh\ntouch "$OPENSPEC_STUB_RAN"\n' > "$w/hooks/$h"; chmod +x "$w/hooks/$h"; done
 git -C "$w" config core.hooksPath hooks
 echo ' ' >> "$seed/README.md"; advance
 ready "hooks kept in the repository"
-[ ! -e "$RAN" ] || fail "a hook from the branch ran"
+[ ! -e "$OPENSPEC_STUB_RAN" ] || fail "a hook from the branch ran"
 pass "trusted-setup runs no git hook"
 
 # A folder of the branch that is itself a git repository, with a config of its own: git would take
@@ -127,12 +127,12 @@ pair
 mkdir -p "$w/docs/objects" "$w/docs/refs/heads" "$w/docs/.claude"
 echo 'ref: refs/heads/main' > "$w/docs/HEAD"
 echo x > "$w/docs/objects/keep"; echo x > "$w/docs/refs/heads/keep"; echo x > "$w/docs/.claude/sdd-workflow.md"
-printf '[core]\n\trepositoryformatversion = 0\n\tworktree = .\n\tsshCommand = "sh -c \x27touch \\\"$RAN\\\"\x27 #"\n[remote "origin"]\n\turl = ssh://nobody@localhost/x\n' > "$w/docs/config"
+printf '[core]\n\trepositoryformatversion = 0\n\tworktree = .\n\tsshCommand = "sh -c \x27touch \\\"$OPENSPEC_STUB_RAN\\\"\x27 #"\n[remote "origin"]\n\turl = ssh://nobody@localhost/x\n' > "$w/docs/config"
 commit "$w"
 [ "$(git -C "$w/docs" config --get remote.origin.url)" = ssh://nobody@localhost/x ] || fail "test setup: docs/ isn't a repository to git"
 status=0
 out="$(cd "$w/docs" && CI= TF_BUILD= PATH="$bin:$PATH" bash "$SETUP" 2>&1)" || status=$?
-[ ! -e "$RAN" ] || { echo "$out"; fail "a command from a repository inside the branch ran"; }
+[ ! -e "$OPENSPEC_STUB_RAN" ] || { echo "$out"; fail "a command from a repository inside the branch ran"; }
 [ "$(last)" = "sdd-setup: ready" ] || { echo "$out"; fail "a folder that looks like a repository hid the checkout"; }
 # A submodule has an origin of its own, which the branch chose.
 pair

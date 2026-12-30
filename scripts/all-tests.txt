@@ -56,6 +56,9 @@ sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins
 sdd-unit                 | node22  | node --test "plugins/sdd/scripts/unit/*.test.mjs"
 sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
 
+# --- CI: test-standup-scripts ---
+standup                  | python3 | python3 plugins/standup/scripts/test_collect.py
+
 # --- This runner and the WSL sync ---
 run-all-tests            | -       | bash scripts/test_run-all-tests.sh
 wsl-sync                 | -       | bash scripts/test_wsl-sync.sh
@@ -74,6 +77,8 @@ cc-census-report         | python3 | python3 plugins/cc-census/scripts/test_repo
 cc-census-smoke          | python3 | python3 plugins/cc-census/scripts/test_smoke.py
 craft-pr-syntax          | -       | for f in plugins/craft-pr/scripts/*.sh; do bash -n "$f" || exit 1; done
 craft-pr-create-pr       | -       | bash plugins/craft-pr/scripts/test_create-pr.sh
+craft-pr-image-ref       | -       | bash plugins/craft-pr/scripts/test_image-ref.sh
+craft-pr-branch-images   | -       | bash plugins/craft-pr/scripts/test_branch-images.sh
 craft-pr-sdd-pr          | -       | bash plugins/craft-pr/scripts/test_sdd-pr.sh
 har-parse                | python3 | python3 plugins/har-investigate/scripts/test_har_parse.py
 appinsights-timeline     | -       | bash plugins/investigate-appinsights-logs/scripts/test_build_timeline.sh

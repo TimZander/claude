@@ -2,10 +2,11 @@ name: test-craft-pr-scripts
 
 # craft-pr's scripts push branches and open pull requests, and on spec-driven
 # branches they decide whether a PR may be opened at all. Their smoke tests
-# run offline against local bare repositories, with gh stubbed where a run
+# run offline against local bare repositories, with gh and az stubbed where a run
 # would otherwise reach the network. macOS is in the matrix for bash 3.2.
-# Windows (Git Bash) is not: forks there make the suite take far longer than
-# the job allowance, so it is checked by hand when the scripts change.
+# On Windows (Git Bash) only the image suites run, since they handle paths:
+# forks there make the others take far longer than the job allowance, so those
+# are checked by hand when the scripts change.
 #
 # sdd-mode.sh is a copy of deep-review's and embeds the sdd plugin's opt-out
 # line; test_sdd-pr.sh fails when either drifts, so edits to those files run
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "plugins/craft-pr/scripts/**"
+      - "plugins/craft-pr/commands/**"
       - "plugins/deep-review/scripts/sdd-mode.sh"
       - "plugins/sdd/scripts/optout-line.txt"
       - ".github/workflows/test-craft-pr-scripts.yml"
@@ -43,9 +45,28 @@ jobs:
       - name: syntax checks
         run: |
           bash -n plugins/craft-pr/scripts/create-pr.sh
+          bash -n plugins/craft-pr/scripts/branch-images.sh
+          bash -n plugins/craft-pr/scripts/image-ref.sh
           bash -n plugins/craft-pr/scripts/sdd-pr.sh
           bash -n plugins/craft-pr/scripts/sdd-mode.sh
       - name: create-pr smoke test
         run: bash plugins/craft-pr/scripts/test_create-pr.sh
+      - name: image-ref tests
+        run: bash plugins/craft-pr/scripts/test_image-ref.sh
+      - name: branch-images tests
+        run: bash plugins/craft-pr/scripts/test_branch-images.sh
       - name: sdd-pr smoke test
         run: bash plugins/craft-pr/scripts/test_sdd-pr.sh
+
+  craft-pr-image-tests-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: image-ref tests
+        run: bash plugins/craft-pr/scripts/test_image-ref.sh
+      - name: branch-images tests
+        run: bash plugins/craft-pr/scripts/test_branch-images.sh

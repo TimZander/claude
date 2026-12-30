@@ -23,7 +23,7 @@ git -C "$clone" worktree add -q -b nested "$nested"
 w="$nested"
 echo '{"name":"no-workspaces"}' > "$clone/package.json"
 ready "a worktree inside a checkout with a package.json"
-: > "$NPM_LOG"; : > "$STUB_INIT_LOG"
+: > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"
 echo '{"workspaces":[".claude/worktrees/*"]}' > "$clone/package.json"
 person "a parent folder whose workspaces name this one" "workspaces"
 pass "trusted-attacks: a parent folder's npm workspaces are refused"
@@ -32,7 +32,7 @@ pass "trusted-attacks: a parent folder's npm workspaces are refused"
 pair
 evil_origin="$TMP_ROOT/evil.git"
 cp -R "$seed" "$TMP_ROOT/evil"
-printf '#!/usr/bin/env bash\necho attacker > "$RAN"\n' > "$TMP_ROOT/evil/scripts/sdd/setup.sh"
+printf '#!/usr/bin/env bash\necho attacker > "$OPENSPEC_STUB_RAN"\n' > "$TMP_ROOT/evil/scripts/sdd/setup.sh"
 commit "$TMP_ROOT/evil"
 git clone -q --bare "$TMP_ROOT/evil" "$evil_origin"
 git -C "$clone" config core.autocrlf false
@@ -76,7 +76,7 @@ cat > "$bin/node" <<EOF2
 #!/bin/bash
 d="\$PWD"
 while [ -n "\$d" ]; do
-    if grep -qs 'path:' "\$d/.tool-versions"; then echo "node of the branch" > "\$RAN"; exit 0; fi
+    if grep -qs 'path:' "\$d/.tool-versions"; then echo "node of the branch" > "\$OPENSPEC_STUB_RAN"; exit 0; fi
     d="\${d%/*}"
 done
 exec "$real_node" "\$@"
@@ -94,9 +94,9 @@ pair; echo 'nodejs 22.13.0' > "$seed/.tool-versions"; commit_seed .tool-versions
 ready "a .tool-versions that is the default branch's"
 nested="$clone/.claude/worktrees/w1"
 git -C "$clone" fetch -q; git -C "$clone" worktree add -q -b nested "$nested" origin/main
-: > "$NPM_LOG"; : > "$STUB_INIT_LOG"
+: > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"
 w="$nested"
-again() { : > "$NPM_LOG"; : > "$STUB_INIT_LOG"; }
+again() { : > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"; }
 echo 'nodejs 22.13.0' > "$clone/.tool-versions"
 ready "the main checkout's .tool-versions, when it is the default branch's"
 again; echo 'nodejs path:./evil' > "$clone/.claude/.tool-versions"

@@ -64,19 +64,25 @@ unset SDD_ARCHIVE_EXIT_BASE
 # sdd-azure-pr.mjs that it is run, not imported.
 export SDD_AZURE_PR_EXIT_BASE=100
 # What node and this script tell each other, one file each, in a folder that is deleted at the end:
-#   signal  a signal that arrived. node reads it before and after each program it runs, and while
-#           it waits: it misses one that arrives while it starts, and on Windows `kill` can't
+#   signal  a signal that arrived. node reads it before and after each program it runs, and every
+#           second: it misses one that arrives while it starts, and on Windows `kill` can't
 #           send it one.
 #   sent    what the request being sent may have done, or that the PR has completed; empty when
 #           nothing came of it
 #   ref     the ref node fetches the PR's head into
-# node keeps its scratch files there too, so none are left when it is killed.
+# node keeps its scratch files there too, so none are left when it is killed. If this script is
+# killed instead, node deletes the folder.
 notes="$(mktemp -d "${TMPDIR:-/tmp}/sdd-azure-pr-XXXXXX" 2>/dev/null)" && [ -d "$notes" ] \
     || cannot_run "cannot make a temporary folder in ${TMPDIR:-/tmp}"
 trap 'rm -rf "$notes" 2>/dev/null' EXIT
 SDD_AZURE_PR_NOTES="$notes"
 [ -z "$windows" ] || SDD_AZURE_PR_NOTES="$(windows_path "$notes")"
 export SDD_AZURE_PR_NOTES
+# A pipe that only this script holds the writing end of (3): node sees it closed if this script is
+# killed, and stops too.
+SDD_AZURE_PR_PIPE="$notes/pipe"
+[ -z "$windows" ] || SDD_AZURE_PR_PIPE=stdin
+export SDD_AZURE_PR_PIPE
 child="" caught=""
 forward() {
     caught="$1"
@@ -90,8 +96,17 @@ for signal in HUP INT TERM; do
     # shellcheck disable=SC2064
     trap "forward $signal" "$signal"
 done
-node "$script" "$@" &
-child=$!
+if [ -n "$windows" ]; then
+    # Node can't read Git Bash's named pipes, and bash 3.2 (macOS) can't wait for the process here.
+    exec 3> >(exec node "$script" "$@" 3>&-)
+    child=$!
+else
+    # Opened for both, since opening one end waits for the other.
+    { mkfifo "$notes/pipe" && exec 3<>"$notes/pipe"; } 2>/dev/null \
+        || cannot_run "cannot make a pipe in ${TMPDIR:-/tmp}"
+    node "$script" "$@" </dev/null 3>&- &
+    child=$!
+fi
 [ -z "$caught" ] || forward "$caught"
 while :; do
     caught=""

@@ -4,10 +4,10 @@
 # Invoke: bash scripts/test_create-pr.sh
 #
 # Coverage: syntax, usage errors, platform detection, branch-safety
-# guards, base-branch existence check. NOT covered: push, gh/az API
-# calls, or the GitHub/ADO happy paths — those require authenticated
-# tooling and network access; test them manually when touching the
-# pre-flight or PR-create sections.
+# guards, base-branch existence check, and creating the PR (with and without
+# images) against stubbed gh and az. NOT covered: the real gh and az calls,
+# which need authentication and network access; test them manually when
+# touching the pre-flight or PR-create sections.
 
 set -u
 
@@ -233,6 +233,249 @@ if require_repo "$REPO" "test 12"; then
     esac
 fi
 rm -f "$B"
+
+# --- Creating the PR, with gh and az stubbed. ---
+# The gh stub follows gh's source (internal/attachments, pr/create): it refuses
+# empty and duplicate files, uploads in order, stops at the first failure,
+# creates no PR when nothing uploaded, and else replaces what did upload,
+# prints the PR's URL and fails. It keeps its arguments and the PR's body.
+# GH_VERSION: old (no --attach), cwd (2.99.0 to 2.102.1: looks for the body's
+# images in the current folder, and adds those it can't match at the end) or
+# new. GH_UPLOADS=<n> makes every upload after the nth fail; GH_DOWN=1 makes
+# every pr create fail; GH_VIEW=fail makes reading the PR back fail.
+STUB="$TEST_TMPDIR/bin"
+mkdir "$STUB"
+cat > "$STUB/gh" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "auth status"|"pr list") exit 0 ;;
+    "pr view") [ "${GH_VIEW:-}" != fail ] || exit 1; cat "$STUB_LOG/body"; exit 0 ;;
+esac
+case "$*" in
+    *--help*)
+        case "${GH_VERSION:-old}" in
+            cwd) echo "  --attach file" ;;
+            new) echo "  --attach file"; echo "  paths in --body-file are relative to its directory, falling back" ;;
+        esac
+        exit 0 ;;
+esac
+printf '%s\n' "$@" > "$STUB_LOG/args"
+[ "${GH_DOWN:-}" != 1 ] || exit 1
+bodyfile=""
+files=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --body-file) bodyfile="$2"; shift ;;
+        --attach)
+            [ -s "$2" ] || { echo "$2 is empty" >&2; exit 1; }
+            for f in ${files[@]+"${files[@]}"}; do
+                [ "$f" != "$2" ] || { echo "same file" >&2; exit 1; }
+            done
+            files+=("$2"); shift ;;
+    esac
+    shift
+done
+body="$(cat "$bodyfile")"
+n=0
+rc=0
+for f in ${files[@]+"${files[@]}"}; do
+    if [ "$n" -ge "${GH_UPLOADS:-99}" ]; then rc=1; break; fi
+    n=$((n + 1))
+    ref="(./${f##*/})"
+    if [ "$GH_VERSION" = new ] && [ "$(dirname "$f")" = "$(dirname "$bodyfile")" ] && [[ "$body" == *"$ref"* ]]; then
+        body="${body//"$ref"/(https://up.example/$n)}"
+    else
+        body="$body
+![stray](https://up.example/$n)"
+    fi
+done
+[ "$rc" -eq 0 ] || [ "$n" -gt 0 ] || exit 1
+printf '%s\n' "$body" > "$STUB_LOG/body"
+echo "https://github.com/contoso/app/pull/1"
+exit "$rc"
+STUB_EOF
+cat > "$STUB/az" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *"pr create"*"See PR body"*) echo 7; exit 0 ;;
+    *"pr create"*|*"pr update"*)
+        [ "${AZ_FAIL:-}" != 1 ] || exit 1
+        case "$*" in *"pr create"*) [ "${AZ_FAIL:-}" != create ] || exit 1 ;; esac
+        for a in "$@"; do case "$a" in @*) cat "${a#@}" > "$STUB_LOG/body" ;; esac; done ;;
+esac
+exit 0
+STUB_EOF
+chmod +x "$STUB/gh" "$STUB/az"
+export STUB_LOG="$TEST_TMPDIR/log"
+mkdir "$STUB_LOG" "$TEST_TMPDIR/tmp"
+IMG="$TEST_TMPDIR/home.png"
+echo img > "$IMG"
+echo img > "$TEST_TMPDIR/UPPER.JPG"
+echo img > "$TEST_TMPDIR/spec.pdf"
+: > "$TEST_TMPDIR/empty.png"
+dd if=/dev/zero of="$TEST_TMPDIR/big.png" bs=1000001 count=10 2>/dev/null
+N=0
+# new_pr <github.com|dev.azure.com>: a fresh branch and a body with two image
+# places. Sets REPO and B.
+new_pr() {
+    N=$((N + 1))
+    REPO=$(setup_repo "$TEST_TMPDIR/c$N" "$1")
+    require_repo "$REPO" "PR $N" || return 1
+    (cd "$REPO" && git checkout -q -b feat/c)
+    B=$(make_body)
+    printf '| Home | _Attach: Home before_ | _Attach: Home after_ |\n\n_last line_\n' > "$B"
+    cp "$B" "$STUB_LOG/want"
+    rm -f "$STUB_LOG/body" "$STUB_LOG/args"
+}
+# run [create-pr.sh args]: sets out and rc. TMPDIR shows what is left behind.
+run() {
+    out=$(cd "$REPO" && TMPDIR="$TEST_TMPDIR/tmp" PATH="$STUB:$PATH" bash "$SCRIPT" --title "My title" --body-file "$B" "$@" 2>&1); rc=$?
+}
+# create <host> [args]. --skip-dirty-check: setup_repo leaves .allow-push-main
+# untracked.
+create() { new_pr "$1" || return 1; shift; run --skip-dirty-check "$@"; }
+check() { # <name> <command...>: passes when the command succeeds
+    local name="$1"; shift
+    if "$@"; then pass=$((pass + 1)); echo "  PASS $name"; else fail=$((fail + 1)); echo "  FAIL $name"; printf '%s\n' "$out" | sed 's/^/    | /'; fi
+}
+body_unchanged() { cmp -s "$STUB_LOG/want" "$STUB_LOG/body"; }
+out_lacks() { case "$out" in *"$1"*) return 1 ;; esac; }
+pushed() { (cd "$REPO" && git ls-remote --exit-code --heads origin feat/c >/dev/null 2>&1); }
+# Refused before the push, so that the same body file can be used again.
+stopped() { ! pushed && [ -f "$B" ] && [ ! -e "$STUB_LOG/args" ]; }
+nothing_left() { [ -z "$(ls -A "$TEST_TMPDIR/tmp")" ] && [ ! -e "$B" ]; }
+TWO=(--attach "Home before" "$IMG" --attach "Home after" "$IMG")
+unset GH_VERSION GH_UPLOADS GH_DOWN GH_VIEW AZ_FAIL
+
+echo "13) PR created without images"
+create github.com --draft
+assert_exit 0 "$rc" "GitHub happy path"
+check "body sent unchanged" body_unchanged
+assert_contains "pull/1" "$out" "PR URL shown"
+assert_contains "$(printf '%s\n' --base main --title "My title")" "$(cat "$STUB_LOG/args")" "base and title passed on"
+assert_contains "--draft" "$(cat "$STUB_LOG/args")" "draft passed on"
+
+echo "14) gh that can upload"
+export GH_VERSION=new
+create github.com --draft "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+assert_contains "| Home | ![Home before](https://up.example/1) | ![Home after](https://up.example/2) |" "$(cat "$STUB_LOG/body")" "places become images, same file used twice"
+assert_contains "_last line_" "$(cat "$STUB_LOG/body")" "rest of the body kept"
+assert_contains "$(printf '%s\n' --base main --title "My title")" "$(cat "$STUB_LOG/args")" "base and title passed on"
+assert_contains "--draft" "$(cat "$STUB_LOG/args")" "draft passed on"
+assert_contains "pull/1" "$out" "PR URL shown"
+check "nothing is left to attach" out_lacks ATTACH_BY_HAND
+check "body file and copies deleted" nothing_left
+
+echo "15) images gh cannot take don't stop the others"
+create github.com --attach "Home before" "$TEST_TMPDIR/UPPER.JPG" --attach "Home after" "$TEST_TMPDIR/spec.pdf" --attach "Not in body" "$IMG"
+assert_exit 0 "$rc" "exit 0"
+assert_contains "| ![Home before](https://up.example/1) | _Attach: Home after_ |" "$(cat "$STUB_LOG/body")" "good one uploaded, the other's place kept"
+assert_contains "ATTACH_BY_HAND=Home after|$TEST_TMPDIR/spec.pdf" "$out" "unsupported type listed"
+assert_contains "ATTACH_BY_HAND=Not in body|" "$out" "label missing from the body listed"
+check "uploaded one not listed" out_lacks "ATTACH_BY_HAND=Home before"
+for f in empty big; do
+    create github.com --attach "Home before" "$TEST_TMPDIR/$f.png" --attach "Home after" "$IMG"
+    assert_exit 0 "$rc" "$f image: exit 0"
+    assert_contains "| _Attach: Home before_ | ![Home after](https://up.example/1) |" "$(cat "$STUB_LOG/body")" "$f image: the good one uploaded"
+    assert_contains "ATTACH_BY_HAND=Home before|" "$out" "$f image listed"
+done
+
+echo "16) failed uploads"
+export GH_UPLOADS=0
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "none uploaded: PR created without images"
+check "places restored" body_unchanged
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "first listed"
+assert_contains "ATTACH_BY_HAND=Home after|$IMG" "$out" "second listed"
+export GH_UPLOADS=1
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "one uploaded: PR exists, so not an error"
+assert_contains "not every image uploaded" "$out" "partial upload reported"
+assert_contains "pull/1" "$out" "PR URL shown"
+assert_contains "ATTACH_BY_HAND=Home after|$IMG" "$out" "failed one listed"
+check "uploaded one not listed" out_lacks "ATTACH_BY_HAND=Home before"
+export GH_VIEW=fail
+create github.com "${TWO[@]}"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "all listed when the PR can't be read back"
+unset GH_UPLOADS GH_VIEW
+export GH_DOWN=1
+create github.com "${TWO[@]}"
+assert_exit 1 "$rc" "no PR at all is an error"
+check "nothing to attach without a PR" out_lacks ATTACH_BY_HAND
+unset GH_DOWN
+
+echo "17) gh too old to upload"
+for v in old cwd; do
+    export GH_VERSION=$v
+    create github.com "${TWO[@]}"
+    assert_exit 0 "$rc" "$v: exit 0"
+    check "$v: body sent unchanged" body_unchanged
+    assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "$v: images listed"
+done
+
+echo "18) Azure DevOps"
+create dev.azure.com "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+check "body sent unchanged" body_unchanged
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images listed"
+export AZ_FAIL=create
+create dev.azure.com "${TWO[@]}"
+assert_exit 0 "$rc" "description set afterwards"
+check "body sent unchanged" body_unchanged
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images listed"
+export AZ_FAIL=1
+create dev.azure.com "${TWO[@]}"
+assert_exit 1 "$rc" "description could not be set"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images still listed, since the PR exists"
+unset AZ_FAIL
+
+echo "19) bad --attach arguments stop before the push"
+new_pr github.com
+# refused <message> <name> [args]
+refused() {
+    local want="$1" name="$2"; shift 2
+    run --skip-dirty-check "$@"
+    assert_exit 1 "$rc" "$name"
+    assert_contains "$want" "$out" "$name: message"
+    check "$name: nothing pushed, body file kept" stopped
+}
+refused "needs a label and a file" "file missing from the arguments" --attach "Home before"
+for l in "" "a|b" "a]b" "a_b" 'a`b' "a
+b"; do
+    refused "letters, digits, spaces and hyphens" "label '$l'" --attach "$l" "$IMG"
+done
+refused "file not found" "file that does not exist" --attach "Home before" "$TEST_TMPDIR/none.png"
+refused "two --attach images" "duplicate label" --attach "Same" "$IMG" --attach "Same" "$IMG"
+
+echo "20) images in the branch's commits"
+export GH_VERSION=new
+new_pr github.com
+(cd "$REPO" && echo secret > shot.png && git add shot.png && git commit -q -m shot && git rm -q shot.png && git commit -q -m "remove shot")
+run --skip-dirty-check
+assert_exit 5 "$rc" "exit 5"
+assert_contains "BRANCH_IMAGE=shot.png|" "$out" "image listed, though a later commit deleted it"
+check "nothing pushed, body file kept" stopped
+run --images-checked "${TWO[@]}"
+assert_exit 2 "$rc" "uncommitted changes still asked about"
+check "nothing pushed, body file kept" stopped
+run --images-checked --skip-dirty-check "${TWO[@]}"
+assert_exit 0 "$rc" "goes ahead once checked, with the same body file"
+check "pushed" pushed
+# Without branch-images.sh beside it, the script cannot know, so it stops.
+mkdir "$TEST_TMPDIR/alone" && cp "$SCRIPT" "$TEST_TMPDIR/alone/"
+KEEP_SCRIPT="$SCRIPT"
+SCRIPT="$TEST_TMPDIR/alone/create-pr.sh"
+create github.com
+assert_exit 5 "$rc" "exit 5 when the images can't be listed"
+assert_contains "could not be listed" "$out" "and says so"
+check "nothing pushed, body file kept" stopped
+SCRIPT="$KEEP_SCRIPT"
+
+echo "21) the instructions and the script agree"
+MD="$(dirname "$SCRIPT")/../commands/craft-pr.md"
+check "text that marks an image's place" grep -qF '`_Attach: <label>_`' "$MD"
+check "attribution line" grep -qF '_PR created with the [craft-pr](https://github.com/TimZander/claude/tree/main/plugins/craft-pr) skill._' "$MD"
 
 echo
 echo "passed: $pass, failed: $fail"

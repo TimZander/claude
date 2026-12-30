@@ -67,7 +67,7 @@ test('parse_BadArguments_IsAUsageError', () => {
 
 test('waitsFrom_NothingSet_GivesTheDefaults', () => {
   // Arrange
-  const defaults = { poll: 10, merge: 120, policies: 1200, complete: 120 }
+  const defaults = { poll: 10, merge: 120, policies: 1200, complete: 120, call: 300 }
 
   // Act
   const waits = waitsFrom({ SDD_AZ_POLL: '' })
@@ -80,25 +80,29 @@ test('waitsFrom_ValuesAtTheLimits_ReadsEachFromItsOwnSetting', () => {
   // Arrange
   const least = 1
   const most = 86400
-  const env = { SDD_AZ_POLL: String(least), SDD_AZ_WAIT_MERGE: '0', SDD_AZ_WAIT_POLICIES: String(most), SDD_AZ_WAIT_COMPLETE: '007' }
+  const none = 0
+  const padded = 7
+  const env = { SDD_AZ_POLL: String(least), SDD_AZ_WAIT_MERGE: String(none), SDD_AZ_WAIT_POLICIES: String(most), SDD_AZ_WAIT_COMPLETE: `00${padded}`, SDD_AZ_WAIT_CALL: String(least) }
 
   // Act
   const waits = waitsFrom(env)
 
   // Assert
-  assert.deepEqual(waits, { poll: least, merge: 0, policies: most, complete: 7 })
+  assert.deepEqual(waits, { poll: least, merge: none, policies: most, complete: padded, call: least })
 })
 
 test('waitsFrom_OutOfRange_NamesTheSetting', () => {
   // Arrange
   const bad = ['0', '-1', '1.5', 'x', '86401', '99999999999999999999']
 
-  for (const value of bad) {
-    // Act
-    const read = () => waitsFrom({ SDD_AZ_POLL: value })
+  for (const name of ['SDD_AZ_POLL', 'SDD_AZ_WAIT_CALL']) {
+    for (const value of bad) {
+      // Act
+      const read = () => waitsFrom({ [name]: value })
 
-    // Assert
-    assert.throws(read, /SDD_AZ_POLL must be a whole number of seconds, at least 1 and at most 86400/, value)
+      // Assert
+      assert.throws(read, new RegExp(`${name} must be a whole number of seconds, at least 1 and at most 86400`), value)
+    }
   }
 })
 

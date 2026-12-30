@@ -21,7 +21,7 @@ mkdir "$changes/a+b"
 expect_exit 1 bash "$A" run -C "$r"
 [ "$(cat "$TMP_ROOT/out")" = 'sdd-archive: not a valid change name: a+b' ] || { cat "$TMP_ROOT/out"; fail "run with an invalid name"; }
 rmdir "$changes/a+b"
-expect_exit 1 env STUB_ARCHIVE=fail bash "$A" run -C "$r"
+expect_exit 1 env OPENSPEC_STUB_ARCHIVE=fail bash "$A" run -C "$r"
 [ "$(sed -n 1p "$TMP_ROOT/out")" = 'archiving a-first' ] || { cat "$TMP_ROOT/out"; fail "run's first line"; }
 [ "$(tail -n 1 "$TMP_ROOT/out")" = 'sdd-archive: `openspec archive a-first` failed; later changes were not archived' ] || { cat "$TMP_ROOT/out"; fail "run's failure"; }
 ! grep -q 'archiving b-second' "$TMP_ROOT/out" || fail "run went on after a failed archive"
@@ -105,9 +105,9 @@ if on_windows; then
     echo "skip: run stopped by a signal: Windows has none"
     exit 0
 fi
-expect_exit 143 env STUB_ARCHIVE=stop bash "$A" run -C "$r"
+expect_exit 143 env OPENSPEC_STUB_ARCHIVE=stop bash "$A" run -C "$r"
 ! grep -q 'archiving b-second' "$TMP_ROOT/out" || fail "run went on after a signal"
 [ ! -d "$changes/a-first" ] || fail "test setup: the first archive didn't finish"
 # Also during the last one, when nothing is left to stop.
-expect_exit 143 env STUB_ARCHIVE=stop bash "$A" run -C "$r"
+expect_exit 143 env OPENSPEC_STUB_ARCHIVE=stop bash "$A" run -C "$r"
 pass "run stops for a signal, also during its last archive"

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { captured, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { cleanEnv, gateProblems, gitFromPathOnly, idIn, linesOf, neutralise, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
+const { cleanEnv, gateProblems, gitFromPathOnly, idIn, linesOf, neutralise, openspecEnv, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
 
 /** Text as sdd-archive.mjs handles it: one character per byte. @param {string} s */
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
@@ -106,6 +106,57 @@ test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
   assert.equal(env.SDD_TEST_KEPT, 'kept')
   assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1')
   assert.equal(env.GIT_LFS_SKIP_SMUDGE, '1')
+})
+
+/** Sets each name to a dummy value, until the test ends. @param {{ after: (fn: () => void) => void }} t @param {string[]} names */
+function planted(t, names) {
+  const before = { ...process.env }
+  t.after(() => {
+    names.filter(x => !(x in before)).forEach(x => { delete process.env[x] })
+    Object.assign(process.env, before)
+  })
+  names.forEach(x => { process.env[x] = 'dummy' })
+}
+
+test('cleanEnv_NamesGitMayNeed_AreKept', t => {
+  // Arrange
+  const names = ['AZURE_DEVOPS_EXT_PAT', 'GIT_SSL_KEY', 'GCM_CREDENTIAL_STORE', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']
+  planted(t, names)
+
+  // Act
+  const env = cleanEnv()
+
+  // Assert
+  assert.deepEqual(names.filter(x => !(x in env)), [])
+})
+
+test('openspecEnv_AnyOtherName_IsLeftOut', t => {
+  // Arrange
+  const names = [
+    'GITHUB_TOKEN', 'GH_TOKEN', 'AZURE_DEVOPS_EXT_PAT', 'SYSTEM_ACCESSTOKEN', 'DB_PASS', 'MYSQL_PWD', 'npm_config__auth', 'STORAGE_KEY1',
+    'AZURE_STORAGE_SAS', 'HTTPS_PROXY', 'GIT_CONFIG_VALUE_0', 'GIT_DIR', 'NODE_AUTH_TOKEN', 'A_NAME_NOBODY_KNOWS',
+  ]
+  planted(t, names)
+
+  // Act
+  const got = Object.keys(openspecEnv()).map(x => x.toUpperCase())
+
+  // Assert
+  assert.deepEqual(names.filter(x => got.includes(x.toUpperCase())), [])
+})
+
+test('openspecEnv_NamesOpenSpecAndNodeRead_AreKeptWithTelemetryOff', t => {
+  // Arrange
+  const names = ['HOME', 'LC_ALL', 'XDG_CONFIG_HOME', 'NO_COLOR', 'NODE_OPTIONS', 'OPENSPEC_CONCURRENCY', 'EDITOR', 'APPDATA', 'SystemRoot', 'NoDefaultCurrentDirectoryInExePath']
+  planted(t, [...names, 'OPENSPEC_TELEMETRY'])
+
+  // Act
+  const env = openspecEnv()
+
+  // Assert
+  const got = Object.keys(env).map(x => x.toUpperCase())
+  assert.deepEqual([...names, 'PATH'].filter(x => !got.includes(x.toUpperCase())), [])
+  assert.equal(env.OPENSPEC_TELEMETRY, '0')
 })
 
 test('idIn_OneIdAndNothingElse_IsRead', () => {
