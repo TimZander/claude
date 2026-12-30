@@ -394,8 +394,9 @@ export function judgePolicies(input) {
  * the branch's intermediate commits (which verify doesn't judge) appears in the default
  * branch's history. Its tree is the verified result only because the PR's head was verified on
  * top of the target it merges onto (complete-body checks the target). When the branch's
- * policies don't allow squash, a later strategy brings those intermediate commits along: their
- * end result is the verified tree, but nobody verified each of them.
+ * policies don't allow squash, a later strategy brings those intermediate commits along, and
+ * nobody verified each of them. Their end result is the verified tree, except after a rebase of a
+ * branch with a merge commit, which sdd-azure-pr.mjs refuses.
  */
 const STRATEGIES = Object.freeze([
   ['squash', 'allowSquash'],

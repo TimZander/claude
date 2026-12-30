@@ -184,7 +184,7 @@ session:
 
 | Path | Owner | Purpose |
 |---|---|---|
-| `scripts/sdd/openspec.sh` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx` |
+| `scripts/sdd/openspec.sh`, `openspec.mjs` | plugin | Runs the pinned CLI with telemetry off; never falls back to `npx`. `openspec.mjs` is its second half: it leaves the environment's secrets out |
 | `scripts/sdd/check-specs.mjs`, `check-specs.sh` | plugin | Validates the specs, then again after archiving every active change (catches deltas that validate but archive into invalid specs), and checks every active change is pinned. `--worktree` checks uncommitted edits; `--no-archive` validates only, for a deploy. The `.sh` only starts the `.mjs`, for CI and older callers |
 | `scripts/sdd/sdd-archive.sh`, `sdd-archive.mjs` | plugin | `active`, `run`, `verify` (is an archive PR mechanical?). Call the `.sh`: it only starts the `.mjs`, which does the work |
 | `scripts/sdd/sdd-specs.mjs` | plugin | `pin` (base pins), and the checks that read requirements: `check`, `gate`, `requirements`, `spec-diff` |
@@ -388,7 +388,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
 | A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
 | A reviewer's vote against is respected | n/a | Yes: no completion, bypass or not, goes past a Reject or Waiting-for-author vote, or a required reviewer who hasn't approved |
-| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted when it is an `archive/` branch |
+| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash), and never a rebase of a branch with a merge commit, which could land something other than what was verified; the source branch is deleted when it is an `archive/` branch |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |
 
 No automated test can call Azure DevOps, so these rest on one run by hand against a real
@@ -411,6 +411,31 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.18
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`, and adds `scripts/sdd/openspec.mjs`. What
+changes, mostly for `/sdd:archive-pr` on Azure DevOps, from a security review of its merge:
+
+- **A branch with a merge commit is never completed by a rebase.** A rebase drops merge commits, so
+  a file that only such a commit removed could land although `verify` never saw it. This matters
+  only where the branch's policies allow neither squash nor a no-fast-forward merge. There, make the
+  archive again on a new branch when it is behind, instead of merging the default branch into it.
+- **Killing `sdd-azure-pr.sh` stops the run.** Since 0.5.12, node went on alone, and could still
+  complete the PR. A `verify` that is running ends first, and so does a completion that is already
+  being sent.
+- **An `az` or `git` call that hangs is ended,** with all it started, after 300 seconds
+  (`SDD_AZ_WAIT_CALL`), and by a signal within a few seconds. Only that limit ends a completion that
+  is being sent, and the run then says that the PR may have merged. In `verify`, each step, git's
+  included, is ended after 10 minutes, and a signal waits for the step.
+- **`az` and `git` can't ask anything in the terminal** during `/sdd:archive-pr`: a password or an
+  SSH passphrase. They fail instead, so sign in first, or use a credential helper or an SSH agent.
+- **The OpenSpec CLI gets only the variables it needs.** Every script of sdd's that runs it passes a
+  short list (`PATH`, `HOME`, the locale, `NODE_OPTIONS`, `OPENSPEC_*`, ...), so tokens and passwords
+  stay out, whatever they are called. Before, only GitHub's tokens were left out, and
+  `npm run openspec` passed everything. sdd's own scripts, which also load OpenSpec's parser, and
+  git still have the environment, without GitHub's tokens in git's: it may need a credential to fetch.
 
 ## Upgrading to 0.5.17
 

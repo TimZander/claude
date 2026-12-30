@@ -40,13 +40,13 @@ printf '%s\n' "$out" | grep -qxF '  | npm ERR! the lock file is out of sync' || 
 pass "setup shows a failed npm ci's output, quoted, and never fails"
 
 install_stub "$r6"
-export STUB_INIT_LOG="$TMP_ROOT/init.log"
-: > "$STUB_INIT_LOG"
+export OPENSPEC_STUB_INIT_LOG="$TMP_ROOT/init.log"
+: > "$OPENSPEC_STUB_INIT_LOG"
 out="$(ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "setup did not run npm ci on a fresh repo"
 if grep '^npm ci' "$NPM_LOG" | grep -vq -- '--ignore-scripts'; then cat "$NPM_LOG"; fail "setup ran npm ci with install scripts"; fi
 printf '%s\n' "$out" | grep -q 'installed the pinned OpenSpec CLI' || { echo "$out"; fail "install not reported"; }
-grep -qx 'init --tools claude --no-animation' "$STUB_INIT_LOG" || { cat "$STUB_INIT_LOG"; fail "setup did not generate the agent skills"; }
+grep -qx 'init --tools claude --no-animation' "$OPENSPEC_STUB_INIT_LOG" || { cat "$OPENSPEC_STUB_INIT_LOG"; fail "setup did not generate the agent skills"; }
 : > "$NPM_LOG"
 out="$(ss)"
 [ ! -s "$NPM_LOG" ] || fail "setup ran npm ci with node_modules current"
@@ -75,7 +75,7 @@ for run in first second; do
     [ "$(grep -c '^npm ci' "$NPM_LOG")" = 1 ] || { cat "$NPM_LOG"; fail "expected one install, in the first run ($run run)"; }
 done
 cp "$TMP_ROOT/gen.mjs" "$gen"
-export STUB_INIT_FILES="$TMP_ROOT/init-files.json"
+export OPENSPEC_STUB_INIT_FILES="$TMP_ROOT/init-files.json"
 skill="$r6/.claude/skills/openspec-propose/SKILL.md"
 : > "$NPM_LOG"
 out="$(ss)"
@@ -111,13 +111,13 @@ out="$(ss)"
 [ -z "$out" ] || { echo "$out"; fail "a profile that leaves nothing out was reported"; }
 rm "$XDG_CONFIG_HOME/openspec/config.json"
 # Nothing is generated from an install that failed.
-: > "$STUB_INIT_LOG"
+: > "$OPENSPEC_STUB_INIT_LOG"
 : > "$NPM_LOG"
 lock 3
 out="$(NPM_FAILS=1 ss)"
 grep -q '^npm ci' "$NPM_LOG" || fail "test setup: no install was due"
 printf '%s\n' "$out" | grep -q 'ignore-scripts --include=dev` failed:' || { echo "$out"; fail "the failed install not reported"; }
-[ ! -s "$STUB_INIT_LOG" ] || fail "setup generated skills after a failed npm ci"
+[ ! -s "$OPENSPEC_STUB_INIT_LOG" ] || fail "setup generated skills after a failed npm ci"
 pass "setup generates the skills on every run, whether or not an install is due, and says so when it can't"
 
 # An install someone else changed is not current, though the lock is: `npm install` on another
