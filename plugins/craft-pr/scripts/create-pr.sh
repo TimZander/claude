@@ -6,13 +6,15 @@ set -euo pipefail
 # title and description.
 #
 # Usage:
-#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check] [--accept-open-tasks] [--attach <label> <file>]...
+#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check] [--accept-open-tasks] [--images-checked] [--attach <label> <file>]...
 #
 # --attach names a local image for the text `_Attach: <label>_` in the body.
-# On GitHub, when the installed gh can upload (`gh pr create --attach`), that
-# text becomes the image. Otherwise, and for any image that could not be
-# uploaded, it stays, and once the PR exists the script prints one line each:
+# On GitHub, when the installed gh can upload (2.103.0 or later), that text
+# becomes the image. For each image that did not get into the PR, the script
+# prints one line once the PR exists:
 #   ATTACH_BY_HAND=<label>|<file>
+# Its place in the description then still has that text, or, when an upload
+# failed halfway, a broken image.
 #
 # Exit codes:
 #   0 — PR created successfully
@@ -23,13 +25,17 @@ set -euo pipefail
 #       (` - not done: <reason>` after the task text); re-run with
 #       --accept-open-tasks to proceed. Checked before exit 2, so a re-run
 #       after exit 4 can still stop at exit 2.
+#   5 — The push would publish images nobody has confirmed as safe, one
+#       BRANCH_IMAGE=<path>|<copy to look at> line each (see
+#       branch-images.sh), or they could not be listed. Re-run with
+#       --images-checked once every one has been looked at.
 #
 # On a spec-driven branch (see sdd-pr.sh) the PR's committed content is
 # checked against the workflow's rules before anything is pushed. If the
 # check itself cannot run (base not fetchable, script missing or failing
 # before it found a broken rule), a warning is printed and the PR is created
-# as before: a detection failure never blocks. Exits 2, 3 and 4 keep the
-# body file.
+# as before: a detection failure never blocks. Exits 2 to 5 keep the body
+# file, and so does exit 1 for a bad argument.
 
 # ── Arguments ────────────────────────────────────────────────────────
 
@@ -39,6 +45,7 @@ BASE="main"
 DRAFT=false
 SKIP_DIRTY_CHECK=false
 ACCEPT_OPEN_TASKS=false
+IMAGES_CHECKED=false
 ATTACH_LABELS=()
 ATTACH_FILES=()
 
@@ -50,6 +57,7 @@ while [[ $# -gt 0 ]]; do
         --draft)            DRAFT=true; shift ;;
         --skip-dirty-check) SKIP_DIRTY_CHECK=true; shift ;;
         --accept-open-tasks) ACCEPT_OPEN_TASKS=true; shift ;;
+        --images-checked)   IMAGES_CHECKED=true; shift ;;
         --attach)
             [[ $# -ge 3 ]] || { echo "Error: --attach needs a label and a file." >&2; exit 1; }
             ATTACH_LABELS+=("$2"); ATTACH_FILES+=("$3"); shift 3 ;;
@@ -72,30 +80,31 @@ if [[ ! -f "$BODY_FILE" ]]; then
     exit 1
 fi
 
-# Checked before anything is pushed. A label goes into Markdown as text and as
-# alt text, so characters with a meaning there are refused. The body file is
-# kept: the caller can correct the arguments and run again.
+# Checked before anything is pushed, and before the cleanup trap is set, so the
+# caller can correct the arguments and run again with the same body file.
+bad_attach() {
+    echo "Error: $1" >&2
+    echo "Body file preserved at: $BODY_FILE" >&2
+    exit 1
+}
 for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
     case "${ATTACH_LABELS[$i]}" in
-        ""|*[][\(\)\<\>\|\*_\`\&\\]*|*$'\n'*)
-            echo "Error: --attach label '${ATTACH_LABELS[$i]}' is empty or has one of [ ] ( ) < > | * _ \` & \\" >&2
-            exit 1 ;;
+        ""|*[!A-Za-z0-9\ -]*)
+            bad_attach "--attach label '${ATTACH_LABELS[$i]}' may have only letters, digits, spaces and hyphens." ;;
     esac
-    if [[ ! -f "${ATTACH_FILES[$i]}" ]]; then
-        echo "Error: --attach file not found: ${ATTACH_FILES[$i]}" >&2
-        exit 1
+    if [[ ! -f "${ATTACH_FILES[$i]}" || ! -r "${ATTACH_FILES[$i]}" ]]; then
+        bad_attach "--attach file not found or not readable: ${ATTACH_FILES[$i]}"
     fi
     for ((j = 0; j < i; j++)); do
         if [[ "${ATTACH_LABELS[$j]}" == "${ATTACH_LABELS[$i]}" ]]; then
-            echo "Error: two --attach images are labeled '${ATTACH_LABELS[$i]}'." >&2
-            exit 1
+            bad_attach "two --attach images are labeled '${ATTACH_LABELS[$i]}'."
         fi
     done
 done
 
 # ── Cleanup ──────────────────────────────────────────────────────────
-# Always clean up temp files on exit, EXCEPT when exiting with code 2, 3
-# or 4 — the caller may fix the branch or re-invoke with a flag, and needs
+# Always clean up temp files on exit, EXCEPT when exiting with code 2 to
+# 5 — the caller may fix the branch or re-invoke with a flag, and needs
 # the body file preserved.
 
 KEEP_BODY=false
@@ -176,7 +185,8 @@ esac
 # Runs before the CLI pre-flight so it needs no gh/az and no network beyond
 # the base fetch. Nothing has been pushed yet, so a block costs nothing.
 
-SDD_SCRIPT="$(cd "$(dirname "$0")" && pwd)/sdd-pr.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SDD_SCRIPT="$SCRIPT_DIR/sdd-pr.sh"
 SDD_OUT=""
 SDD_RC=0
 SDD_FETCH_ERR=""
@@ -268,6 +278,25 @@ if [[ "$SKIP_DIRTY_CHECK" == false ]] && [[ -n "$(git status --porcelain)" ]]; t
     exit 2
 fi
 
+# ── Images the push would publish ───────────────────────────────────
+# Unlike the spec-driven check, this one blocks when it cannot run: a pushed
+# secret cannot be taken back.
+
+if [[ "$IMAGES_CHECKED" == false ]]; then
+    IMAGES_RC=0
+    BRANCH_IMAGES=$(bash "$SCRIPT_DIR/branch-images.sh" --base "refs/remotes/origin/$BASE") || IMAGES_RC=$?
+    if [[ "$IMAGES_RC" -ne 0 || -n "$BRANCH_IMAGES" ]]; then
+        KEEP_BODY=true
+        [[ -z "$BRANCH_IMAGES" ]] || printf '%s\n' "$BRANCH_IMAGES"
+        if [[ "$IMAGES_RC" -ne 0 ]]; then
+            echo "Warning: the images in this branch's commits could not be listed (branch-images.sh exit $IMAGES_RC)." >&2
+        fi
+        echo "Pushing publishes every image in the branch's commits. Check them, then re-run with --images-checked." >&2
+        echo "Body file preserved at: $BODY_FILE" >&2
+        exit 5
+    fi
+fi
+
 # ── Push ─────────────────────────────────────────────────────────────
 
 echo "Pushing $BRANCH to origin..."
@@ -278,50 +307,67 @@ git push -u origin HEAD || {
 
 # ── Images ───────────────────────────────────────────────────────────
 
-BY_HAND=()
+# COPIES[i] is the name of the copy uploaded for image i, or empty while the
+# user has to attach it.
+COPIES=()
 for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
-    BY_HAND+=("${ATTACH_LABELS[$i]}|${ATTACH_FILES[$i]}")
+    COPIES+=("")
 done
 print_by_hand() {
-    local line
-    [[ ${#BY_HAND[@]} -gt 0 ]] || return 0
-    for line in "${BY_HAND[@]}"; do
-        echo "ATTACH_BY_HAND=$line"
+    local i
+    for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
+        [[ -n "${COPIES[$i]}" ]] || echo "ATTACH_BY_HAND=${ATTACH_LABELS[$i]}|${ATTACH_FILES[$i]}"
     done
 }
 
 # Writes UPLOAD_DIR/body.md, where each image gh can take is a reference to a
-# copy beside it, and fills UPLOAD_ARGS and UPLOAD_BY_HAND. Copies, because gh
-# refuses the same file twice, and so that no local path reaches the body.
+# copy beside it, and fills UPLOAD_ARGS and COPIES. Copies, because gh refuses
+# the same file twice, and so that no local path reaches the body.
 UPLOAD_ARGS=()
-UPLOAD_BY_HAND=()
+forget_uploads() {
+    local i
+    UPLOAD_ARGS=()
+    for ((i = 0; i < ${#COPIES[@]}; i++)); do COPIES[$i]=""; done
+}
 prepare_uploads() {
-    local help body label file ext copy i
-    # gh got --attach in 2.99.0.
+    local help body place file ext i
+    # gh 2.99.0 to 2.102.1 also have --attach, but look for the body's images
+    # in the current folder, find none, and still report success. The help text
+    # has these words since 2.103.0, which looks beside the body file.
     help=$(gh pr create --help 2>/dev/null) || return 0
-    [[ "$help" == *--attach* ]] || return 0
-    UPLOAD_DIR=$(mktemp -d)
+    [[ "$help" == *--attach* && "$help" == *"relative to its directory"* ]] || return 0
+    UPLOAD_DIR=$(mktemp -d) || return 0
     body=$(cat "$BODY_FILE")
     for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
-        label="${ATTACH_LABELS[$i]}"
+        place="_Attach: ${ATTACH_LABELS[$i]}_"
         file="${ATTACH_FILES[$i]}"
+        # One file gh refuses (its type, empty, over 10 MB, or the 51st) stops
+        # the whole upload, and one the body doesn't mention lands at its end.
         ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
-        # One file gh refuses (type, or over 10 MB) stops the whole upload,
-        # and one the body doesn't mention would be added at its end.
         case "$ext" in
             png|jpg|jpeg|gif|webp|svg) ;;
-            *) UPLOAD_BY_HAND+=("$label|$file"); continue ;;
+            *) continue ;;
         esac
-        if [[ "$(wc -c < "$file")" -gt 10000000 || "$body" != *"_Attach: ${label}_"* ]]; then
-            UPLOAD_BY_HAND+=("$label|$file")
-            continue
-        fi
-        copy="image-$i.$ext"
-        cp "$file" "$UPLOAD_DIR/$copy"
-        body="${body//"_Attach: ${label}_"/![$label](./$copy)}"
-        UPLOAD_ARGS+=(--attach "$UPLOAD_DIR/$copy")
+        [[ -s "$file" && "$(wc -c < "$file")" -le 10000000 && "$body" == *"$place"* ]] || continue
+        [[ ${#UPLOAD_ARGS[@]} -lt 100 ]] || continue
+        cp "$file" "$UPLOAD_DIR/image-$i.$ext" || continue
+        COPIES[$i]="image-$i.$ext"
+        body="${body//"$place"/![${ATTACH_LABELS[$i]}](./${COPIES[$i]})}"
+        UPLOAD_ARGS+=(--attach "$UPLOAD_DIR/${COPIES[$i]}")
     done
-    printf '%s\n' "$body" > "$UPLOAD_DIR/body.md"
+    printf '%s\n' "$body" > "$UPLOAD_DIR/body.md" || forget_uploads
+}
+
+# After gh stopped partway: a reference to a copy that is still in the PR's
+# description did not upload. When the description can't be read, none counts.
+drop_failed_uploads() {
+    local sent i
+    sent=$(gh pr view "$1" --json body --jq .body) || sent=""
+    for ((i = 0; i < ${#COPIES[@]}; i++)); do
+        if [[ -z "$sent" || "$sent" == *"(./${COPIES[$i]})"* ]]; then
+            COPIES[$i]=""
+        fi
+    done
 }
 
 # ── Create PR ────────────────────────────────────────────────────────
@@ -339,17 +385,15 @@ if [[ "$PLATFORM" == "github" ]]; then
         # it created one, even when an upload failed on the way.
         GH_RC=0
         PR_URL=$("${GH_ARGS[@]}" --body-file "$UPLOAD_DIR/body.md" "${UPLOAD_ARGS[@]}") || GH_RC=$?
-        if [[ "$GH_RC" -eq 0 ]]; then
+        if [[ -n "$PR_URL" ]]; then
             printf '%s\n' "$PR_URL"
-            BY_HAND=()
-            if [[ ${#UPLOAD_BY_HAND[@]} -gt 0 ]]; then
-                BY_HAND=("${UPLOAD_BY_HAND[@]}")
+            if [[ "$GH_RC" -ne 0 ]]; then
+                echo "Warning: the PR was created, but not every image uploaded; gh's message above says why." >&2
+                drop_failed_uploads "$PR_URL"
             fi
-        elif [[ -n "$PR_URL" ]]; then
-            printf '%s\n' "$PR_URL"
-            echo "Warning: the PR was created, but not every image uploaded. Attach by hand the ones that look broken in it." >&2
         else
-            echo "Warning: gh could not create the PR with its images; creating it without them." >&2
+            echo "Warning: gh could not create the PR with its images (its message is above); creating it without them." >&2
+            forget_uploads
             "${GH_ARGS[@]}"
         fi
     else
