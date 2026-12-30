@@ -211,7 +211,8 @@ and reads the PR until it is completed, confirming both the source and the targe
 merged. The body is pinned to the verified head as `lastMergeSourceCommit`, names the merge
 strategy the branch's "Require a merge strategy" policies allow (squash first: it lands one
 commit, so the branch's intermediate commits, which verify doesn't judge, stay out of the
-history; a policy that forbids squash brings them along), and deletes the source branch when it
+history; a policy that forbids squash brings them along; it refuses to rebase a branch with a merge
+commit, since that could land something other than what was verified), and deletes the source branch when it
 is an `archive/` branch, which has no further use (any other branch is kept). No completion goes past a reviewer who voted Reject or
 Waiting for author, or a required reviewer who hasn't approved.
 

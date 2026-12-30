@@ -239,7 +239,14 @@ export const AT_TOP = ['rev-parse', '--is-inside-work-tree', '--show-prefix']
 export const NOT_AT_TOP = 'git reads another folder than the temporary checkout. Is core.worktree set? See `git config --show-origin --get core.worktree`, and unset it'
 
 /**
- * This process's environment for a child: no GitHub tokens, no LFS downloads, and commits read as
+ * Names that hold a secret, by how such names are made: the OpenSpec CLI and what it depends on
+ * have no use for one. It can't know every name, and doesn't look at values. GIT_CONFIG_KEY_<n>
+ * is git's, and comes with a count.
+ */
+const SECRET = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)PAT(_|$)|KEY(_ID)?$|CONNECTION_?STRING|CONNSTR_|DATABASE_URL|^ENDPOINT_|FEED_ENDPOINTS/i
+
+/**
+ * This process's environment for a child: no tokens or other secrets, no LFS downloads, and commits read as
  * they are, not as a refs/replace/ entry shows them. Nor any name that points git at another
  * repository, work tree or index than the folder it runs in: a git hook sets some (pre-commit,
  * GIT_INDEX_FILE), and so does an alias for a bare repository. With GIT_WORK_TREE set, `verify`
@@ -250,11 +257,11 @@ export const NOT_AT_TOP = 'git reads another folder than the temporary checkout.
 export function cleanEnv() {
   const unwanted = [
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG',
-    'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE',
+    'SDD_ARCHIVE_EXIT_BASE',
   ]
   // Windows ignores the case of these names, but a copy of process.env doesn't.
   const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
-  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
+  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)) && !SECRET.test(x))
   return { ...Object.fromEntries(kept), GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
 }
 

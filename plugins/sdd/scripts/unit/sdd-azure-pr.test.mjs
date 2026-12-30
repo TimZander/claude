@@ -66,7 +66,7 @@ test('parse_BadArguments_IsAUsageError', () => {
 
 test('waitsFrom_NothingSet_GivesTheDefaults', () => {
   // Arrange
-  const defaults = { poll: 10, merge: 120, policies: 1200, complete: 120 }
+  const defaults = { poll: 10, merge: 120, policies: 1200, complete: 120, call: 300 }
 
   // Act
   const waits = waitsFrom({ SDD_AZ_POLL: '' })
@@ -79,13 +79,13 @@ test('waitsFrom_ValuesAtTheLimits_ReadsEachFromItsOwnSetting', () => {
   // Arrange
   const least = 1
   const most = 86400
-  const env = { SDD_AZ_POLL: String(least), SDD_AZ_WAIT_MERGE: '0', SDD_AZ_WAIT_POLICIES: String(most), SDD_AZ_WAIT_COMPLETE: '007' }
+  const env = { SDD_AZ_POLL: String(least), SDD_AZ_WAIT_MERGE: '0', SDD_AZ_WAIT_POLICIES: String(most), SDD_AZ_WAIT_COMPLETE: '007', SDD_AZ_WAIT_CALL: String(least) }
 
   // Act
   const waits = waitsFrom(env)
 
   // Assert
-  assert.deepEqual(waits, { poll: least, merge: 0, policies: most, complete: 7 })
+  assert.deepEqual(waits, { poll: least, merge: 0, policies: most, complete: 7, call: least })
 })
 
 test('waitsFrom_OutOfRange_NamesTheSetting', () => {

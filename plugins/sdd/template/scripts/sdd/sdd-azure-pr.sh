@@ -77,6 +77,11 @@ trap 'rm -rf "$notes" 2>/dev/null' EXIT
 SDD_AZURE_PR_NOTES="$notes"
 [ -z "$windows" ] || SDD_AZURE_PR_NOTES="$(windows_path "$notes")"
 export SDD_AZURE_PR_NOTES
+# This process, so that node stops when it is killed, which nothing here can tell node. On Windows,
+# by the id that Windows knows it by; empty where that can't be read, and then node doesn't look.
+SDD_AZURE_PR_LAUNCHER=$$
+[ -z "$windows" ] || SDD_AZURE_PR_LAUNCHER="$(cat "/proc/$$/winpid" 2>/dev/null)" || SDD_AZURE_PR_LAUNCHER=""
+export SDD_AZURE_PR_LAUNCHER
 child="" caught=""
 forward() {
     caught="$1"

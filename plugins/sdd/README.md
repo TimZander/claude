@@ -388,7 +388,7 @@ advisory: a red build is a real failure, a green one proves nothing alone.
 | A PR from a fork, or from another repository, is never adopted | Yes | Yes (`forkSource`, and the PR's repository and project) |
 | A merge without code review | Allowed for a verified archive PR; branch protection that requires an approval still applies | A minimum-reviewer policy stops it, unless `archiveBypassReviewers` is set and that is the only unmet blocking policy. The bypass then skips every policy at the moment of completion: it is judged on a fresh read right before, and anything that changes in the seconds between is bypassed too |
 | A reviewer's vote against is respected | n/a | Yes: no completion, bypass or not, goes past a Reject or Waiting-for-author vote, or a required reviewer who hasn't approved |
-| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash); the source branch is deleted when it is an `archive/` branch |
+| The merge strategy is one the repository allows | n/a | Yes: read from the branch's "Require a merge strategy" policies, squash first (one commit, so the branch's unverified intermediate commits stay out of the history, unless the policies forbid squash), and never a rebase of a branch with a merge commit, which could land something else than was verified; the source branch is deleted when it is an `archive/` branch |
 | Text from the PR can't forge a log line | `::` and `##[` broken | Not in CI: the PR runs its own scripts, so it can print any `##vso[` command. sdd's scripts break `##vso[` in text they quote, which guards only against text that isn't hostile |
 
 No automated test can call Azure DevOps, so these rest on one run by hand against a real
@@ -411,6 +411,25 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.18
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, mostly for `/sdd:archive-pr` on
+Azure DevOps, from a security review of its merge:
+
+- **A branch with a merge commit is never completed by a rebase.** A rebase drops merge commits, so
+  a file that only such a commit removed could land although `verify` never saw it. This matters
+  only where the branch's policies allow neither squash nor a no-fast-forward merge.
+- **Killing `sdd-azure-pr.sh` stops the run.** Since 0.5.12, node went on alone, and could still
+  complete the PR.
+- **An `az` or `git` call that hangs is ended** after 300 seconds (`SDD_AZ_WAIT_CALL`), and by a
+  signal within a second or so. Only that limit ends a completion that is being sent, and the run
+  then says that the PR may have merged. git no longer asks for a password in the terminal: it
+  fails instead.
+- **OpenSpec gets no secrets from the environment.** Variables whose names look like a secret's
+  (`AZURE_DEVOPS_EXT_PAT`, `SYSTEM_ACCESSTOKEN`, `NPM_TOKEN`, `*_PASSWORD`, `*_KEY`) are left out for
+  it and for git in `verify`, `run` and `check-specs`. Before, only GitHub's tokens were.
 
 ## Upgrading to 0.5.17
 

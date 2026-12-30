@@ -120,6 +120,64 @@ if ! on_windows; then
     expect_exit 1 env PATH="$TMP_ROOT/gone:$PATH" bash -c 'cd "$1" && exec bash "$2" merge --default main --pr 7' _ "$awc" "$APR"
     nothing_sent "an az that can't be started" 'cannot run'
 fi
+# A rebase replays each commit and drops merge commits. So a file that only a merge commit removes
+# lands, though the head that verify passed doesn't hold it: such a branch is never rebased.
+git -C "$ao" checkout -q -b beside main && git -C "$ao" commit -q --allow-empty -m beside
+git -C "$ao" checkout -q -b archive/crafted main && echo planted > "$ao/planted.js"
+git -C "$ao" add -A && git -C "$ao" commit -q -m planted
+git -C "$ao" merge -q --no-commit --no-ff beside >/dev/null 2>&1
+git -C "$ao" rm -q -r -f . && git -C "$ao" checkout -q archive/c-one -- . && git -C "$ao" commit -q -m merged
+crafted="$(git -C "$ao" rev-parse HEAD)"
+git -C "$ao" checkout -q main
+[ "$(git -C "$ao" rev-parse "$crafted^{tree}")" = "$(git -C "$ao" rev-parse "$ahead^{tree}")" ] || fail "test setup: the crafted head isn't the archive"
+for strategy in allowRebase allowRebaseMerge; do
+    ado_scenario "$crafted"
+    printf '[%s]' "$(mpol "{\"$strategy\":true}")" > "$AZ_FIX/merge-policies.json"
+    expect_exit 1 apr merge --default main --pr 7
+    ends refused "a rebase of a branch with a merge commit ($strategy)"
+    grep -q 'has a merge commit' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a rebase of a merge commit not explained ($strategy)"; }
+    no_patch "a rebase of a branch with a merge commit ($strategy)"
+    no_ref "a rebase of a branch with a merge commit ($strategy)"
+    # Without one, a rebase lands the verified tree.
+    ado_scenario "$ahead"
+    printf '[%s]' "$(mpol "{\"$strategy\":true}")" > "$AZ_FIX/merge-policies.json"
+    expect_exit 0 apr merge --default main --pr 7
+    ends completed "a rebase of a linear branch ($strategy)"
+done
+ado_scenario "$crafted"
+expect_exit 0 apr merge --default main --pr 7
+ends completed "a squash of a branch with a merge commit"
+# az never ends: a read is given up after its limit, and a completion too, saying what may be.
+ado_scenario "$ahead" && echo "sleep $HANG" > "$AZ_FIX/policies.1.hook"
+expect_exit 1 env SDD_AZ_WAIT_CALL=15 bash -c 'cd "$1" && PATH="$2:$PATH" exec bash "$3" merge --default main --pr 7' _ "$awc" "$azbin" "$APR"
+nothing_sent "a read that never ends" 'still running after 15s'
+ado_scenario "$ahead" && touch "$AZ_FIX/hang-patch"
+expect_exit 1 env SDD_AZ_WAIT_CALL=15 bash -c 'cd "$1" && PATH="$2:$PATH" exec bash "$3" merge --default main --pr 7' _ "$awc" "$azbin" "$APR"
+ends failed "a completion that never ends"
+grep -q 'still running after 15s' "$TMP_ROOT/out" && grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a completion that never ends not explained"; }
+clear_refs
+# A signal ends a read that hangs, and killing the launcher ends the run before it completes the PR.
+started() { # what: waits for the hook of the first policies call
+    for _ in $(seq 300); do [ ! -f "$AZ_FIX/reading" ] || return 0; sleep 0.2; done
+    cat "$TMP_ROOT/out"; fail "test setup: $1: the policies were never read"
+}
+ado_scenario "$ahead" && echo "touch '$AZ_FIX/reading'; sleep $HANG" > "$AZ_FIX/policies.1.hook"
+(cd "$awc" && TMPDIR="$scratch" PATH="$azbin:$PATH" exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+started "a signal while a read hangs"
+before=$SECONDS; got=0; kill -TERM "$merging"; wait "$merging" || got=$?
+[ "$got" = 1 ] && [ $((SECONDS - before)) -lt $((HANG / 2)) ] || { cat "$TMP_ROOT/out"; fail "a signal while a read hangs: exit $got after $((SECONDS - before))s"; }
+nothing_sent "a signal while a read hangs" 'stopped by a signal'
+ado_scenario "$ahead" && echo "touch '$AZ_FIX/reading'" > "$AZ_FIX/policies.1.hook"
+printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.1.json"
+(cd "$awc" && TMPDIR="$scratch" PATH="$azbin:$PATH" SDD_AZ_POLL=5 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+merging=$!
+started "a killed launcher"
+kill -KILL "$merging"; wait "$merging" 2>/dev/null || true
+for _ in $(seq 300); do ! grep -q '^archive-pr:' "$TMP_ROOT/out" || break; sleep 0.2; done
+nothing_sent "a killed launcher" 'sdd-azure-pr.sh was killed'
+for _ in $(seq 25); do [ -n "$(ls -A "$scratch")" ] || break; sleep 0.2; done
+[ -z "$(ls -A "$scratch")" ] || { ls -AR "$scratch"; fail "a killed launcher left its scratch files"; }
 # A message that starts with dashes is a message (#286).
 ado_scenario "$ahead"
 apr merge --default main --pr 7 --message '--bypass-reviewers' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a message that starts with dashes"; }

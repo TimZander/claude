@@ -98,6 +98,8 @@ ado_setup() { # package.json "sdd" settings
     APR="$awc/scripts/sdd/sdd-azure-pr.sh"
 }
 
+# Longer than any test waits, and short enough that one left behind goes away.
+export HANG=120
 azbin="$TMP_ROOT/azbin" && mkdir -p "$azbin"
 cat > "$azbin/az" <<'EOF'
 #!/usr/bin/env bash
@@ -105,7 +107,8 @@ cat > "$azbin/az" <<'EOF'
 # of a kind gets <kind>.<n>.json if there is one, else <kind>.json; <kind>.<n>.fail makes it
 # fail, printing what it holds, and <kind>.<n>.hook runs first. A file named bom puts a byte order
 # mark first; signed-out makes az rest fail before it sends anything, as without `az login`;
-# die makes a completion touch kill-node, for die_shim, and then take a while.
+# die makes a completion touch kill-node, for die_shim, and then take a while; hang-patch makes one
+# take $HANG seconds.
 printf '%s\n' "$*" >> "$AZ_LOG"
 printf 'PYTHONIOENCODING=%s\n' "${PYTHONIOENCODING:-}" >> "$AZ_FIX/env.log"
 F="$AZ_FIX"
@@ -141,6 +144,7 @@ case "$1 $2 $3" in
                 [ ! -f "$F/refuse" ] || { echo 'ERROR: Conflict({"message":"TF401181: The pull request was updated","typeKey":"X"})' >&2; exit 1; }
                 cp "$body" "$F/body.json" || exit 9; touch "$F/patched"
                 [ ! -f "$F/die" ] || { touch "$F/kill-node"; sleep 2; }
+                [ ! -f "$F/hang-patch" ] || { touch "$F/hanging"; exec sleep "$HANG"; }
                 [ ! -f "$F/lost" ] || { echo "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))" >&2; exit 1; }
                 echo '{}' ;;
             post)

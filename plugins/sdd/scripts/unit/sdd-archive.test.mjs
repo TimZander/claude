@@ -108,6 +108,31 @@ test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
   assert.equal(env.GIT_LFS_SKIP_SMUDGE, '1')
 })
 
+test('cleanEnv_NamesOfSecrets_AreLeftOut', t => {
+  // Arrange
+  const secrets = [
+    'AZURE_DEVOPS_EXT_PAT', 'SYSTEM_ACCESSTOKEN', 'AZURE_CLIENT_SECRET', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'AWS_ACCESS_KEY_ID',
+    'STORAGE_ACCOUNT_KEY', 'OPENAI_API_KEY', 'DB_PASSWORD', 'PGPASSWORD', 'SQLCONNSTR_Main', 'APP_CONNECTION_STRING', 'DATABASE_URL',
+    'VSS_NUGET_EXTERNAL_FEED_ENDPOINTS', 'ENDPOINT_AUTH_x', 'npm_config__authToken',
+  ]
+  const kept = ['PATH', 'SDD_TEST_KEPT', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_ASKPASS', 'KEYBOARD', 'COMPATIBLE']
+  const before = { ...process.env }
+  t.after(() => {
+    Object.keys(process.env).filter(x => !(x in before)).forEach(x => { delete process.env[x] })
+    Object.assign(process.env, before)
+  })
+  for (const name of [...secrets, ...kept.filter(x => x !== 'PATH')]) {
+    process.env[name] = 'dummy'
+  }
+
+  // Act
+  const names = Object.keys(cleanEnv()).map(x => x.toUpperCase())
+
+  // Assert
+  assert.deepEqual(secrets.filter(x => names.includes(x.toUpperCase())), [])
+  assert.deepEqual(kept.filter(x => !names.includes(x)), [])
+})
+
 test('idIn_OneIdAndNothingElse_IsRead', () => {
   // Arrange
   const SHA1_LENGTH = 40
