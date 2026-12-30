@@ -2,7 +2,8 @@
 #
 # Installed by the sdd plugin (sdd-init). Re-running sdd-init overwrites this file.
 #
-# Runs the OpenSpec CLI pinned in a repo's node_modules, with telemetry off.
+# Runs the OpenSpec CLI pinned in a repo's node_modules, with telemetry off and without the
+# environment's secrets (openspec.mjs).
 #
 #   bash openspec.sh [-C <dir>] [--cli-root <dir>] <openspec args...>
 #
@@ -23,6 +24,12 @@ usage() {
     echo "usage: openspec.sh [-C <dir>] [--cli-root <dir>] <openspec args...>" >&2
     exit 2
 }
+
+self="$0"
+# Git Bash also runs a script by a path with backslashes.
+case "${OSTYPE:-}" in msys*|cygwin*) self="${self//\\//}" ;; esac
+case "$self" in */*) here="${self%/*}" ;; *) here="." ;; esac
+here="$(cd "$here" && pwd)"
 
 dir="."
 cli_root=""
@@ -47,5 +54,8 @@ if [ ! -f "$bin" ]; then
     exit 3
 fi
 
+bin="$(cd "${bin%/*}" && pwd)/${bin##*/}"
 cd "$dir"
-OPENSPEC_TELEMETRY=0 exec node "$bin" "$@"
+# openspec.mjs imports sdd-archive.mjs, which would take this for its own command line.
+unset SDD_ARCHIVE_EXIT_BASE
+exec node "$here/openspec.mjs" "$bin" "$@"

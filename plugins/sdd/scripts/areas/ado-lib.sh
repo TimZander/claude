@@ -79,7 +79,7 @@ ado_setup() { # package.json "sdd" settings
     git -C "$ao" add -A && git -C "$ao" commit -q -m main
     install_stub "$ao"
     git -C "$ao" checkout -q -b archive/c-one
-    STUB_DATE=2026-01-01 bash "$ao/scripts/sdd/sdd-archive.sh" run -C "$ao" >/dev/null
+    OPENSPEC_STUB_DATE=2026-01-01 bash "$ao/scripts/sdd/sdd-archive.sh" run -C "$ao" >/dev/null
     git -C "$ao" add -A && git -C "$ao" commit -q -m "Archive c-one"
     ahead="$(git -C "$ao" rev-parse HEAD)"
     git -C "$ao" checkout -q -b outside archive/c-one && echo changed > "$ao/README.md"
@@ -98,6 +98,8 @@ ado_setup() { # package.json "sdd" settings
     APR="$awc/scripts/sdd/sdd-azure-pr.sh"
 }
 
+# Longer than any test waits, and short enough that one left behind goes away.
+export HANG=120
 azbin="$TMP_ROOT/azbin" && mkdir -p "$azbin"
 cat > "$azbin/az" <<'EOF'
 #!/usr/bin/env bash
@@ -105,8 +107,11 @@ cat > "$azbin/az" <<'EOF'
 # of a kind gets <kind>.<n>.json if there is one, else <kind>.json; <kind>.<n>.fail makes it
 # fail, printing what it holds, and <kind>.<n>.hook runs first. A file named bom puts a byte order
 # mark first; signed-out makes az rest fail before it sends anything, as without `az login`;
-# die makes a completion touch kill-node, for die_shim, and then take a while.
+# die makes a completion touch kill-node, for die_shim, and then take a while; hang-patch makes one
+# take $HANG seconds, in a program that az starts and waits for, as the real az does, and hang-read
+# a read of the policies; with ignore-term, both ignore a polite stop. slow makes opening a PR, and slow-patch a completion, take 2 seconds.
 printf '%s\n' "$*" >> "$AZ_LOG"
+printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}" >> "$AZ_FIX/prompt.log"
 printf 'PYTHONIOENCODING=%s\n' "${PYTHONIOENCODING:-}" >> "$AZ_FIX/env.log"
 F="$AZ_FIX"
 serve() {
@@ -119,6 +124,20 @@ serve() {
     [ ! -f "$F/bom" ] || printf '\357\273\277'
     if [ -f "$F/$1.$n.json" ]; then cat "$F/$1.$n.json"; else cat "$F/$1.json"; fi
 }
+hang() { # hanging gets the ids of az and of what it started, as the system knows them
+    [ ! -f "$F/ignore-term" ] || trap '' TERM
+    if [ -r "/proc/$$/winpid" ]; then
+        # A Windows program, like az's Python: Git Bash's own aren't children of what starts them.
+        NODE_OPTIONS="" node -e 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, process.env.HANG * 1000)' "$(cygpath -m "$F/started")" &
+        until [ -s "$F/started" ]; do sleep 0.2; done
+        echo "$(cat "/proc/$$/winpid") $(cat "$F/started")" > "$F/hanging.new"
+    else
+        sleep "$HANG" &
+        echo "$$ $!" > "$F/hanging.new"
+    fi
+    mv "$F/hanging.new" "$F/hanging"
+    wait
+}
 arg() { # the value after a flag
     local want="$1"; shift
     while [ $# -gt 0 ]; do [ "$1" != "$want" ] || { printf '%s' "$2"; return; }; shift; done
@@ -126,7 +145,7 @@ arg() { # the value after a flag
 case "$1 $2 $3" in
     "repos pr list") serve list ;;
     "repos pr show") if [ -f "$F/patched" ]; then serve done; else serve pr; fi ;;
-    "repos pr policy") serve policies ;;
+    "repos pr policy") [ ! -f "$F/hang-read" ] || hang; serve policies ;;
     "repos policy list") serve merge-policies ;;
     "repos show --org") serve repo ;;
     "extension show --name")
@@ -139,8 +158,10 @@ case "$1 $2 $3" in
         case "$method" in
             patch)
                 [ ! -f "$F/refuse" ] || { echo 'ERROR: Conflict({"message":"TF401181: The pull request was updated","typeKey":"X"})' >&2; exit 1; }
+                [ ! -f "$F/slow-patch" ] || { touch "$F/patching"; sleep 2; }
                 cp "$body" "$F/body.json" || exit 9; touch "$F/patched"
                 [ ! -f "$F/die" ] || { touch "$F/kill-node"; sleep 2; }
+                [ ! -f "$F/hang-patch" ] || hang
                 [ ! -f "$F/lost" ] || { echo "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))" >&2; exit 1; }
                 echo '{}' ;;
             post)

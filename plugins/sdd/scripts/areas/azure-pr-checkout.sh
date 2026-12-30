@@ -220,6 +220,6 @@ opening=$!
 for _ in $(seq 100); do [ ! -f "$AZ_FIX/posting" ] || break; sleep 0.2; done
 kill -TERM "$opening"
 got=0; wait "$opening" || got=$?
-[ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
+[ "$got" = 1 ] && grep -q 'stopped by a signal' "$TMP_ROOT/out" && grep -q 'the PR may have been opened: run .find.' "$TMP_ROOT/out" && [ -f "$AZ_FIX/create-body.json" ] || { cat "$TMP_ROOT/out"; fail "an open stopped while opening doesn't say the PR may be open"; }
 [ -n "$(git -C "$awc" for-each-ref refs/sdd/)" ] || fail "a merge stopped while completing kept no ref"
 pass "sdd-azure-pr merge runs only the lock's OpenSpec from a clean checkout of the tip, stops on a moved tip or failing git, and refuses bad usage"

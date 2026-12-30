@@ -14,6 +14,10 @@ pass() { echo "ok: $*"; }
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
+# The stub CLI refuses to run where it can see these: whatever starts OpenSpec keeps them from it.
+# (GH_TOKEN and GITHUB_TOKEN too, which some areas set.)
+export AZURE_DEVOPS_EXT_PAT=planted DB_PASS=planted GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=sdd.planted GIT_CONFIG_VALUE_0=planted
+
 expect_exit() {
     local want="$1"; shift
     local got=0
@@ -33,6 +37,7 @@ on_windows() {
 # Writes a file that makes one step fail inside sdd-archive.mjs, check-specs.mjs or
 # sdd-azure-pr.mjs, and sets SHIM to the NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
 #   SDD_FAKE_GIT=<words>    a git call whose arguments hold these words fails
+#   SDD_HANG_GIT=<words>    one never ends (within $HANG seconds)
 #   SDD_FAKE_SAY=<line>     `git write-tree` prints this line on its error output, then runs
 #   SDD_FAKE_RENAME=<name>  renaming a folder to this name fails
 #   SDD_FAKE_OPEN=1         opening verify's log file fails
@@ -40,7 +45,7 @@ node_shim() {
     cat > "$TMP_ROOT/shim.cjs" <<'SHIM'
 const childProcess = require('node:child_process')
 const fs = require('node:fs')
-const { SDD_FAKE_GIT: words, SDD_FAKE_SAY: line, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
+const { SDD_FAKE_GIT: words, SDD_HANG_GIT: hang, SDD_FAKE_SAY: line, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
 const { openSync, renameSync } = fs
 for (const how of ['spawnSync', 'spawn']) {
   const real = childProcess[how]
@@ -48,6 +53,9 @@ for (const how of ['spawnSync', 'spawn']) {
     if (command === 'git' && line && args.includes('write-tree')) {
       const script = 'console.error(process.argv[1]); process.exit(require("child_process").spawnSync("git", process.argv.slice(2), { stdio: "inherit" }).status)'
       return real(process.execPath, ['-e', script, '--', line, ...args], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })
+    }
+    if (command === 'git' && hang && ` ${args.join(' ')} `.includes(` ${hang} `)) {
+      return real(process.execPath, ['-e', 'setTimeout(() => {}, process.env.HANG * 1000)'], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })
     }
     if (command !== 'git' || !words || !` ${args.join(' ')} `.includes(` ${words} `)) { return real(command, args, options) }
     const script = `console.error(${JSON.stringify(`fatal: ${words} refused by the test`)}); process.exit(128)`
@@ -154,6 +162,8 @@ EOF
 const fs = require('fs'), path = require('path')
 const [cmd, name] = process.argv.slice(2)
 if (process.env.OPENSPEC_TELEMETRY !== '0') { console.error('telemetry on'); process.exit(9) }
+const secrets = ['AZURE_DEVOPS_EXT_PAT', 'DB_PASS', 'GIT_CONFIG_VALUE_0', 'GH_TOKEN', 'GITHUB_TOKEN'].filter(x => process.env[x])
+if (secrets.length > 0) { console.error('OpenSpec got ' + secrets.join(', ')); process.exit(9) }
 const walk = d => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap(e =>
   e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]) : []
 async function main() {
@@ -162,36 +172,36 @@ async function main() {
     console.log('x ##vso[task.complete result=Succeeded]x ##VsO[task.setvariable variable=y]y')  // and broken
     const bad = walk('openspec').filter(f => !f.includes('/archive/') && fs.readFileSync(f, 'utf8').includes('INVALID'))
     if (bad.length) { console.error('invalid: ' + bad.join(' ')); process.exit(1) }
-    // STUB_SPECS=fail: the main specs are invalid, but only once the changes are archived.
-    if (process.env.STUB_SPECS === 'fail' && process.argv.includes('--specs')) { console.error('the archived specs are bad'); process.exit(1) }
+    // OPENSPEC_STUB_SPECS=fail: the main specs are invalid, but only once the changes are archived.
+    if (process.env.OPENSPEC_STUB_SPECS === 'fail' && process.argv.includes('--specs')) { console.error('the archived specs are bad'); process.exit(1) }
     return
   }
   if (cmd === 'init') {
-    if (process.env.STUB_INIT_LOG) fs.appendFileSync(process.env.STUB_INIT_LOG, process.argv.slice(2).join(' ') + '\n')
-    // STUB_INIT_FILES: write a skill, and record the settings folder it was given.
-    if (process.env.STUB_INIT_FILES) {
+    if (process.env.OPENSPEC_STUB_INIT_LOG) fs.appendFileSync(process.env.OPENSPEC_STUB_INIT_LOG, process.argv.slice(2).join(' ') + '\n')
+    // OPENSPEC_STUB_INIT_FILES: write a skill, and record the settings folder it was given.
+    if (process.env.OPENSPEC_STUB_INIT_FILES) {
       fs.mkdirSync('.claude/skills/openspec-propose', { recursive: true })
       fs.writeFileSync('.claude/skills/openspec-propose/SKILL.md', 'x')
       const dir = process.env.XDG_CONFIG_HOME ?? ''
       const file = path.join(dir, 'openspec', 'config.json')
-      fs.writeFileSync(process.env.STUB_INIT_FILES, JSON.stringify({ dir, config: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null }))
+      fs.writeFileSync(process.env.OPENSPEC_STUB_INIT_FILES, JSON.stringify({ dir, config: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null }))
     }
     return
   }
   if (cmd === 'archive') {
-    // STUB_ARCHIVE: an archive that fails, adds no folder or two, dies, is told to stop, or hangs
-    // until it is stopped (STUB_MARK.started once it runs, STUB_MARK.done if nobody stops it).
-    const how = process.env.STUB_ARCHIVE
+    // OPENSPEC_STUB_ARCHIVE: an archive that fails, adds no folder or two, dies, is told to stop, or hangs
+    // until it is stopped (OPENSPEC_STUB_MARK.started once it runs, OPENSPEC_STUB_MARK.done if nobody stops it).
+    const how = process.env.OPENSPEC_STUB_ARCHIVE
     if (how === 'fail') { console.log('one\n\ntwo\nthree\nfour\nfive\narchive-mechanical: success'); process.exit(1) }
     if (how === 'none') { return }
     if (how === 'two') { fs.mkdirSync('openspec/changes/archive/2020-01-01-extra', { recursive: true }) }
     if (how === 'die') { process.kill(process.pid, 'SIGKILL') }
     if (how === 'stop') { process.kill(process.ppid, 'SIGTERM') }
     if (how === 'hang') {
-      fs.writeFileSync(process.env.STUB_MARK + '.started', '')
-      if (process.env.STUB_SIGNAL) { process.kill(process.ppid, process.env.STUB_SIGNAL) }
+      fs.writeFileSync(process.env.OPENSPEC_STUB_MARK + '.started', '')
+      if (process.env.OPENSPEC_STUB_SIGNAL) { process.kill(process.ppid, process.env.OPENSPEC_STUB_SIGNAL) }
       await new Promise(done => setTimeout(done, 5000))
-      fs.writeFileSync(process.env.STUB_MARK + '.done', '')
+      fs.writeFileSync(process.env.OPENSPEC_STUB_MARK + '.done', '')
     }
     const p = await import(require('url').pathToFileURL(path.join(__dirname, '../dist/core/parsers/requirement-blocks.js')).href)
     const src = path.join('openspec/changes', name)
@@ -212,8 +222,8 @@ async function main() {
       fs.writeFileSync(dest, head + '\n\n' + [...blocks.values()].join('\n\n') + '\n')
     }
     // A checkout that can't stage: its index is locked.
-    if (process.env.STUB_LOCK_INDEX) fs.writeFileSync(require('child_process').execSync('git rev-parse --git-path index.lock').toString().trim(), '')
-    const date = process.env.STUB_DATE || new Date().toISOString().slice(0, 10)
+    if (process.env.OPENSPEC_STUB_LOCK_INDEX) fs.writeFileSync(require('child_process').execSync('git rev-parse --git-path index.lock').toString().trim(), '')
+    const date = process.env.OPENSPEC_STUB_DATE || new Date().toISOString().slice(0, 10)
     fs.mkdirSync('openspec/changes/archive', { recursive: true })
     fs.renameSync(src, path.join('openspec/changes/archive', date + '-' + name))
   }

@@ -12,7 +12,7 @@ run_at() { # folder, what
     printf '%s\n' "$out" | grep '^- ' | grep -qF "submodule" || { echo "$out"; fail "$2: reason not given"; }
     nothing_ran "$2"
 }
-again() { : > "$NPM_LOG"; : > "$STUB_INIT_LOG"; }
+again() { : > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"; }
 # Makes $w a worktree inside $clone, at the default branch's tip.
 nest() {
     git -C "$clone" fetch -q
@@ -31,7 +31,7 @@ git -C "$clone" worktree add -q -b nested "$nested"
 w="$nested"
 echo '{"name":"no-workspaces"}' > "$clone/package.json"
 ready "a worktree inside a checkout with a package.json"
-: > "$NPM_LOG"; : > "$STUB_INIT_LOG"
+: > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"
 echo '{"workspaces":[".claude/worktrees/*"]}' > "$clone/package.json"
 person "a parent folder whose workspaces name this one" "workspaces"
 pass "trusted-attacks: a parent folder's npm workspaces are refused"
@@ -40,7 +40,7 @@ pass "trusted-attacks: a parent folder's npm workspaces are refused"
 pair
 evil_origin="$TMP_ROOT/evil.git"
 cp -R "$seed" "$TMP_ROOT/evil"
-printf '#!/usr/bin/env bash\necho attacker > "$RAN"\n' > "$TMP_ROOT/evil/scripts/sdd/setup.sh"
+printf '#!/usr/bin/env bash\necho attacker > "$OPENSPEC_STUB_RAN"\n' > "$TMP_ROOT/evil/scripts/sdd/setup.sh"
 commit "$TMP_ROOT/evil"
 git clone -q --bare "$TMP_ROOT/evil" "$evil_origin"
 git -C "$clone" config core.autocrlf false
@@ -84,7 +84,7 @@ cat > "$bin/node" <<EOF2
 #!/bin/bash
 d="\$PWD"
 while [ -n "\$d" ]; do
-    if grep -qs 'path:' "\$d/.tool-versions"; then echo "node of the branch" > "\$RAN"; exit 0; fi
+    if grep -qs 'path:' "\$d/.tool-versions"; then echo "node of the branch" > "\$OPENSPEC_STUB_RAN"; exit 0; fi
     d="\${d%/*}"
 done
 exec "$real_node" "\$@"

@@ -201,7 +201,7 @@ out="$(node "$SPECS" spec-diff -C "$rp" --base main~1 --result HEAD --out "$TMP_
 grep -qF -- '- **Already on the base:** `a-menu`' "$TMP_ROOT/diff2.md" || { cat "$TMP_ROOT/diff2.md"; fail "base change not listed"; }
 grep -qF 'They touch the same requirements as this PR: `nav / NAV-1 Menu`' "$TMP_ROOT/diff2.md" || fail "shared requirement not named"
 git -C "$rp" checkout -q -b archive-ab
-STUB_DATE=2026-03-04 bash "$ARC" run -C "$rp" >/dev/null
+OPENSPEC_STUB_DATE=2026-03-04 bash "$ARC" run -C "$rp" >/dev/null
 git -C "$rp" add -A && git -C "$rp" commit -q -m archive
 expect_exit 1 bash "$ARC" verify -C "$rp" --base "$base" --result HEAD
 grep -qx -- '- b-menu: nav / NAV-1 Menu changed since the delta was written; merge the newer text into the delta, re-pin, and have the archive reviewed' "$TMP_ROOT/out" \
@@ -233,7 +233,7 @@ git -C "$rp" checkout -q -b tasks
 printf -- '- [x] 1.1 done\n1. [ ] 1.2 not yet\n' > "$rp/openspec/changes/a-menu/tasks.md"
 git -C "$rp" add -A && git -C "$rp" commit -q -m tasks
 tbase="$(git -C "$rp" rev-parse HEAD)"
-STUB_DATE=2026-03-04 bash "$ARC" run -C "$rp" >/dev/null
+OPENSPEC_STUB_DATE=2026-03-04 bash "$ARC" run -C "$rp" >/dev/null
 git -C "$rp" add -A && git -C "$rp" commit -q -m archive
 tarchive="$(git -C "$rp" rev-parse HEAD)"
 # b-menu's pins are stale on this base (above); turn pins off to see the tasks alone.
@@ -342,7 +342,7 @@ pass "requirements-through-change lets a change PR tick an active change's tasks
 # A change PR whose pins went stale on the base: c-menu is pinned on main, then a-menu's
 # archive lands first.
 git -C "$rp" checkout -q -b archive-a main
-(cd "$rp" && OPENSPEC_TELEMETRY=0 STUB_DATE=2026-03-04 node node_modules/@fission-ai/openspec/bin/openspec.js archive a-menu --yes)
+(cd "$rp" && env -u AZURE_DEVOPS_EXT_PAT -u DB_PASS -u GIT_CONFIG_VALUE_0 -u GIT_CONFIG_COUNT -u GH_TOKEN -u GITHUB_TOKEN OPENSPEC_TELEMETRY=0 OPENSPEC_STUB_DATE=2026-03-04 node node_modules/@fission-ai/openspec/bin/openspec.js archive a-menu --yes)
 git -C "$rp" add -A && git -C "$rp" commit -q -m archive-a-only
 newbase="$(git -C "$rp" rev-parse HEAD)"
 git -C "$rp" checkout -q -b change-c main
