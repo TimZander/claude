@@ -29,22 +29,22 @@ At the same time, search the deferred tools for the ones below and load them in 
 
 **Azure DevOps**, for each project under `AZURE DEVOPS PROJECTS`, or the user's usual project if there are none, in parallel. The tools reach one organization only: if a project isn't found, it may belong to another one, so report it as not covered.
 
-- **Pull requests:** `repo_pull_request`, action `list`, `created_by_me` true, `status` `All`, `top` 50. They come newest first. Get the next page with `skip` until the oldest one was created before the window's start.
+- **Pull requests:** `repo_pull_request`, action `list`, `created_by_me` true, `status` `All`, `top` 50. They come newest first. Get the next page with `skip` until the oldest one was created before the window's start, and then one page more: a pull request can be opened long before it merges.
 - **Work items:** `wit_query`, action `wiql`, `top` 200, with the day before the window's first day, because the server reads dates as UTC: `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.ChangedDate] >= '<day before>' AND ([System.AssignedTo] = @me OR [System.CreatedBy] = @me OR [System.ChangedBy] = @me) ORDER BY [System.ChangedDate] DESC`. If it returns 200, say in the note that older ones are missing. It returns only IDs, so follow it with `wit_work_item`, action `get_batch`, for the title, state, assignee, creator, created, changed and closed dates, and who changed it last. Then drop what was last changed before the window began.
 
-**Sessions**, once: `list_sessions` with `include_archived` true and `limit` 40. They come latest first. Ask for more until the oldest one was last active before the window's start, then keep those last active since that start.
+**Sessions**, once: `list_sessions` with `include_archived` true and `limit` 40. They come latest first. If the oldest one was still active after the window's start, call again with twice the `limit`; there is no paging. A long result may be saved to a file: read it from there. Keep those last active since the window's start.
 
-Commits and pull requests don't show research, reviews done with Claude, or stories that were only written. Sessions do. Read the end of at most eight, in parallel, with `list_events`, `limit` 8. Choose first the ones that no commit, pull request or work item accounts for, then the ones whose outcome is unclear. If what comes back shows no outcome, try once with `limit` 30.
+Commits and pull requests don't show research, reviews done with Claude, or stories that were only written. Sessions do. Read the end of at most eight, in parallel, with `list_events`, `limit` 8. Choose first the ones last active inside the window, then the ones that no commit, pull request or work item accounts for, then the ones whose outcome is unclear. If what comes back shows no outcome, try once with `limit` 30.
 
-Messages carry no times; only the session's last activity does. If that is after the window, its end may be later work. Page back with `before_uuid` once, and place what you find by a date in the text, or by a commit, pull request or work item that it matches. Leave out what you can't place, and name the session in the note.
+Messages carry no times; only the session's last activity does. If that is after the window, its end may be later work. Page back once with `before_uuid` and `limit` 30, and place what you find by a date in the text, or by a commit, pull request or work item that it matches. Leave out what you can't place, and name the session in the note.
 
-For work that closed or merged in the window, read a work item's comments (`list_comments`, `top` 2) only when you need them to say whether it is live.
+For work that closed or merged in the window, read a work item's comments (`list_comments`, `top` 2) only when you need them to say whether it is live. `git show` on a commit is fine when its subject doesn't say enough.
 
 ## 2. Judge
 
 - **Times:** Azure DevOps and session times are UTC. Compare them with the script's `UTC` line, not with the local date.
 - **Someone else's change:** only the last person to change a work item is shown. A work item in the results may only have been touched by a teammate or by a merge. Count it only if the user created it, closed it, or has other work on it in the window.
-- **Merged is not live:** say "in production" only when a comment, a release or a session says so. The newest tag is a hint: work merged after it is not released by it.
+- **Merged is not live:** say "in production" only when a comment, a release or a session says so. The newest tag is a hint: work merged after it is not released by it. It is the newest today, so for a past day it can be a later release.
 - **Merged later:** something finished in the window and merged since is worth saying: "merged this morning", or the day. For work still open, give its state now.
 - **Test pull requests**, abandoned the same day, are not work to report. Neither are archive pull requests and version bumps one by one: group them.
 - **GitHub repositories not cloned here** are usually personal projects. Leave them out of the standup, and name them once in the note below it.
@@ -67,6 +67,6 @@ Below a line, add **Not for standup**, and only what applies:
 - Work you left out because you couldn't tell whether it is work or personal.
 - Sources that were missing or failed, including the script's `PROBLEMS`. Meetings, chat and email are never covered; say so only if the day looks thin.
 
-If the user asked for `detailed`, write sections with bullets instead, with work item and pull request numbers and what is still open. Keep the **Not for standup** part.
+If the user asked for `detailed`, keep the opening sentence, then write sections with bullets instead, with work item and pull request numbers and what is still open. The limits on words, bullets and numbers don't apply. Keep the **Not for standup** part.
 
 If nothing was found, say which sources you checked and for which window. Don't fill the gap.
