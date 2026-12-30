@@ -6,11 +6,15 @@ on:
   pull_request:
     paths:
       - "plugins/start-work/**"
+      # The same file; test_check-above.mjs fails when they differ.
+      - "plugins/sdd/scripts/check-above.mjs"
       - ".github/workflows/test-start-work-scripts.yml"
   push:
     branches: [main]
     paths:
       - "plugins/start-work/**"
+      # The same file; test_check-above.mjs fails when they differ.
+      - "plugins/sdd/scripts/check-above.mjs"
       - ".github/workflows/test-start-work-scripts.yml"
 
 jobs:

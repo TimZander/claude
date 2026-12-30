@@ -44,9 +44,15 @@ that all of it is the default branch's, which was reviewed when it merged.
        the file is the default branch's apart from its line endings. When it says the repository
        needs a rule in `.gitattributes`, that goes to the default branch;
      - the default branch has no `scripts/sdd/setup.sh`: the owner re-runs `/sdd:init` there;
-     - workspaces in a folder above, or a file there that chooses node or npm: a worktree outside that
-       folder isn't affected. Don't run `scripts/sdd/setup.sh` here: npm would use that folder's
-       files, too;
+     - anything in a folder above (`workspaces`, a `package.json` or another file that chooses node or
+       npm, a committed `node_modules`): it is what the main checkout has checked out, not this branch.
+       Checking out the default branch there, or a worktree outside that folder, settles it. Don't run
+       `scripts/sdd/setup.sh` here before that: npm and node would use those files, too;
+     - a file that "may name other files", at the line it gives: it is the default branch's, so merging
+       can't help. The user reads that line and what it names, and then decides. To settle it for
+       good, the default branch keeps only versions in that file;
+     - a repository above that git can't read: git's reason is in the line. A folder owned by somebody
+       else, or a leftover `.git`, is the user's to fix;
      - a submodule, or workspaces, a lock file or an `.npmrc` of the default branch itself: merging
        can't help. The user decides, once they have read the files.
    - `sdd-setup: incomplete`: setup ran, and something is missing; report its `sdd: warning:` and

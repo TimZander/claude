@@ -3,7 +3,7 @@
 // checkout around it, as a branch nobody has reviewed could.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -45,23 +45,32 @@ function repository(files = { 'package.json': '{}' }) {
   return { outer, main, worktree, commit: git(main, 'rev-parse', 'HEAD') }
 }
 
-/** @param {{ worktree: string, commit: string }} repo */
-function check({ worktree, commit }) {
-  return spawnSync(process.execPath, [SCRIPT, worktree, commit], { cwd: base, encoding: 'utf8' })
+/** @param {{ worktree: string, commit: string, options?: string[] }} repo */
+function check({ worktree, commit, options = [] }) {
+  return spawnSync(process.execPath, [SCRIPT, worktree, commit, ...options], { cwd: base, encoding: 'utf8' })
 }
 
-/** @param {{ worktree: string, commit: string }} repo @param {RegExp} pattern */
+/** @param {{ worktree: string, commit: string, options?: string[] }} repo @param {RegExp} pattern */
 function assertRefused(repo, pattern) {
   const { status, stdout, stderr } = check(repo)
   assert.equal(status, PROBLEMS_FOUND, `${stdout}${stderr}`)
   assert.match(stdout, pattern)
 }
 
-/** @param {{ worktree: string, commit: string }} repo */
+/** @param {{ worktree: string, commit: string, options?: string[] }} repo */
 function assertAllowed(repo) {
   const { status, stdout, stderr } = check(repo)
   assert.equal(status, OK, `${stdout}${stderr}`)
   assert.equal(stdout, 'ok\n')
+}
+
+/** The main checkout itself, as one that may be another branch. @param {{ main: string, commit: string }} repo */
+const elsewhere = ({ main, commit }) => ({ worktree: main, commit, options: ['--not-at-commit'] })
+
+/** Puts a file in the index of the main checkout, under a name that needn't be on disk. @param {{ main: string }} repo @param {string} name */
+function track({ main }, name) {
+  write(main, { 'evil.txt': 'evil' })
+  git(main, 'update-index', '--add', '--cacheinfo', `100644,${git(main, 'hash-object', '-w', 'evil.txt')},${name}`)
 }
 
 /** Links need a right that Windows doesn't always give. @param {import('node:test').TestContext} t @param {string} target @param {string} path */
@@ -311,15 +320,199 @@ test('check_HostileFileName_PrintedWithoutSpacesOrBackticks', () => {
   assert.doesNotMatch(stdout, /`/)
 })
 
-test('check_GitCannotReadTheFolderAbove_CouldNotCheck', () => {
+test('check_GitCannotReadTheFolderAbove_RefusedWithGitsReasonAndTheRest', () => {
   // Arrange
   const repo = repository()
   write(repo.outer, { '.git': 'gitdir: nowhere' })
+  write(repo.main, { '.nvmrc': '22' })
+  // Act / Assert
+  assertRefused(repo, /case-\w+ holds a repository that git can't read, and it may be this one's \(git rev-parse failed .*nowhere/)
+  assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
+})
+
+test('check_ManifestAboveNames_ComparedByPart', () => {
+  // Arrange: what it is, the checkout's, the one above, and what is refused.
+  const repo = repository()
+  for (const [what, own, above, refused] of [
+    ['npm in both devEngines, which Corepack reads upwards', '{ "devEngines": { "packageManager": { "name": "npm", "version": "10.9.2" } } }', '{ "devEngines": { "packageManager": { "name": "npm", "version": "9.1.2" } } }', 'devEngines.packageManager'],
+    ['only the other part of devEngines', '{ "packageManager": "npm@10.9.2", "devEngines": { "packageManager": { "name": "npm" } } }', '{ "devEngines": { "runtime": { "name": "node", "version": "18" } } }', 'devEngines.runtime'],
+    ['one field where the checkout has the other', '{ "devEngines": { "runtime": { "name": "node" } } }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
+    ['npm, and null here', '{ "packageManager": null }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
+    ['a node in engines', '{}', '{ "engines": { "node": "18" } }', 'engines.node'],
+    ['a node for Volta', '{}', '{ "volta": { "node": "18.0.0" } }', 'volta.node'],
+    ['the same devEngines', '{ "devEngines": { "packageManager": { "name": "npm", "version": "10.9.2" } } }', '{ "devEngines": { "packageManager": { "name": "npm", "version": "10.9.2" } } }', undefined],
+    ['devEngines, below an own packageManager', '{ "packageManager": "npm@10.9.2" }', '{ "devEngines": { "packageManager": { "name": "npm" } } }', undefined],
+    ['nothing, as null', '{}', '{ "packageManager": null, "devEngines": null, "engines": { "npm": "10" } }', undefined],
+    ['nothing, as broken JSON', '{}', '{ "packageManager": "npm@9.1.2", }', undefined],
+  ]) {
+    write(repo.worktree, { 'package.json': own })
+    write(repo.main, { 'package.json': above })
+    // Act
+    const { status, stdout } = check(repo)
+    // Assert
+    assert.equal(status, refused === undefined ? OK : PROBLEMS_FOUND, `${what}: ${stdout}`)
+    assert.ok(refused === undefined || stdout.includes(`/main/package.json has ${refused}, which may choose`), `${what}: ${stdout}`)
+  }
+})
+
+test('check_NodeModulesCommittedAboveInAnotherSpelling_Refused', () => {
+  // Arrange
+  const repo = repository()
+  for (const name of ['Node_Modules/.bin/node', '.CLAUDE/node_modules/.bin/node', '.claude/node_modules/x', 'NODE_M~1/.bin/node', 'CLAUDE~1/node_modules/x', 'node_module\u017f/x']) {
+    git(repo.main, 'read-tree', 'HEAD')
+    track(repo, name)
+    // Act
+    const { status, stdout } = check(repo)
+    // Assert
+    assert.equal(status, PROBLEMS_FOUND, name)
+    assert.match(stdout, /node_modules is committed/, name)
+  }
+})
+
+test('check_CommittedNodeModulesAbove_RefusedWhateverGitIsTold', () => {
+  // Arrange
+  const repo = repository()
+  track(repo, 'node_modules/x')
   // Act
-  const { status, stdout, stderr } = check(repo)
+  const { status, stdout } = spawnSync(process.execPath, [SCRIPT, repo.worktree, repo.commit], { encoding: 'utf8', env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } })
   // Assert
-  assert.equal(status, COULD_NOT_CHECK, stdout)
-  assert.match(stderr, /check-above: git rev-parse failed/)
+  assert.equal(status, PROBLEMS_FOUND)
+  assert.match(stdout, /main\/node_modules is committed/)
+})
+
+test('check_NodeModulesThatIsNotInAFolderAbove_Allowed', () => {
+  // Arrange: beside the folders above, only alike, or in a repository around this one.
+  const repo = repository()
+  for (const name of ['docs/node_modules/x', 'node_modules.md', 'my_node_modules/x', 'x~1/y']) {
+    track(repo, name)
+  }
+  git(repo.outer, 'init', '-q')
+  write(repo.outer, { 'node_modules/x': 'mine' })
+  git(repo.outer, 'add', '-f', 'node_modules')
+  // Act / Assert
+  assertAllowed(repo)
+})
+
+const harmless = {
+  '.tool-versions': '# same as the Dockerfile\nnodejs 22.13.0 lts/iron # path\n\npython ref:v3.12\n',
+  '.nvmrc': 'lts/*\n',
+  '.node-version': 'v22.13.0',
+  '.prototools': 'node = "~22"\n[settings]\nauto-install = true\n',
+  '.prototools.dev': 'npm = "10"\n',
+  '.corepack.env': '# file\nCOREPACK_ENABLE_STRICT=0\nCOREPACK_NPM_REGISTRY=https://registry.example/path\n',
+  '.miserc.toml': 'env = ["prod"]\n',
+  '.config/mise.toml': '[tools]\nnode = { version = "22" }\n',
+  '.mise/config.toml': '[tools]\n"npm:prettier" = "3"\nnode = [\n  "22",\n  "20", # exec\n]\n',
+  '.mise/tasks/build.sh': 'source ./env.sh\n',
+  'mise.lock': '[[tools.node]]\nversion = "22"\nchecksum_source = "x"\nurl = "https://nodejs.example/path/file"\n',
+  'mise.toml': 'min_version = "2026.1"\n# see the file\n[settings]\nidiomatic_version_file_enable_tools = ["node"]\nexperimental = true\n[tools]\nnode = "22"\n[tasks.test]\nrun = "exec ./x.sh"\n',
+}
+
+test('check_DefaultBranchsChooserFilesNameOnlyVersions_AllowedWhateverTheirLineEndings', () => {
+  // Arrange
+  const repo = repository({ 'package.json': '{}', ...harmless })
+  // Act / Assert
+  assertAllowed(repo)
+  assertAllowed(elsewhere(repo))
+  write(repo.main, Object.fromEntries(Object.entries(harmless).map(([name, text]) => [name, text.replaceAll('\n', '\r\n')])))
+  assertAllowed(repo)
+})
+
+test('check_DefaultBranchsChooserFileMayNameAnother_RefusedWithTheLine', () => {
+  // Arrange: each case is a commit of its own, checked in the checkout itself.
+  const repo = repository()
+  for (const [name, text, line] of /** @type {[string, string, number][]} */ ([
+    ['.tool-versions', 'python 3.12\nnodejs path:./evil\n', 2],
+    ['.nvmrc', './evil\n', 1],
+    ['.prototools', '[plugins]\nnode = "file://./x.toml"\n', 1],
+    ['.prototools', 'node = "22"\n[env]\nfile = ".env"\n', 2],
+    ['.corepack.env', 'COREPACK_HOME=./tools\n', 1],
+    ['mise.lock', 'url = "file:x"\n', 1],
+    ['.volta/x', 'x', 1],
+    ['mise.toml', '[tools]\nnode = "path:./evil"\n', 2],
+    ['mise.toml', '[tools]\nnode = { version = "22", postinstall = "./x.sh" }\n', 2],
+    ['mise.toml', '[tools]\nnode.postinstall = "setup"\n', 2],
+    ['mise.toml', '[env]\nNODE_OPTIONS = "--require ./x.cjs"\n', 1],
+    ['mise.toml', 'env.BASH_ENV = "x"\n', 1],
+    ['mise.toml', '[hooks]\nenter = "x"\n', 1],
+    ['mise.toml', '[settings]\nenv_file = "x"\n', 2],
+    ['mise.toml', '[settings.node]\ndefault_packages_file = "x"\n', 2],
+    ['mise.toml', '[settings]\nx = "./y"\n', 2],
+    ['mise.toml', '[tasks]\nx = "y"\n[env]\n_.path = "bin"\n', 3],
+    ['mise.toml', 'include = "x/y"\n', 1],
+  ])) {
+    write(repo.main, { [name]: text })
+    git(repo.main, 'add', '-A')
+    git(repo.main, 'commit', '-q', '-m', 'case')
+    // Act
+    const { status, stdout } = check({ ...elsewhere(repo), commit: 'HEAD' })
+    // Assert
+    assert.equal(status, PROBLEMS_FOUND, `${name}: ${text}`)
+    assert.ok(stdout.includes(`/main/${name} may choose which node or npm runs, and may name other files (line ${line})`), `${text}: ${stdout}`)
+    rmSync(join(repo.main, name))
+  }
+})
+
+test('check_DefaultBranchsFileBetweenNamesAnother_Refused', () => {
+  // Arrange: the checkout's own copy isn't read as a setting there, so only the one above counts.
+  const repo = repository({ 'package.json': '{}', '.claude/mise.toml': '[env]\nX = "y"\n' })
+  // Act
+  const { status, stdout } = check({ ...repo, options: ['--not-at-commit'] })
+  // Assert
+  const lines = 1
+  assert.equal(status, PROBLEMS_FOUND)
+  assert.equal(stdout.trim().split('\n').length, lines, stdout)
+  assert.match(stdout, /main\/\.claude\/mise\.toml may choose/)
+})
+
+test('check_NotAtCommit_OwnFilesMissingOrNamingOthersRefused', () => {
+  // Arrange
+  const missing = repository({ 'package.json': '{}', '.nvmrc': '22\n', '.config/mise/config.toml': '[tools]\n' })
+  rmSync(join(missing.main, '.nvmrc'))
+  rmSync(join(missing.main, '.config/mise/config.toml'))
+  const volta = repository({ 'package.json': '{ "volta": { "extends": "./x.json" } }' })
+  // Act / Assert
+  assertRefused(elsewhere(missing), /^\.nvmrc is on the default branch, and not here/m)
+  assertRefused(elsewhere(missing), /^\.config\/mise\/config\.toml is on the default branch, and not here/m)
+  assertRefused(elsewhere(volta), /package\.json has volta\.extends/)
+  assertAllowed({ worktree: volta.main, commit: volta.commit })
+})
+
+test('check_OwnPackageJsonIsAFolder_Refused', () => {
+  // Arrange
+  const repo = repository({})
+  mkdirSync(join(repo.worktree, 'package.json'))
+  // Act / Assert
+  assertRefused(repo, /worktrees\/w\/package\.json can't be read/)
+})
+
+test('check_DotConfigAboveIsALink_WhatItHoldsRefused', () => {
+  // Arrange: a junction needs no right on Windows, and is an ordinary link elsewhere.
+  const repo = repository()
+  write(repo.main, { 'settings/mise.toml': '[tools]\n' })
+  symlinkSync(join(repo.main, 'settings'), join(repo.main, '.config'), 'junction')
+  // Act / Assert
+  assertRefused(repo, /main\/\.config\/mise\.toml isn't the default branch's/)
+})
+
+test('check_AnotherRepositoryBetween_ItsFilesCountAsAbove', () => {
+  // Arrange: nothing between the two checkouts is taken for the user's own.
+  const repo = repository()
+  git(join(repo.main, '.claude'), 'init', '-q')
+  write(repo.main, { '.claude/.nvmrc': '22' })
+  // Act / Assert
+  assertRefused(repo, /main\/\.claude\/\.nvmrc isn't the default branch's/)
+})
+
+test('check_SddsCopy_IsTheSameFile', t => {
+  // Arrange
+  const copy = join(dirname(SCRIPT), '../../sdd/scripts/check-above.mjs')
+  if (!existsSync(copy)) {
+    t.skip('the sdd plugin is not here')
+    return
+  }
+  // Act / Assert
+  assert.equal(readFileSync(copy, 'utf8'), readFileSync(SCRIPT, 'utf8'), 'copy the file you changed over the other')
 })
 
 test('check_BadArguments_CouldNotCheck', () => {
@@ -329,7 +522,9 @@ test('check_BadArguments_CouldNotCheck', () => {
   // Act
   const none = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' })
   const noSuchCommit = check({ worktree: repo.worktree, commit: 'no-such-commit' })
+  const badOption = check({ ...repo, options: ['--at-commit'] })
   // Assert
   assert.equal(none.status, COULD_NOT_CHECK)
   assert.equal(noSuchCommit.status, COULD_NOT_CHECK)
+  assert.equal(badOption.status, COULD_NOT_CHECK)
 })

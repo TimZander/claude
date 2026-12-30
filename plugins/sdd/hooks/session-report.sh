@@ -116,7 +116,7 @@ fi
 # may not give its process id) it never holds this hook's output open; it ends on its own,
 # since it reads a bounded amount.
 LIMIT=8
-how="A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`. /sdd:setup does both itself when those files are the default branch's."
+how="A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`. /sdd:setup does both itself when that is safe."
 if ! command -v node >/dev/null 2>&1; then
     state=nonode
 else
