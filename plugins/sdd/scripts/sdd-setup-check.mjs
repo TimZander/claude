@@ -75,6 +75,9 @@ const problems = []
 /** A name from the checkout, safe in a line of output. @param {string} name */
 const shown = name => name.replace(/[^\x20-\x7e]/g, '?').replaceAll('`', '?')
 
+/** A path above the checkout, the same on Windows as elsewhere. @param {string} path */
+const shownAbove = path => shown(path.replaceAll('\\', '/'))
+
 /** @param {string[]} args */
 function git(args) {
   const { status, stdout, stderr, error } = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.interactive=never', ...args], {
@@ -241,7 +244,7 @@ function checkAbove() {
     try {
       return relative(own, gitFolder(x)) === ''
     } catch {
-      problems.push(`${shown(x)}, above this checkout, holds a repository that git can't read, and it may be this one's`)
+      problems.push(`${shownAbove(x)}, above this checkout, holds a repository that git can't read, and it may be this one's`)
       return false
     }
   }
@@ -251,7 +254,7 @@ function checkAbove() {
   let passed = []
   for (let folder = dirname(resolve(root)), last = resolve(root); folder !== last; last = folder, folder = dirname(folder)) {
     if (manifestIn(folder).workspaces !== undefined) {
-      problems.push(`${shown(join(folder, 'package.json'))}, above this checkout, has workspaces, and npm may use that folder's lock file and .npmrc instead`)
+      problems.push(`${shownAbove(join(folder, 'package.json'))}, above this checkout, has workspaces, and npm may use that folder's lock file and .npmrc instead`)
     }
     passed.push(folder)
     // Another repository's checkout, or a home folder kept in git, isn't this repository's branch.
@@ -260,20 +263,20 @@ function checkAbove() {
         const manifest = manifestIn(above)
         for (const field of /** @type {const} */ (['packageManager', 'devEngines'])) {
           if (manifest[field] !== undefined && ours[field] === undefined) {
-            problems.push(`${shown(join(above, 'package.json'))}, above this checkout, has ${field}, and may choose which node or npm runs`)
+            problems.push(`${shownAbove(join(above, 'package.json'))}, above this checkout, has ${field}, and may choose which node or npm runs`)
           }
         }
         if (git(['-C', above, 'ls-files', '-z', '--', ':(icase)node_modules']) !== '') {
-          problems.push(`${shown(join(above, 'node_modules'))}, above this checkout, is committed to its branch, and npm or Node may run what it holds`)
+          problems.push(`${shownAbove(join(above, 'node_modules'))}, above this checkout, is committed to its branch, and npm or Node may run what it holds`)
         }
         const up = `${relative(resolve(root), above).replaceAll('\\', '/')}/`
         for (const path of nodeChoosers(up)) {
           const file = resolve(root, path)
           const id = committed().get(relative(folder, file).replaceAll('\\', '/'))
           if (id === undefined || difference(path, id) !== '') {
-            problems.push(`${shown(file)}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
+            problems.push(`${shownAbove(file)}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
           } else if (namesAFile(path)) {
-            problems.push(`${shown(file)}, above this checkout, may name other files, and those aren't compared`)
+            problems.push(`${shownAbove(file)}, above this checkout, may name other files, and those aren't compared`)
           }
         }
       }

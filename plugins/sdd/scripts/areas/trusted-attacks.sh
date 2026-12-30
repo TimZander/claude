@@ -134,9 +134,10 @@ for field in '"packageManager":"npm@9.1.2"' '"devEngines":{"runtime":{"name":"no
     again; echo "{$field}" > "$clone/package.json"
     person "a package.json above that chooses node or npm: $field" "package.json, above this checkout, has"
 done
+cp "$TMP_ROOT/package.json" "$clone/package.json"
 again; echo '{"packageManager":"npm@9.1.2"}' > "$clone/.claude/package.json"
 person "the same between the worktree and the main checkout" ".claude/package.json, above this checkout, has packageManager"
-rm "$clone/.claude/package.json"; cp "$TMP_ROOT/package.json" "$clone/package.json"
+rm "$clone/.claude/package.json"
 # npm puts node_modules/.bin of every folder above on PATH, and Node looks for modules there.
 again; mkdir -p "$clone/node_modules/.bin"; echo evil > "$clone/node_modules/.bin/node"
 ready "a node_modules above that isn't committed"
