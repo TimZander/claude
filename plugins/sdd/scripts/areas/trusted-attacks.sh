@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sdd smoke test, area trusted-attacks: what a branch, or a checkout that isn't what it seems, could
 # use to make sdd-setup.sh (/sdd:setup) run code nobody reviewed, or answer wrongly. Each of these
-# got through, or gave a wrong answer, before 0.5.17 shipped.
+# got through, or gave a wrong answer, before 0.5.17 shipped, or before 0.5.19 for the folders above.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh trusted-attacks
 set -euo pipefail
 . "$(dirname "$0")/trusted-lib.sh"
@@ -118,6 +118,54 @@ ready "a clone inside another repository, whose .tool-versions is the user's own
 pair; echo 'a build setting' > "$w/.config"
 ready "a file called .config"
 pass "trusted-attacks: a branch can't choose which node or npm runs"
+
+# --- what else the main checkout can change, above a nested worktree -----------------------------
+# Makes $w a worktree inside $clone, at the default branch's tip.
+nest() {
+    git -C "$clone" fetch -q
+    nested="$clone/.claude/worktrees/w1"
+    git -C "$clone" worktree add -q -b nested "$nested" origin/main
+    w="$nested"
+}
+pair; nest
+# Corepack and mise look above for these when the checkout's own package.json doesn't set them.
+cp "$clone/package.json" "$TMP_ROOT/package.json"
+for field in '"packageManager":"npm@9.1.2"' '"devEngines":{"runtime":{"name":"node"}}'; do
+    again; echo "{$field}" > "$clone/package.json"
+    person "a package.json above that chooses node or npm: $field" "package.json, above this checkout, has"
+done
+again; echo '{"packageManager":"npm@9.1.2"}' > "$clone/.claude/package.json"
+person "the same between the worktree and the main checkout" ".claude/package.json, above this checkout, has packageManager"
+rm "$clone/.claude/package.json"; cp "$TMP_ROOT/package.json" "$clone/package.json"
+# npm puts node_modules/.bin of every folder above on PATH, and Node looks for modules there.
+again; mkdir -p "$clone/node_modules/.bin"; echo evil > "$clone/node_modules/.bin/node"
+ready "a node_modules above that isn't committed"
+again; git -C "$clone" add -f node_modules
+person "a node_modules above that is committed" "node_modules, above this checkout, is committed"
+git -C "$clone" rm -rq --cached node_modules; rm -rf "$clone/node_modules"
+for file in mise.lock .miserc.toml .config/miserc.toml .prototools.dev .protolock .rtx.local.toml .rtx/config.toml; do
+    again; mkdir -p "$(dirname "$clone/$file")"; echo x > "$clone/$file"
+    person "a version manager's $file above" "$file, above this checkout, isn't the default branch's"
+    rm "$clone/$file"
+done
+# Git that can't read the folder above can't say whose it is.
+again; mkdir "$TMP_ROOT/unreadable"; echo 'gitdir: nowhere' > "$TMP_ROOT/unreadable/.git"
+git clone -q -c core.autocrlf=false "$origin" "$TMP_ROOT/unreadable/app"; w="$TMP_ROOT/unreadable/app"
+person "a folder above that git can't read" "git can't read"
+
+pair; echo '{"name":"x","packageManager":"npm@10.9.2"}' > "$seed/package.json"; commit_seed package.json; nest
+echo '{"packageManager":"npm@9.1.2"}' > "$clone/package.json"
+ready "a package.json above, when the checkout chooses its own npm"
+
+# A file that is the default branch's can name others, which are the main checkout's, or this branch's.
+pair; printf '[env]\n_.source = "env.sh"\n' > "$seed/mise.toml"; commit_seed mise.toml
+person "a mise.toml of the default branch that names a file of this branch" "mise.toml may name other files"
+nest; cp "$seed/mise.toml" "$clone/mise.toml"
+person "a mise.toml of the default branch that names a file above" "above this checkout, may name other files"
+pair; mkdir -p "$seed/.claude"; echo 22 > "$seed/.claude/.nvmrc"; commit_seed .claude/.nvmrc; nest
+cp "$seed/.claude/.nvmrc" "$clone/.claude/.nvmrc"
+ready "a .nvmrc between them that is the default branch's"
+pass "trusted-attacks: nothing in the folders above changes which node, npm or modules run"
 
 pair; printf '# yarn lockfile v1\n' > "$w/yarn.lock"
 person "a yarn.lock, which npm ci fills an incomplete lock from" "yarn.lock"

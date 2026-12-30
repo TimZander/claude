@@ -38,14 +38,21 @@ default branch's, reviewed when it merged:
 
 - it fetches the default branch from origin, then compares `package.json`, the lock files
   (`yarn.lock` too, which npm reads), `.npmrc`, everything in `scripts/sdd/`, and the files that tell
-  a version manager which node to run (`.tool-versions`, `mise.toml`) or corepack where to get npm
-  (`.corepack.env`), as they are on disk
-  (uncommitted, untracked and ignored files included), with that branch's;
+  a version manager which node to run (`.tool-versions`, `mise.toml`, `mise.lock` and the like) or
+  corepack where to get npm (`.corepack.env`), as they are on disk
+  (uncommitted, untracked and ignored files included), with that branch's. One of the last two kinds
+  that may name other files (mise's `_.source` or a `path:` version, say) is refused, since those
+  files aren't compared;
 - it refuses a branch with `node_modules` committed, a symlink or submodule that isn't the same on
   the default branch, committed files where OpenSpec's skills and commands are generated, a lock
   file that installs a folder or file of the repository or an `.npmrc` that names one, npm
   workspaces, here or in a folder above (npm would use that folder's lock file), and a checkout that
   is a submodule;
+- a worktree is usually inside the main checkout, which can have any branch checked out, and npm,
+  corepack, mise and Node look in the folders above too. So it also refuses when the main checkout,
+  or a folder between, has a version manager's or corepack's file that isn't the default branch's, a
+  `package.json` with `packageManager` or `devEngines` that this checkout's doesn't set itself, or
+  `node_modules` committed, and when git can't read a repository above;
 - it always installs afresh, since a branch checked out earlier may have written into
   `node_modules`. That replaces the whole folder: what `npm rebuild` or `npm link` added is gone;
 - `openspec init`, which it runs, gets an empty Codex folder, since it can delete prompts from
@@ -62,7 +69,8 @@ default branch changed one of those files is refused until the default branch is
 When `/sdd:setup` says `left-to-person`, installing is a person's decision: a person runs the two
 commands below, or asks a session to, once they have read the branch's `package.json`,
 `package-lock.json`, `scripts/sdd/` and any `.npmrc` (npm obeys a project `.npmrc`: its registry,
-its `git`, its `script-shell`). `/sdd:archive-pr` and `/start-work` also install by themselves, each
+its `git`, its `script-shell`), and, for a worktree inside the main checkout, the files above it
+that `/sdd:setup` named. `/sdd:archive-pr` and `/start-work` also install by themselves, each
 in a clean checkout of the default branch's tip, from that tip's lock. A session never installs any
 other way on its own initiative, and nothing installs at session start, because a session can start in a checkout of a
 branch nobody has reviewed yet (a PR worktree for a review, say), and anything run from it would
@@ -411,6 +419,20 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.19
+
+Update the plugin (`/plugin update sdd`). `/sdd:setup` runs from the plugin, so nothing else is
+needed; re-running `/sdd:init` only updates a comment in `scripts/sdd/setup.sh`, and
+`.claude/sdd-version`. What changes:
+
+- **`/sdd:setup` refuses more of what a branch in the main checkout could change** for a worktree
+  inside it: a `packageManager` or `devEngines` there, a committed `node_modules`, and more of the
+  version managers' files (`mise.lock`, `.miserc.toml`, `.prototools.<env>` and others). See
+  [above](#installing-the-pinned-openspec-cli).
+- **A version manager's file that may name other files is refused, even when it is the default
+  branch's.** A repository whose `mise.toml` has `_.source`, `_.path` or a `path:` version, or only
+  the word `file`, `path` or `source`, now always gets `left-to-person`.
 
 ## Upgrading to 0.5.17
 

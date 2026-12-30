@@ -10,7 +10,8 @@
 //   - scripts/sdd/: the same files, and no others, ignored ones included;
 //   - the files that tell a version manager which node to run (.tool-versions, mise.toml and so
 //     on), or corepack where to get npm (.corepack.env), here and, for a worktree inside another
-//     checkout of the repository, above it.
+//     checkout of the repository, above it. One that may name other files is refused, though it is
+//     <commit>'s: those aren't compared.
 // A file is the same when its bytes are <commit>'s, or are once Windows line endings are undone;
 // a shell script's must be exactly <commit>'s, since bash can read a carriage return as text.
 // It also refuses what could bring other code in, or send what setup writes elsewhere:
@@ -21,6 +22,10 @@
 //   - an .npmrc, though it is <commit>'s, that names a file of the repository;
 //   - a package.json with `workspaces` in a folder above: npm then takes that folder's lock file
 //     and .npmrc in place of this checkout's;
+//   - in the folders of another checkout of the repository above: a committed node_modules (npm puts
+//     its .bin on PATH, and Node looks for modules there), and a package.json with `packageManager`
+//     or `devEngines`, unless this checkout's sets its own (corepack and mise look for them upwards);
+//   - a folder above whose repository git can't read, since it may be this one's;
 //   - a committed file where OpenSpec's skills and commands are generated, unless <commit> has it.
 // It can't see what an earlier checkout of a branch wrote into node_modules: sdd-setup.sh always
 // installs afresh.
@@ -45,10 +50,15 @@ const MAX_GIT_MS = 120_000
 const MAX_SHOWN = 10
 const PROBLEMS_FOUND = 20
 const COULD_NOT_CHECK = 3
-/** What asdf, mise, proto, nodenv and Volta read to choose a node, and corepack an npm, at the top of a folder. */
-const NODE_CHOOSERS = /^(\.corepack\.env|\.tool-versions|\.?mise(\..+)?\.toml|\.?mise|\.rtx\.toml|\.node-version|\.nvmrc|\.prototools|\.volta)$/i
+/**
+ * What asdf, mise (rtx before), proto, nodenv and Volta read to choose a node, and corepack an npm,
+ * at the top of a folder. start-work's check-above.mjs has the same list.
+ */
+const NODE_CHOOSERS = /^(\.corepack\.env|\.tool-versions|\.?mise(\..+)?\.(toml|lock)|\.?mise|\.miserc(\..+)?\.toml|\.rtx(\..+)?\.toml|\.rtx|\.node-version|\.nvmrc|\.prototools(\..+)?|\.protolock|\.volta)$/i
 /** The same in a folder's .config/. */
-const NODE_CHOOSERS_IN_CONFIG = /^mise(\..+)?(\.toml)?$/i
+const NODE_CHOOSERS_IN_CONFIG = /^(mise(\..+)?\.(toml|lock)|mise|miserc(\..+)?\.toml)$/i
+/** A setting in one of them that names another file, or a program: `path:` tools, _.path, _.source, _.file, exec(). */
+const NAMES_A_FILE = /path|source|file|exec|include/i
 /** Where OpenSpec generates its skills and commands, for any tool. */
 const GENERATED = /(^|\/)(skills\/openspec-[^/]*|(commands|prompts)\/(opsx|openspec)[^/]*)(\/|$)/i
 /** npm settings that hold a path, and those that hold a program: a path only with a slash in it. */
@@ -144,6 +154,9 @@ function nodeChoosers(folder) {
   return [...found(folder, NODE_CHOOSERS), ...found(`${folder}.config/`, NODE_CHOOSERS_IN_CONFIG)]
 }
 
+/** @param {string} rel a file that chooses a node */
+const namesAFile = rel => NAMES_A_FILE.test(readFileSync(join(root, rel), 'latin1'))
+
 function checkFiles() {
   const inScripts = `${SCRIPTS}/`
   const choosers = (/** @type {string} */ x) => {
@@ -173,6 +186,8 @@ function checkFiles() {
       const how = difference(path, id)
       if (how !== '') {
         problems.push(`${shown(path)} ${how}`)
+      } else if (choosers(path) && namesAFile(path)) {
+        problems.push(`${shown(path)} may name other files, and those aren't compared`)
       }
     }
   }
@@ -198,15 +213,26 @@ function checkTree() {
   }
 }
 
-/** A JSON file's `workspaces`, or true when it can't be read and may have some. @param {string} file */
-function workspacesOf(file) {
+/**
+ * A package.json's settings: none when there is no such file, and `workspaces` when it isn't JSON
+ * and may have some.
+ * @param {string} folder @returns {{ workspaces?: unknown, packageManager?: unknown, devEngines?: unknown }}
+ */
+function manifestIn(folder) {
+  const file = join(folder, 'package.json')
+  if (!isThere(file)) {
+    return {}
+  }
   const text = readFileSync(file, 'utf8')
   try {
-    return JSON.parse(text.replace(/^\ufeff/, ''))?.workspaces
+    return JSON.parse(text.replace(/^\ufeff/, '')) ?? {}
   } catch {
-    return text.includes('workspaces') || undefined
+    return text.includes('workspaces') ? { workspaces: true } : {}
   }
 }
+
+/** @param {string} path */
+const isThere = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined
 
 /** What npm, and a version manager, read in the folders above the checkout. */
 function checkAbove() {
@@ -215,27 +241,39 @@ function checkAbove() {
     try {
       return relative(own, gitFolder(x)) === ''
     } catch {
-      return false // Not a repository git can read, so not the one this checkout belongs to.
+      problems.push(`${shown(x)}, above this checkout, holds a repository that git can't read, and it may be this one's`)
+      return false
     }
   }
-  const isThere = (/** @type {string} */ x) => lstatSync(x, { throwIfNoEntry: false }) !== undefined
   const own = gitFolder(root)
+  const ours = manifestIn(root)
   /** @type {string[]} */
   let passed = []
   for (let folder = dirname(resolve(root)), last = resolve(root); folder !== last; last = folder, folder = dirname(folder)) {
-    const manifest = join(folder, 'package.json')
-    if (isThere(manifest) && workspacesOf(manifest) !== undefined) {
-      problems.push(`${shown(manifest)}, above this checkout, has workspaces, and npm may use that folder's lock file and .npmrc instead`)
+    if (manifestIn(folder).workspaces !== undefined) {
+      problems.push(`${shown(join(folder, 'package.json'))}, above this checkout, has workspaces, and npm may use that folder's lock file and .npmrc instead`)
     }
     passed.push(folder)
     // Another repository's checkout, or a home folder kept in git, isn't this repository's branch.
     if (isThere(join(folder, '.git')) && isOurs(folder)) {
       for (const above of passed) {
+        const manifest = manifestIn(above)
+        for (const field of /** @type {const} */ (['packageManager', 'devEngines'])) {
+          if (manifest[field] !== undefined && ours[field] === undefined) {
+            problems.push(`${shown(join(above, 'package.json'))}, above this checkout, has ${field}, and may choose which node or npm runs`)
+          }
+        }
+        if (git(['-C', above, 'ls-files', '-z', '--', ':(icase)node_modules']) !== '') {
+          problems.push(`${shown(join(above, 'node_modules'))}, above this checkout, is committed to its branch, and npm or Node may run what it holds`)
+        }
         const up = `${relative(resolve(root), above).replaceAll('\\', '/')}/`
         for (const path of nodeChoosers(up)) {
-          const id = above === folder ? committed().get(path.slice(up.length)) : undefined
+          const file = resolve(root, path)
+          const id = committed().get(relative(folder, file).replaceAll('\\', '/'))
           if (id === undefined || difference(path, id) !== '') {
-            problems.push(`${shown(join(above, path.slice(up.length)))}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
+            problems.push(`${shown(file)}, above this checkout, isn't the default branch's, and may choose which node or npm runs`)
+          } else if (namesAFile(path)) {
+            problems.push(`${shown(file)}, above this checkout, may name other files, and those aren't compared`)
           }
         }
       }
