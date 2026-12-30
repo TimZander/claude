@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for create-pr.sh.
+# Smoke test for create-pr.mjs.
 # Runs a small set of scenarios and asserts exit code + stderr pattern.
 # Invoke: bash scripts/test_create-pr.sh
 #
@@ -12,7 +12,7 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SCRIPT="$SCRIPT_DIR/create-pr.sh"
+SCRIPT="$SCRIPT_DIR/create-pr.mjs"
 
 fail=0
 pass=0
@@ -111,31 +111,31 @@ require_repo() {
 
 TEST_TMPDIR="$(mktemp -d)"
 
-echo "1) script is syntactically valid bash"
-if bash -n "$SCRIPT"; then
-    pass=$((pass + 1)); echo "  PASS bash -n parses the script"
+echo "1) script is syntactically valid"
+if node --check "$SCRIPT"; then
+    pass=$((pass + 1)); echo "  PASS node parses the script"
 else
-    fail=$((fail + 1)); echo "  FAIL bash -n reported a syntax error"
+    fail=$((fail + 1)); echo "  FAIL node reported a syntax error"
 fi
 
 echo "2) --title is required"
-out=$(bash "$SCRIPT" 2>&1); rc=$?
+out=$(node "$SCRIPT" 2>&1); rc=$?
 assert_exit 1 "$rc" "exit 1 when --title missing"
 assert_contains "--title is required" "$out" "usage message surfaced"
 
 echo "3) --body-file is required"
-out=$(bash "$SCRIPT" --title "t" 2>&1); rc=$?
+out=$(node "$SCRIPT" --title "t" 2>&1); rc=$?
 assert_exit 1 "$rc" "exit 1 when --body-file missing"
 assert_contains "--body-file is required" "$out" "usage message surfaced"
 
 echo "4) body file must exist"
-out=$(bash "$SCRIPT" --title "t" --body-file "$TEST_TMPDIR/nonexistent" 2>&1); rc=$?
+out=$(node "$SCRIPT" --title "t" --body-file "$TEST_TMPDIR/nonexistent" 2>&1); rc=$?
 assert_exit 1 "$rc" "exit 1 when body file missing"
 assert_contains "Body file not found" "$out" "not-found message surfaced"
 
 echo "5) unknown flag rejected"
 B=$(make_body)
-out=$(bash "$SCRIPT" --title "t" --body-file "$B" --bogus 2>&1); rc=$?
+out=$(node "$SCRIPT" --title "t" --body-file "$B" --bogus 2>&1); rc=$?
 assert_exit 1 "$rc" "exit 1 on unknown arg"
 assert_contains "Unknown argument" "$out" "unknown-arg message surfaced"
 rm -f "$B"
@@ -144,7 +144,7 @@ echo "6) no origin remote"
 B=$(make_body)
 EMPTY_REPO="$TEST_TMPDIR/empty-repo"
 git init --initial-branch=main "$EMPTY_REPO" >/dev/null 2>&1
-out=$(cd "$EMPTY_REPO" && bash "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
+out=$(cd "$EMPTY_REPO" && node "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
 assert_exit 1 "$rc" "exit 1 when origin missing"
 assert_contains "No 'origin' remote" "$out" "missing-origin message surfaced"
 rm -f "$B"
@@ -157,7 +157,7 @@ if ! git init --initial-branch=main "$PLAIN_REPO" >/dev/null 2>&1; then
 elif ! (cd "$PLAIN_REPO" && git remote add origin "$TEST_TMPDIR/not-a-real-host.git"); then
     fail=$((fail + 1)); echo "  FAIL test 7 setup: git remote add"
 else
-    out=$(cd "$PLAIN_REPO" && bash "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
+    out=$(cd "$PLAIN_REPO" && node "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 on unrecognized platform"
     assert_contains "Could not determine hosting platform" "$out" "platform diagnostic surfaced"
 fi
@@ -167,7 +167,7 @@ echo "8) refuses to push from main"
 B=$(make_body)
 REPO=$(setup_repo "$TEST_TMPDIR/r8")
 if require_repo "$REPO" "test 8"; then
-    out=$(cd "$REPO" && bash "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
+    out=$(cd "$REPO" && node "$SCRIPT" --title "t" --body-file "$B" 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 when on main"
     assert_contains "Refusing to push to 'main'" "$out" "refuse-main diagnostic surfaced"
 fi
@@ -178,7 +178,7 @@ B=$(make_body)
 REPO=$(setup_repo "$TEST_TMPDIR/r9")
 if require_repo "$REPO" "test 9"; then
     (cd "$REPO" && git checkout -b feat/x >/dev/null 2>&1)
-    out=$(cd "$REPO" && bash "$SCRIPT" --title "t" --body-file "$B" --base feat/x 2>&1); rc=$?
+    out=$(cd "$REPO" && node "$SCRIPT" --title "t" --body-file "$B" --base feat/x 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 when branch equals base"
     assert_contains "same as the base branch" "$out" "same-branch diagnostic surfaced"
 fi
@@ -189,7 +189,7 @@ B=$(make_body)
 REPO=$(setup_repo "$TEST_TMPDIR/r10")
 if require_repo "$REPO" "test 10"; then
     (cd "$REPO" && git checkout -b feat/y >/dev/null 2>&1)
-    out=$(cd "$REPO" && bash "$SCRIPT" --title "t" --body-file "$B" --base nonexistent-xyz 2>&1); rc=$?
+    out=$(cd "$REPO" && node "$SCRIPT" --title "t" --body-file "$B" --base nonexistent-xyz 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 when base missing on remote"
     assert_contains "does not exist on 'origin'" "$out" "missing-base diagnostic surfaced"
 fi
@@ -204,7 +204,7 @@ if require_repo "$REPO" "test 11"; then
     # with code 128 (fatal: not a git repository), exercising the *) branch.
     (cd "$REPO" && git checkout -b feat/z >/dev/null 2>&1 \
         && git remote set-url origin "$TEST_TMPDIR/bogus-github.com-nope.git")
-    out=$(cd "$REPO" && bash "$SCRIPT" --title "t" --body-file "$B" --base main 2>&1); rc=$?
+    out=$(cd "$REPO" && node "$SCRIPT" --title "t" --body-file "$B" --base main 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 on ls-remote non-2 failure"
     assert_contains "Could not verify base branch" "$out" "network-failure diagnostic surfaced"
     # "fatal:" is how git prefixes its own error messages — presence proves
@@ -222,7 +222,7 @@ if require_repo "$REPO" "test 12"; then
     # (which fires AFTER platform detection). A success here proves the
     # dev.azure.com URL was recognized and the script didn't bail with
     # "Could not determine hosting platform."
-    out=$(cd "$REPO" && bash "$SCRIPT" --title "t" --body-file "$B" --base feat/ado 2>&1); rc=$?
+    out=$(cd "$REPO" && node "$SCRIPT" --title "t" --body-file "$B" --base feat/ado 2>&1); rc=$?
     assert_exit 1 "$rc" "exit 1 on ADO path"
     assert_contains "same as the base branch" "$out" "ADO path reaches branch-equals-base guard"
     case "$out" in
@@ -265,13 +265,13 @@ bodyfile=""
 files=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --body-file) bodyfile="$2"; shift ;;
+        --body-file) bodyfile="${2//\\//}"; shift ;;
         --attach)
             [ -s "$2" ] || { echo "$2 is empty" >&2; exit 1; }
             for f in ${files[@]+"${files[@]}"}; do
-                [ "$f" != "$2" ] || { echo "same file" >&2; exit 1; }
+                [ "$f" != "${2//\\//}" ] || { echo "same file" >&2; exit 1; }
             done
-            files+=("$2"); shift ;;
+            files+=("${2//\\//}"); shift ;;
     esac
     shift
 done
@@ -308,7 +308,10 @@ STUB_EOF
 chmod +x "$STUB/gh" "$STUB/az"
 export STUB_LOG="$TEST_TMPDIR/log"
 mkdir "$STUB_LOG" "$TEST_TMPDIR/tmp"
-IMG="$TEST_TMPDIR/home.png"
+# Git Bash hands node C:/ paths, so that is how they are printed.
+W="$TEST_TMPDIR"
+if command -v cygpath >/dev/null 2>&1; then W="$(cygpath -m "$W")"; fi
+IMG="$W/home.png"
 echo img > "$IMG"
 echo img > "$TEST_TMPDIR/UPPER.JPG"
 echo img > "$TEST_TMPDIR/spec.pdf"
@@ -327,9 +330,9 @@ new_pr() {
     cp "$B" "$STUB_LOG/want"
     rm -f "$STUB_LOG/body" "$STUB_LOG/args"
 }
-# run [create-pr.sh args]: sets out and rc. TMPDIR shows what is left behind.
+# run [create-pr.mjs args]: sets out and rc. TMPDIR shows what is left behind.
 run() {
-    out=$(cd "$REPO" && TMPDIR="$TEST_TMPDIR/tmp" PATH="$STUB:$PATH" bash "$SCRIPT" --title "My title" --body-file "$B" "$@" 2>&1); rc=$?
+    out=$(cd "$REPO" && TMPDIR="$TEST_TMPDIR/tmp" TEMP="$TEST_TMPDIR/tmp" TMP="$TEST_TMPDIR/tmp" PATH="$STUB:$PATH" node "$SCRIPT" --title "My title" --body-file "$B" "$@" 2>&1); rc=$?
 }
 # create <host> [args]. --skip-dirty-check: setup_repo leaves .allow-push-main
 # untracked.
@@ -355,6 +358,10 @@ assert_contains "pull/1" "$out" "PR URL shown"
 assert_contains "$(printf '%s\n' --base main --title "My title")" "$(cat "$STUB_LOG/args")" "base and title passed on"
 assert_contains "--draft" "$(cat "$STUB_LOG/args")" "draft passed on"
 
+new_pr github.com
+out=$(cd "$REPO" && PATH="$STUB:$PATH" node "$SCRIPT" --title "It's a \"test\" * /c/x \\ é \$HOME" --body-file "$B" --skip-dirty-check 2>&1); rc=$?
+assert_contains "$(printf '%s\n' --title "It's a \"test\" * /c/x \\ é \$HOME" --body-file)" "$(cat "$STUB_LOG/args")" "special characters in a title arrive unchanged"
+
 echo "14) gh that can upload"
 export GH_VERSION=new
 create github.com --draft "${TWO[@]}"
@@ -368,14 +375,14 @@ check "nothing is left to attach" out_lacks ATTACH_BY_HAND
 check "body file and copies deleted" nothing_left
 
 echo "15) images gh cannot take don't stop the others"
-create github.com --attach "Home before" "$TEST_TMPDIR/UPPER.JPG" --attach "Home after" "$TEST_TMPDIR/spec.pdf" --attach "Not in body" "$IMG"
+create github.com --attach "Home before" "$W/UPPER.JPG" --attach "Home after" "$W/spec.pdf" --attach "Not in body" "$IMG"
 assert_exit 0 "$rc" "exit 0"
 assert_contains "| ![Home before](https://up.example/1) | _Attach: Home after_ |" "$(cat "$STUB_LOG/body")" "good one uploaded, the other's place kept"
-assert_contains "ATTACH_BY_HAND=Home after|$TEST_TMPDIR/spec.pdf" "$out" "unsupported type listed"
+assert_contains "ATTACH_BY_HAND=Home after|$W/spec.pdf" "$out" "unsupported type listed"
 assert_contains "ATTACH_BY_HAND=Not in body|" "$out" "label missing from the body listed"
 check "uploaded one not listed" out_lacks "ATTACH_BY_HAND=Home before"
 for f in empty big; do
-    create github.com --attach "Home before" "$TEST_TMPDIR/$f.png" --attach "Home after" "$IMG"
+    create github.com --attach "Home before" "$W/$f.png" --attach "Home after" "$IMG"
     assert_exit 0 "$rc" "$f image: exit 0"
     assert_contains "| _Attach: Home before_ | ![Home after](https://up.example/1) |" "$(cat "$STUB_LOG/body")" "$f image: the good one uploaded"
     assert_contains "ATTACH_BY_HAND=Home before|" "$out" "$f image listed"
@@ -445,7 +452,7 @@ for l in "" "a|b" "a]b" "a_b" 'a`b' "a
 b"; do
     refused "letters, digits, spaces and hyphens" "label '$l'" --attach "$l" "$IMG"
 done
-refused "file not found" "file that does not exist" --attach "Home before" "$TEST_TMPDIR/none.png"
+refused "file not found" "file that does not exist" --attach "Home before" "$W/none.png"
 refused "two --attach images" "duplicate label" --attach "Same" "$IMG" --attach "Same" "$IMG"
 
 echo "20) images in the branch's commits"
@@ -462,10 +469,10 @@ check "nothing pushed, body file kept" stopped
 run --images-checked --skip-dirty-check "${TWO[@]}"
 assert_exit 0 "$rc" "goes ahead once checked, with the same body file"
 check "pushed" pushed
-# Without branch-images.sh beside it, the script cannot know, so it stops.
-mkdir "$TEST_TMPDIR/alone" && cp "$SCRIPT" "$TEST_TMPDIR/alone/"
+# Without branch-images.mjs beside it, the script cannot know, so it stops.
+mkdir "$TEST_TMPDIR/alone" && cp "$SCRIPT" "$SCRIPT_DIR/tools.mjs" "$TEST_TMPDIR/alone/"
 KEEP_SCRIPT="$SCRIPT"
-SCRIPT="$TEST_TMPDIR/alone/create-pr.sh"
+SCRIPT="$TEST_TMPDIR/alone/create-pr.mjs"
 create github.com
 assert_exit 5 "$rc" "exit 5 when the images can't be listed"
 assert_contains "could not be listed" "$out" "and says so"
