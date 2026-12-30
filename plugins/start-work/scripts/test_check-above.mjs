@@ -209,7 +209,7 @@ test('check_UnreviewedChooserFileAbove_EachNameRefused', () => {
   const names = [
     '.tool-versions', 'mise.toml', '.mise.toml', 'mise.local.toml', '.mise.prod.toml', 'mise.lock', '.miserc.toml', '.mise/config.toml',
     'mise/conf.d/a/b.toml', '.rtx.toml', '.rtx.local.toml', '.rtx/config.toml', '.node-version', '.nvmrc', '.NVMRC', '.prototools',
-    '.prototools.dev', '.protolock', '.volta/x', '.corepack.env', '.config/mise.toml', '.config/mise/config.toml', '.config/miserc.toml',
+    '.prototools.dev', '.protolock', '.protolock.prod', '.volta/x', '.corepack.env', '.config/mise.toml', '.config/mise/config.toml', '.config/miserc.toml',
     '.claude/.nvmrc', '.claude/worktrees/.tool-versions',
   ]
   const repo = repository()
@@ -340,9 +340,12 @@ test('check_ManifestAboveNames_ComparedByPart', () => {
     ['npm, and null here', '{ "packageManager": null }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
     ['a node in engines', '{}', '{ "engines": { "node": "18" } }', 'engines.node'],
     ['a node for Volta', '{}', '{ "volta": { "node": "18.0.0" } }', 'volta.node'],
+    ['an npm in engines, which proto reads', '{ "engines": { "node": "22" } }', '{ "engines": { "node": "18", "npm": "6.0.0" } }', 'engines.npm'],
+    ['another file for Volta', '{ "volta": { "node": "22.0.0" } }', '{ "volta": { "extends": "./e.json" } }', 'volta.extends'],
+    ['the same npm in engines', '{ "engines": { "npm": "10" } }', '{ "engines": { "npm": "10" } }', undefined],
     ['the same devEngines', '{ "devEngines": { "packageManager": { "name": "npm", "version": "10.9.2" } } }', '{ "devEngines": { "packageManager": { "name": "npm", "version": "10.9.2" } } }', undefined],
     ['devEngines, below an own packageManager', '{ "packageManager": "npm@10.9.2" }', '{ "devEngines": { "packageManager": { "name": "npm" } } }', undefined],
-    ['nothing, as null', '{}', '{ "packageManager": null, "devEngines": null, "engines": { "npm": "10" } }', undefined],
+    ['nothing, as null', '{}', '{ "packageManager": null, "devEngines": null, "engines": { "npm": null }, "volta": { "extends": "" } }', undefined],
     ['nothing, as broken JSON', '{}', '{ "packageManager": "npm@9.1.2", }', undefined],
   ]) {
     write(repo.worktree, { 'package.json': own })
@@ -380,6 +383,25 @@ test('check_CommittedNodeModulesAbove_RefusedWhateverGitIsTold', () => {
   assert.match(stdout, /main\/node_modules is committed/)
 })
 
+test('check_SubmoduleAboveTheWorktree_RefusedWhenItCommitsNodeModules', () => {
+  // Arrange: a branch makes .claude a submodule. The main checkout's index then has only its name.
+  const repo = repository()
+  const submodule = join(repo.main, '.claude')
+  git(submodule, 'init', '-q')
+  write(submodule, { 'docs/node_modules/x': 'not above the worktree' })
+  git(submodule, 'add', '-f', 'docs')
+  git(submodule, 'commit', '-q', '-m', 'seed')
+  git(repo.main, 'update-index', '--add', '--cacheinfo', `160000,${git(submodule, 'rev-parse', 'HEAD')},.claude`)
+  // Act / Assert
+  assertAllowed(repo)
+  for (const folder of ['node_modules', 'worktrees/node_modules']) {
+    git(submodule, 'read-tree', 'HEAD')
+    write(submodule, { [`${folder}/.bin/npm`]: 'evil' })
+    git(submodule, 'add', '-f', folder)
+    assertRefused(repo, new RegExp(`main/\\.claude/${folder} is committed`))
+  }
+})
+
 test('check_NodeModulesThatIsNotInAFolderAbove_Allowed', () => {
   // Arrange: beside the folders above, only alike, or in a repository around this one.
   const repo = repository()
@@ -404,6 +426,7 @@ const harmless = {
   '.config/mise.toml': '[tools]\nnode = { version = "22" }\n',
   '.mise/config.toml': '[tools]\n"npm:prettier" = "3"\nnode = [\n  "22",\n  "20", # exec\n]\n',
   '.mise/tasks/build.sh': 'source ./env.sh\n',
+  '.protolock.prod': '[[tools.node]]\nversion = "22.13.0"\n',
   'mise.lock': '[[tools.node]]\nversion = "22"\nchecksum_source = "x"\nurl = "https://nodejs.example/path/file"\n',
   'mise.toml': 'min_version = "2026.1"\n# see the file\n[settings]\nidiomatic_version_file_enable_tools = ["node"]\nexperimental = true\n[tools]\nnode = "22"\n[tasks.test]\nrun = "exec ./x.sh"\n',
 }

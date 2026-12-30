@@ -53,7 +53,7 @@ default branch's, reviewed when it merged:
   corepack, mise, proto, fnm and Node look in the folders above too. So it also refuses when the main
   checkout, or a folder between, has a version manager's or corepack's file that isn't the default
   branch's, a `package.json` that names a node or an npm (`packageManager`, `devEngines`,
-  `engines.node`, `volta`) where this checkout's doesn't, or `node_modules` committed, and when git
+  `engines`, `volta`) where this checkout's doesn't, or `node_modules` committed, and when git
   can't read a repository above;
 - it always installs afresh, since a branch checked out earlier may have written into
   `node_modules`. That replaces the whole folder: what `npm rebuild` or `npm link` added is gone;

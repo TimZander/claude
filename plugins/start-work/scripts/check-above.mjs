@@ -17,7 +17,8 @@
 //   - a package.json that names a node or an npm (CHOICES) where the checkout's names none, or
 //     Corepack would pass over it: Corepack, mise, proto and fnm look upwards;
 //   - a committed node_modules, in any spelling a disk may take for it: npm puts its .bin on PATH
-//     for install scripts, and Node looks for missing modules there;
+//     for install scripts, and Node looks for missing modules there. A repository in between,
+//     such as a submodule that branch adds, counts as well;
 //   - a file with which a version manager, or Corepack, chooses node or npm, unless it is
 //     <commit>'s and holds nothing that may name another file.
 // The checkout's own files of that last kind are compared, too: git status doesn't show an ignored
@@ -38,11 +39,11 @@ const MAX_GIT_BYTES = 256 * 1024 * 1024
 const MAX_GIT_MS = 120_000
 const MAX_REASON = 200
 /** What asdf, mise (rtx before), proto, nodenv, Volta and Corepack read, at the top of a folder. */
-const CHOOSERS = /^(\.tool-versions|\.?mise(\..+)?\.(toml|lock)|\.?mise|\.miserc(\..+)?\.toml|\.rtx(\..+)?\.toml|\.rtx|\.node-version|\.nvmrc|\.prototools(\..+)?|\.protolock|\.volta|\.corepack\.env)$/i
+const CHOOSERS = /^(\.tool-versions|\.?mise(\..+)?\.(toml|lock)|\.?mise|\.miserc(\..+)?\.toml|\.rtx(\..+)?\.toml|\.rtx|\.node-version|\.nvmrc|\.prototools(\..+)?|\.protolock(\..+)?|\.volta|\.corepack\.env)$/i
 /** The same in a folder's .config/. */
 const CHOOSERS_IN_CONFIG = /^(mise(\..+)?\.(toml|lock)|mise|miserc(\..+)?\.toml)$/i
-/** Where a package.json names a node or an npm. */
-const CHOICES = ['packageManager', 'devEngines.packageManager', 'devEngines.runtime', 'engines.node', 'volta.node', 'volta.npm']
+/** Where a package.json names a node or an npm, or a file that does. */
+const CHOICES = ['packageManager', 'devEngines.packageManager', 'devEngines.runtime', 'engines.node', 'engines.npm', 'volta.node', 'volta.npm', 'volta.extends']
 
 /** A version, not a path: `path:` is the one prefix that names a folder. */
 const VERSION = /^((latest|lts|ref|tag|branch|rev|prefix|sub-\d+):)?(?!~\/)[\w^~<>=*][\w.+*@/^~<>= |-]*$/i
@@ -165,7 +166,7 @@ function lineNamingAFile(file, text) {
   if (/^\.?(mise|rtx|volta)$/.test(name) || /[\\/]\.?(mise|rtx)[\\/]tasks[\\/]/i.test(file)) {
     return 0
   }
-  if (/\.lock$|^\.protolock$/.test(name)) {
+  if (/\.lock$|^\.protolock(\..+)?$/.test(name)) {
     return firstOdd(x => !/\bfile:/i.test(x))
   }
   if (name === '.tool-versions') {
@@ -268,10 +269,8 @@ function hasNodeModules(tracked, folder) {
   })
 }
 
-/** Is this folder a checkout of the repository? @param {string} folder @param {string} repository @returns {boolean} */
-function isCheckoutOf(folder, repository) {
-  return kindOf(join(folder, '.git')) !== 'absent' && repositoryOf(folder) === repository
-}
+/** The paths in the index of the checkout at this folder. @param {string} folder */
+const trackedIn = folder => git(folder, ['ls-files', '-z']).toString().split('\0')
 
 function check() {
   const repository = repositoryOf(checkout)
@@ -283,7 +282,7 @@ function check() {
       problems.push(`${shown(join(checkout, 'package.json'))} has volta.extends, which names another file, and that isn't compared with the default branch's`)
     }
   }
-  /** @type {{ inside: string, manifest: Manifest | undefined }[]} */
+  /** @type {{ inside: string, manifest: Manifest | undefined, isRepository: boolean }[]} */
   let pending = []
   for (let folder = dirname(checkout), last = checkout; folder !== last; last = folder, folder = dirname(folder)) {
     const manifest = manifestIn(folder)
@@ -293,23 +292,27 @@ function check() {
     if (own === undefined && (manifest !== undefined || kindOf(join(folder, 'node_modules')) !== 'absent')) {
       problems.push(`this checkout has no package.json, so npm may use ${shown(folder)} and empty its node_modules`)
     }
-    pending.push({ inside: folder, manifest })
+    let isRepository = false
     let isOurs = false
     try {
-      isOurs = isCheckoutOf(folder, repository)
+      const hasGit = kindOf(join(folder, '.git')) !== 'absent'
+      isOurs = hasGit && repositoryOf(folder) === repository
+      isRepository = hasGit
     } catch (error) {
       const reason = String(error?.message ?? error).replace(/[^\x20-\x7e]|`/g, ' ').slice(0, MAX_REASON)
       problems.push(`${shown(folder)} holds a repository that git can't read, and it may be this one's (${reason})`)
     }
+    pending.push({ inside: folder, manifest, isRepository })
     if (!isOurs) {
       continue
     }
-    const tracked = git(folder, ['ls-files', '-z']).toString().split('\0')
-    for (const { inside, manifest: fields } of pending) {
+    // From the inside out: a folder is in its own repository, if it is one, and in those after it.
+    const repositories = pending.map(x => ({ top: x.inside, tracked: x.isRepository ? trackedIn(x.inside) : [] }))
+    for (const [i, { inside, manifest: fields }] of pending.entries()) {
       for (const choice of choicesAbove(fields, own)) {
         problems.push(`${shown(join(inside, 'package.json'))} has ${choice}, which may choose which node or npm runs`)
       }
-      if (hasNodeModules(tracked, relative(folder, inside))) {
+      if (repositories.slice(i).some(x => hasNodeModules(x.tracked, relative(x.top, inside)))) {
         problems.push(`${shown(join(inside, 'node_modules'))} is committed to that folder's branch, and npm or node may run what it holds`)
       }
       checkChoosers(folder, inside)
