@@ -1,0 +1,27 @@
+name: test-sdd-release
+
+# sdd's version changes only in a pull request that is a release (scripts/sdd-release.mjs), so
+# parallel pull requests never compete for a number.
+on:
+  pull_request:
+    paths:
+      - "plugins/sdd/**"
+      - "scripts/sdd-release.mjs"
+      - "scripts/test_sdd-release.mjs"
+      - ".github/workflows/test-sdd-release.yml"
+
+jobs:
+  sdd-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its first parent, the base branch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests
+        run: node scripts/test_sdd-release.mjs
+      - name: The version changes only in a release
+        run: node scripts/sdd-release.mjs check HEAD^1

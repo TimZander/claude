@@ -56,6 +56,9 @@ sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins
 sdd-unit                 | node22  | node --test "plugins/sdd/scripts/unit/*.test.mjs"
 sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
 
+# --- CI: test-sdd-release ---
+sdd-release              | node    | node scripts/test_sdd-release.mjs
+
 # --- This runner and the WSL sync ---
 run-all-tests            | -       | bash scripts/test_run-all-tests.sh
 wsl-sync                 | -       | bash scripts/test_wsl-sync.sh
