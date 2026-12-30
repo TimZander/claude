@@ -13,6 +13,16 @@ Writes a pull request title and description for the current branch, compared to 
 
 With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed.
 
+## Screenshots and reference images
+
+When a change is visible to users, the description gets a **Screenshots** section with before and after images of each changed screen. When reference images (mockups, design exports) were used to build it, a **Reference Images** section lists each one, what it guided, and whether the product owner approved it: Approved, Not approved or Not confirmed. craft-pr uses what is already in the conversation and asks for the rest. It never assumes an approval.
+
+An image that has a URL, or is committed on a GitHub branch, is embedded. craft-pr does not upload local files: the description marks each one's place with `Attach: <file name>`, and craft-pr lists the files for you to drop into the PR description. It never commits images to the branch.
+
+## Attribution
+
+Every description ends with a line saying the PR was created with the craft-pr skill, linking here. That is the only attribution craft-pr adds.
+
 ## Spec-driven (SDD) branches
 
 A repository is spec-driven when its **base branch** has `openspec/` and `.claude/sdd-workflow.md`, and its `CLAUDE.md` has no sdd opt-out line. A branch cannot change this by adding or removing those files itself. In such a repository, `scripts/sdd-pr.sh` checks the branch's **committed** content, which is what a push sends. It reads files straight from `HEAD` and checks nothing out:

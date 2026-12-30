@@ -88,6 +88,8 @@ Read every line of the diff carefully.
 - **Are there assumed SQL/database changes?** SQL lives in a separate repository. Look for clues in the code that suggest database changes are required: references to new tables, columns, or stored procedures that don't exist in the current codebase; new or changed entity mappings/models; updated query strings; new repository methods that reference unfamiliar schema. These are *assumed* changes — the SQL itself is not in this diff.
 - **Are there breaking changes?** Look for: changed or removed public API endpoints, changed method signatures on shared/public interfaces, renamed or removed fields in API responses or request contracts, changed event payloads, removed or renamed configuration keys, changed database contracts that other services consume, behavioral changes to existing functionality that consumers rely on (e.g., a method that used to return null now throws).
 - **What could break?** Trace changed method signatures, altered behavior, new dependencies, changed configuration, state mutations, or removed functionality.
+- **Does it change what a user sees?** Look for changed markup, styles, components, templates, images, or displayed text and layout. If so, the description needs before and after screenshots (Step 5b).
+- **Was it built from reference images?** Look for mockups, design exports, annotated screenshots or photos that were shared in this conversation, linked from the work item, or added on the branch. List each one, whether or not the change is visible to users.
 - **What needs testing?** Identify the scenarios a reviewer should verify — especially edge cases, error paths, and integration points.
 
 If you need more context on a specific file to understand a change, Read the full file. **Make parallel Read calls** when examining multiple files.
@@ -122,6 +124,24 @@ Write the description in markdown using exactly this structure:
 ## Changes
 
 Bulleted list of the key changes, grouped logically. Each bullet should describe a meaningful change, not just list files. Keep it concise — a reviewer reads this to orient themselves before looking at the diff.
+
+## Screenshots
+
+**Present only if the change is visible to users (Step 2).** Otherwise omit this section entirely. One row per changed screen or state:
+
+| Screen | Before | After |
+|---|---|---|
+| Screen or state name | image | image |
+
+Fill each image cell as Step 5b says. For a screen that is new, write "New screen" under Before; for one that is removed, "Removed" under After.
+
+## Reference Images
+
+**Present only if reference images were used to build the change (Step 2).** Otherwise omit this section entirely. One row per image:
+
+| Reference | Used for | Product owner approval |
+|---|---|---|
+| image | what it guided | Approved, Not approved, or Not confirmed |
 
 ## Spec change
 
@@ -182,7 +202,13 @@ Key scenarios to verify. Use checkboxes. Focus on cases that a reviewer should t
 Include at least one negative test case (verifying something is correctly rejected or handled on failure).
 
 On a spec-driven change, start with one checkbox per `SDD_SCENARIO` line (`Requirement — scenario`), then add any edge or negative cases the scenarios don't cover.
+
+---
+
+_PR created with the [craft-pr](https://github.com/TimZander/claude/tree/main/plugins/craft-pr) skill._
 ```
+
+**The last line is required, word for word, in every description**, with or without `--create`. It tells reviewers which skill made the PR. It is the one deliberate exception to any "no attribution" rule in CLAUDE.md or the team standards. Add no other attribution. Never cut this line, the Screenshots section or the Reference Images section to meet the 4000-character limit.
 
 ## Step 5: SQL Changeset (Interactive)
 
@@ -198,6 +224,31 @@ If the user provides a changeset ID:
 3. Fill in the changeset ID in the description template.
 
 If the user says there are no SQL changes or declines to provide a changeset ID, note this in the description — the assumed dependencies still need to be called out as a warning so reviewers are aware.
+
+## Step 5b: Screenshots and Reference Images (Interactive)
+
+**Only perform this step if Step 2 found a user-visible change or reference images.**
+
+1. **Collect what is already there.** Use screenshots and reference images from this conversation, the branch or the linked work item before asking for any.
+2. **Ask for what is missing**, in one AskUserQuestion call:
+   - For a user-visible change: the before and after screenshots (file paths or URLs), and whether any reference images were used, unless you already know.
+   - For each reference image: whether the product owner approved it (Approved, Not approved, Not sure).
+3. **Look at each image** you can open with Read. Check that it shows the screen it is labeled as, and that before and after are not swapped. If one shows passwords, keys, or customer or personal data, leave it out and ask the user for a redacted copy.
+
+**Approval is only what the user, or a written approval you can see, says.** Never infer it from an image being in a work item, a design tool or this conversation. Write one of:
+- `Approved`, plus the date or a link to the approval if you have it
+- `Not approved`
+- `Not confirmed`, when the user is not sure or did not answer
+
+**Fill each image cell with the first of these that applies:**
+- **The image already has a URL reviewers can open:** `![<alt text>](<url>)`
+- **It is committed on this branch and `origin` is on GitHub:** `![<alt text>](https://github.com/<owner>/<repo>/blob/<full HEAD sha>/<URL-encoded path>?raw=true)`
+- **It is a local file, or committed in an Azure DevOps repository:** `_Attach: <file name>_`. Neither platform's CLI can upload it, so the user attaches it after the PR exists. Write the file name only, never the local path.
+- **There is no image:** `_Not provided_`. Never leave the section out because an image is missing, and never describe an image you have not seen.
+
+Do not commit images to the branch, or upload them anywhere, just to get a URL.
+
+If any cell says `_Attach: ..._`, tell the user in Step 6 (without `--create`) or Step 7c (with it): "Attach these images: open the PR description for editing and drop each file in place of its `Attach:` text", then list each file's full local path and its cell.
 
 ## Step 6: Output
 
@@ -253,7 +304,7 @@ If there are `SDD_OPEN_TASK` lines, also list them here as `<change>: <task>`: e
      <full PR description from Step 4 — nothing else>
      ENDOFBODY
      ```
-3. Tell the user the PR description has been copied to their clipboard. Do not create the PR. Stop here.
+3. Tell the user the PR description has been copied to their clipboard, and list the images to attach from Step 5b, if there are any. Do not create the PR. Stop here.
 
 ## Step 7: Create PR (only when `--create` flag is provided)
 
@@ -290,7 +341,7 @@ Always pass `--base "<base>"` with the resolved value from Step 0 (even when it 
 
 ### 7c: Handle the result
 
-- **Exit code 0** — PR created successfully. Report the URL from the script output.
+- **Exit code 0** — PR created successfully. Report the URL from the script output, then the list of images to attach from Step 5b, if there are any.
 - **Exit code 2** — Uncommitted changes detected. The body file was preserved. Use AskUserQuestion to ask the user whether to proceed (the remote will not include uncommitted changes). If yes, re-run the script with `--skip-dirty-check` and the **same `--body-file` path**, keeping every flag from the previous run (`--base`, `--draft`, and `--accept-open-tasks` if it was already accepted):
   ```bash
   bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --skip-dirty-check --base "<base>" [--draft] [--accept-open-tasks]
