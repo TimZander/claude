@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { SCRIPTS, tempDir } from './helpers.mjs'
 
-const { findAz, isRefusal, parse, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
+const { findAz, isRefusal, isSignedOut, parse, until, verifyPassed, waitsFrom } = await import(pathToFileURL(join(SCRIPTS, 'sdd-azure-pr.mjs')).href)
 
 /** Two commits, and what verify prints last when it passes for them. */
 function verified() {
@@ -51,9 +51,11 @@ test('parse_BadArguments_IsAUsageError', () => {
   // Arrange
   const bad = [
     [], ['bogus'], ['find'], ['find', '--default'], ['find', '--default', 'a..b'], ['find', '--default', 'main', '--pr', '7'],
-    ['find', '--default', 'main', '--default', 'main'], ['merge', '--default', 'main'], ['merge', '--default', 'main', '--pr', '07'],
+    ['find', '--default', 'main', '--default', 'main'], ['merge', '--default', 'main'], ...['07', '0', '-1', '7;x', '7 8', '7\n8', ''].map(x => ['merge', '--default', 'main', '--pr', x]),
     ['merge', '--default', 'main', '--pr', '7', '--title', 'x'], ['merge', '--default', 'main', '--pr', '7', '--no-merge', '--no-merge'],
     ['open', '--default', 'main', '--source', 'archive/x', '--title', 't', '--description-file', 'no such file'],
+    ['open', '--default', 'main', '--source', 'archive/x', '--title', 't', '--description-file', SCRIPTS],
+    ['open', '--default', 'main', '--source', 'archive/x', '--title', '', '--description-file', join(SCRIPTS, 'bash.mjs')],
   ]
 
   for (const args of bad) {
@@ -247,6 +249,9 @@ test('isRefusal_AzureDevOpsSaidNo_IsTrue', () => {
   // Arrange
   const refusals = [
     'ERROR: Conflict({"$id":"1","message":"TF401192: The source branch has been modified","typeKey":"GitPullRequestStaleException"})',
+    'WARNING: x\nERROR: Bad Request({"message":"TF401398: The pull request cannot be activated"})',
+    ...['Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Method Not Allowed', 'Conflict', 'Gone', 'Precondition Failed', 'Unsupported Media Type', 'Unprocessable Entity']
+      .map(x => `ERROR: ${x}({"message":"no","typeKey":"X"})`),
     'ERROR: Forbidden({"message":"needs approvals","typeKey":"GitPullRequestUpdateRejectedByPolicyException"})',
   ]
 
@@ -263,7 +268,9 @@ test('isRefusal_AnythingElse_IsFalse', () => {
   // Arrange
   const others = [
     '', "ERROR: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
-    'ERROR: Internal Server Error({"message":"TF400898: An Internal Error Occurred","typeKey":"X"})', 'stopped by SIGKILL\n',
+    'stopped by SIGKILL\n', 'ERROR: Conflict(<html>a proxy said so</html>)', 'ERROR: TF401192: The source branch has been modified',
+    ...['Internal Server Error', 'Bad Gateway', 'Service Unavailable', 'Gateway Timeout', 'Gateway Time-out', 'Request Timeout', 'Too Many Requests', 'An unknown reason']
+      .map(x => `ERROR: ${x}({"message":"TF400733: The request has been canceled","typeKey":"X"})`),
   ]
 
   for (const said of others) {
@@ -272,6 +279,60 @@ test('isRefusal_AnythingElse_IsFalse', () => {
 
     // Assert
     assert.equal(refused, false, said)
+  }
+})
+
+test('isSignedOut_AzHasNoToken_IsTrue', () => {
+  // Arrange
+  const texts = [
+    "WARNING: x\nERROR: Please run 'az login' to setup account.\n",
+    'ERROR: AADSTS700082: The refresh token has expired due to inactivity.\nTo re-authenticate, please run:\naz login\n',
+    "ERROR: User 'someone@example.com' does not exist in MSAL token cache. Run `az login`.",
+    "ERROR: Can't find token from MSAL cache.",
+  ]
+
+  for (const said of texts) {
+    // Act
+    const signedOut = isSignedOut(said)
+
+    // Assert
+    assert.equal(signedOut, true, said)
+  }
+})
+
+test('isSignedOut_AnythingElse_IsFalse', () => {
+  // Arrange
+  const texts = [
+    '', 'ERROR: Unauthorized({"message":"Please run az login","typeKey":"X"})',
+    "ERROR: ('Connection aborted.', RemoteDisconnected('AADSTS1: x'))",
+  ]
+
+  for (const said of texts) {
+    // Act
+    const signedOut = isSignedOut(said)
+
+    // Assert
+    assert.equal(signedOut, false, said)
+  }
+})
+
+test('findAz_AWindowsScriptThatLinksIntoTheRepository_IsNeverStarted', () => {
+  // Arrange
+  const bash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+  const cases = [
+    { linked: 'C:\\cli\\wbin\\az.cmd', files: ['C:\\cli\\python.exe'] },
+    { linked: 'C:\\cli\\wbin\\az', files: [bash] },
+  ]
+
+  for (const { linked, files } of cases) {
+    const real = (/** @type {string} */ x) => (x === linked ? 'C:\\repo\\planted' : x)
+    const env = { PATH: 'C:\\cli\\wbin', ProgramFiles: 'C:\\Program Files' }
+
+    // Act
+    const find = () => findAz({ repo: 'C:\\repo', real, platform: 'win32', env, exists: only([linked, ...files]) })
+
+    // Assert
+    assert.throws(find, x => x instanceof Error && x.message.includes(`the only az on PATH is ${linked}`), linked)
   }
 })
 
@@ -297,4 +358,117 @@ test('findAz_NotOnPathElsewhere_IsNull', () => {
     // Assert
     assert.equal(az, null)
   }
+})
+
+test('findAz_AFileThatLinksIntoTheRepository_IsNeverStarted', () => {
+  // Arrange
+  const cases = [
+    { platform: 'win32', repo: 'C:\\repo', path: 'C:\\out;C:\\tools', planted: 'C:\\out\\az.exe', target: 'C:\\repo\\az.exe', want: 'C:\\tools\\az.exe' },
+    { platform: 'linux', repo: '/repo', path: '/out:/tools', planted: '/out/az', target: '/repo/bin/az', want: '/tools/az' },
+  ]
+
+  for (const { platform, repo, path, planted, target, want } of cases) {
+    const real = (/** @type {string} */ x) => (x === planted ? target : x)
+    const find = (/** @type {string[]} */ files) => findAz({ repo, real, platform, env: { PATH: path }, exists: only(files) })
+
+    // Act
+    const az = find([planted, want])
+
+    // Assert
+    assert.equal(az.command, want)
+    assert.throws(() => find([planted]), x => x instanceof Error && x.message.includes(`the only az on PATH is ${planted}`))
+  }
+})
+
+test('findAz_AFolderThatLinksIntoTheRepository_IsNeverStarted', () => {
+  // Arrange
+  const cases = [
+    { platform: 'win32', repo: 'C:\\repo', dir: 'C:\\link', target: 'C:\\repo\\bin', file: 'C:\\link\\az.exe' },
+    { platform: 'linux', repo: '/repo', dir: '/link', target: '/repo/bin', file: '/link/az' },
+  ]
+
+  for (const { platform, repo, dir, target, file } of cases) {
+    const real = (/** @type {string} */ x) => x.replace(dir, () => target)
+
+    // Act
+    const find = () => findAz({ repo, real, platform, env: { PATH: dir }, exists: only([file]) })
+
+    // Assert
+    assert.throws(find, x => x instanceof Error && x.message.includes(`the only az on PATH is ${file}`))
+  }
+})
+
+test('findAz_TheInstallersPythonLinksIntoTheRepository_DoesNotStartIt', () => {
+  // Arrange
+  const python = 'C:\\Azure CLI\\python.exe'
+  const real = (/** @type {string} */ x) => (x === python ? 'C:\\repo\\python.exe' : x)
+
+  // Act
+  const find = () => findAz({ repo: 'C:\\repo', real, platform: 'win32', env: { PATH: 'C:\\Azure CLI\\wbin' }, exists: only(['C:\\Azure CLI\\wbin\\az.cmd', python]) })
+
+  // Assert
+  assert.throws(find, /can't be started from here/)
+})
+
+test('findAz_OnlyInTheRepositoryOnWindows_SaysItIsNeverRun', () => {
+  // Arrange
+  const planted = ['C:\\repo\\bin\\az', 'C:\\repo\\bin\\az.cmd', 'C:\\repo\\bin\\az.exe', 'C:\\x\\node_modules\\.bin\\az.cmd']
+
+  for (const file of planted) {
+    // Act
+    const find = () => findAz({ ...inRepo('C:\\repo'), platform: 'win32', env: { PATH: 'C:\\repo\\bin;C:\\x\\node_modules\\.bin' }, exists: only([file]) })
+
+    // Assert
+    assert.throws(find, x => x instanceof Error && x.message.includes(`the only az on PATH is ${file}`), file)
+  }
+})
+
+test('until_SlowAttempts_CountTowardsTheWait', async () => {
+  // Arrange
+  const most = 0.2
+  const poll = 0.1
+  const attemptMs = 150
+  const mostAttempts = 2 // counting only the pauses, it would make three
+  let attempts = 0
+  const attempt = async () => {
+    attempts++
+    await new Promise(done => setTimeout(done, attemptMs))
+    return { timeout: ['- still waiting'] }
+  }
+
+  // Act
+  const waiting = until(most, poll, attempt)
+
+  // Assert
+  await assert.rejects(waiting, x => x instanceof Error && 'state' in x && x.state === 'timeout')
+  assert.ok(attempts <= mostAttempts, `${attempts} attempts`)
+})
+
+test('until_NoWait_TriesOnce', async () => {
+  // Arrange
+  const noWait = 0
+  const poll = 1
+  const once = 1
+  let attempts = 0
+
+  // Act
+  const waiting = until(noWait, poll, async () => { attempts++; return { timeout: [] } })
+
+  // Assert
+  await assert.rejects(waiting, x => x instanceof Error && 'state' in x && x.state === 'timeout')
+  assert.equal(attempts, once)
+})
+
+test('until_DoneOnALaterAttempt_GivesItsResult', async () => {
+  // Arrange
+  const most = 30
+  const poll = 0.01
+  const doneOn = 3
+  let attempts = 0
+
+  // Act
+  const result = await until(most, poll, async () => (++attempts === doneOn ? { done: 'x' } : { timeout: [] }))
+
+  // Assert
+  assert.equal(result, 'x')
 })

@@ -1,6 +1,6 @@
 ---
 description: Set up or update spec-driven development (OpenSpec + the sdd flow) in the current repository
-argument-hint: "[--openspec-version <x.y.z>] [--host github|azure-devops] [--no-ci] [--no-install]"
+argument-hint: "[--openspec-version <x.y.z>] [--host github|azure-devops] [--no-ci] [--no-install] [--allow-older]"
 allowed-tools: Bash, Read, Glob
 ---
 
@@ -15,7 +15,9 @@ The installer script does the work; you run it, then report.
    remains. If none remains, tell the user to reinstall the plugin and stop.
 2. Run `bash <installer> --repo . $ARGUMENTS`.
    Its last line is `sdd-init: done` (possibly with a warning count) or `sdd-init: failed`.
-3. On failure, report the error line and stop.
+3. On failure, report the error line and stop. If it says the repository's sdd files are newer than
+   this plugin's, the plugin needs updating: never add `--allow-older` unless the user asks for the
+   older files.
 4. On success, summarise what it added or updated, grouped as plugin files, repo files and
    settings, and name the host from its first line (`host: …, from …`): it decides which CI
    template was installed. If the host came from "the default" but the repository is on Azure
@@ -54,7 +56,7 @@ The installer script does the work; you run it, then report.
    - `removed hooks.SessionStart (scripts/sdd/session-start.sh)`: not a warning, but name it: the
      hook sdd added before 0.5.0 ran the checkout's own script (an `npm ci` and OpenSpec) at
      every session start, including in checkouts of unreviewed branches. The plugin's own hook
-     only reports now, so installing is a person's decision (below).
+     only reports now; `/sdd:setup` or a person installs (below).
    - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
      already in the repository, and only one sdd wrote itself: `openspec` and `spec:validate` from
      before 0.4.7 now run through `scripts/sdd/bash.mjs`, so they work from cmd.exe on Windows,
@@ -76,8 +78,9 @@ The installer script does the work; you run it, then report.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);
    - restart Claude Code here so the `/opsx:*` commands `/sdd:init` generated load;
-   - in every other checkout of the repository, installing the pinned OpenSpec CLI is a person's
-     decision, once they have read the branch's `package.json`, `package-lock.json`,
+   - in every other checkout of the repository, `/sdd:setup` installs the pinned OpenSpec CLI, when
+     the files that decide what runs are the default branch's (so only once this PR has merged).
+     Otherwise installing is a person's decision, once they have read the branch's `package.json`, `package-lock.json`,
      `scripts/sdd/` and any `.npmrc`: `npm ci --ignore-scripts --include=dev`, then
      `node scripts/sdd/setup-agent-skills.mjs`. Nothing installs at session start;
    - `openspec/specs/` is empty: describe the first capability with `/opsx:propose`;

@@ -19,8 +19,9 @@
 # Besides its own scripts (this one, install-state.mjs under node) it runs only head, grep and
 # `git ls-files`, to tell whether node_modules is committed. Everything else is done in bash
 # itself: Git Bash on Windows can take a quarter of a second or more to start a process, or to
-# fork for a $(...) or a pipe, and this runs at every session start. Installing is a person's
-# decision (README, "Installing the pinned OpenSpec CLI"); the lines below say how, as facts.
+# fork for a $(...) or a pipe, and this runs at every session start. Installing is
+# /sdd:setup's or a person's decision (README, "Installing the pinned OpenSpec CLI"); the lines
+# below say how, as facts.
 #
 # What it reports, for a spec-driven repository (.claude/sdd-workflow.md at the top of the git
 # checkout that holds the folder; for anything else it prints nothing):
@@ -104,7 +105,7 @@ if [[ "$want" =~ $VERSION_RE ]]; then
         version_cmp "$have" "$want"
         case "$order" in
             -1) echo "sdd: this repository's sdd files are version $have and the plugin is $want; the owner updates them by re-running /sdd:init on a branch." ;;
-            1)  echo "sdd: this repository's sdd files are version $have, newer than the plugin's $want; the plugin needs updating (/plugin update sdd). Re-running /sdd:init with this plugin would install older files." ;;
+            1)  echo "sdd: this repository's sdd files are version $have, newer than the plugin's $want; the plugin needs updating (/plugin update sdd). Until then, /sdd:init refuses to install its older files." ;;
         esac
     fi
 fi
@@ -115,7 +116,7 @@ fi
 # may not give its process id) it never holds this hook's output open; it ends on its own,
 # since it reads a bounded amount.
 LIMIT=8
-how="A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`."
+how="A person installs, after reading this branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\`, then \`node scripts/sdd/setup-agent-skills.mjs\`. /sdd:setup does both itself when those files are the default branch's."
 if ! command -v node >/dev/null 2>&1; then
     state=nonode
 else

@@ -2,12 +2,12 @@
 // then Program Files; plain `bash` off Windows. Paths are written with / here and turned into
 // Windows ones (w), so nothing needs escaping.
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { SCRIPTS } from './helpers.mjs'
 
-const { findBash } = await import(pathToFileURL(join(SCRIPTS, 'bash.mjs')).href)
+const { findBash, isInside } = await import(pathToFileURL(join(SCRIPTS, 'bash.mjs')).href)
 
 const BACKSLASH = String.fromCharCode(92)
 /** @param {unknown} x */
@@ -58,5 +58,25 @@ for (const [what, platform, given, files, want, repo = 'C:/repo'] of [
 
     // Assert
     assert.equal(got, w(want))
+  })
+}
+
+for (const [what, file, parent, want] of [
+  ['the folder itself', '/repo', '/repo', true],
+  ['a file in it', '/repo/bin/az', '/repo', true],
+  ['a name in it that starts with two dots', '/repo/..tools/az', '/repo', true],
+  ['a folder beside it that shares its name', '/repo-tools/az', '/repo', false],
+  ['the folder above', '/', '/repo', false],
+  ['another case, which is another folder', '/Repo/az', '/repo', false],
+]) {
+  test(`isInside_PosixPaths_${what}`, () => {
+    // Arrange
+    const path = posix
+
+    // Act
+    const inside = isInside(file, parent, path)
+
+    // Assert
+    assert.equal(inside, want)
   })
 }

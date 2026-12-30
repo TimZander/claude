@@ -67,7 +67,7 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const CHANGES = 'openspec/changes'
 const ARCHIVE = `${CHANGES}/archive`
 const CLI = ['node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js']
-const NOT_INSTALLED = 'OpenSpec is not installed. Installing is a person\'s decision (.claude/sdd-workflow.md), once they have read the branch\'s package.json, package-lock.json, scripts/sdd/ and any .npmrc: `npm ci --ignore-scripts --include=dev`'
+const NOT_INSTALLED = 'OpenSpec is not installed. Run /sdd:setup, which installs it when that is safe. Otherwise it is a person\'s decision (.claude/sdd-workflow.md), once they have read the branch\'s package.json, package-lock.json, scripts/sdd/ and any .npmrc: `npm ci --ignore-scripts --include=dev`'
 const USAGE = `usage: sdd-archive.sh active [-C <dir>]
        sdd-archive.sh run    [-C <dir>]
        sdd-archive.sh verify [-C <dir>] --base <rev> --result <rev>`

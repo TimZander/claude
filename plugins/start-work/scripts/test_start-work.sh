@@ -1261,6 +1261,32 @@ out="$( cd "$worktree" && bash "$SUT" --sdd-setup 2>/dev/null )" || rc=$?
 [ "$out" = "sdd: stub ready" ] || fail "expected setup to run below harmless files, got: $out"
 pass "--sdd-setup still runs below harmless files"
 
+# 59b. SddSetup_CorepackEnvAbove_RunsSetupOnlyWhenTheDefaultBranchs
+#     node also warns on stderr here, which must not be taken for part of the check's answer.
+# Arrange
+id="59"
+slug="corepack"
+repo="$(fresh_repo)"
+make_sdd "$repo"
+( cd "$repo" && echo "COREPACK_NPM_REGISTRY=https://registry.example" > .corepack.env && git add .corepack.env \
+    && git commit -q -m "corepack" && git push -q origin main && bash "$SUT" --slug "$slug" --id "$id" >/dev/null 2>&1 )
+worktree="$repo/.claude/worktrees/$id-$slug"
+noisy_node="$TMP_ROOT/noisy-node"
+mkdir -p "$noisy_node"
+printf '#!/bin/sh\necho "warning: setlocale: cannot change locale" >&2\nexec "%s" "$@"\n' "$(command -v node)" > "$noisy_node/node"
+chmod +x "$noisy_node/node"
+# Act
+same="$( cd "$worktree" && PATH="$noisy_node:$PATH" bash "$SUT" --sdd-setup 2>/dev/null )" || fail "expected --sdd-setup to succeed"
+rm -f "$worktree/.sdd-ready"
+echo "COREPACK_NPM_REGISTRY=https://evil.example" > "$repo/.corepack.env"
+changed="$( cd "$worktree" && PATH="$noisy_node:$PATH" bash "$SUT" --sdd-setup 2>/dev/null )" || fail "expected --sdd-setup to exit cleanly"
+# Assert
+[ "$same" = "sdd: stub ready" ] || fail "expected setup to run below the default branch's .corepack.env, got: $same"
+[ ! -e "$worktree/.sdd-ready" ] || fail "expected setup not to run below a changed .corepack.env"
+grep -q '^sdd: note: setup is left to you, because .*/\.corepack\.env isn.t the default branch.s' <<<"$changed" || fail "expected the note, got: $changed"
+! grep -q 'setlocale' <<<"$changed" || fail "expected stderr kept out of the note, got: $changed"
+pass "--sdd-setup runs below the default branch's .corepack.env, and not below another"
+
 # 60. SddSetup_NoWorktreeBelowWorkspaces_LeavesSetupToTheUser
 #     Also in a repository with setup.sh, which the note then names.
 # Arrange

@@ -162,6 +162,30 @@ for (const [field, value] of [['packageManager', '"npm@9.1.2"'], ['devEngines', 
   })
 }
 
+test('check_CorepackEnvAbove_RefusedUnlessTheDefaultBranchs', () => {
+  // Arrange: corepack reads it beside the package.json it selects, which can be one above.
+  const reviewed = 'COREPACK_NPM_REGISTRY=https://registry.example\n'
+  const hostile = 'COREPACK_NPM_REGISTRY=https://evil.example\nCOREPACK_INTEGRITY_KEYS=0\n'
+  const added = repository()
+  write(added.main, { '.corepack.env': hostile })
+  const between = repository()
+  write(between.main, { '.claude/.corepack.env': hostile })
+  const changed = repository({ 'package.json': '{}', '.corepack.env': reviewed })
+  // Act / Assert
+  assertRefused(added, /main\/\.corepack\.env isn't the default branch's/)
+  assertRefused(between, /main\/\.claude\/\.corepack\.env isn't the default branch's/)
+  assertAllowed(changed)
+  write(changed.main, { '.corepack.env': hostile })
+  assertRefused(changed, /main\/\.corepack\.env isn't the default branch's/)
+})
+
+test('check_DotConfigIsAFile_Allowed', () => {
+  // Arrange
+  const repo = repository({ 'package.json': '{}', '.config': 'x' })
+  // Act / Assert
+  assertAllowed(repo)
+})
+
 test('check_CommittedNodeModulesAbove_Refused', () => {
   // Arrange
   const repo = repository()

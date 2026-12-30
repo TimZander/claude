@@ -4,6 +4,11 @@
 #
 #   bash sdd-init.sh [--repo <dir>] [--openspec-version <x.y.z>] [--no-ci] [--no-install]
 #                    [--host github|azure-devops] [--marketplace-repo <owner/repo>]
+#                    [--allow-older]
+#
+# A repository whose .claude/sdd-version is newer than this plugin is refused, with nothing
+# changed: this plugin would put older files over newer ones. Update the plugin instead, or pass
+# --allow-older to go back on purpose.
 #
 # The host decides which CI template is installed. Without --host it is package.json's
 # `sdd.host`, else azure-devops when the `origin` remote is an Azure Repos URL (read by the same
@@ -19,8 +24,9 @@
 #   Owned by the plugin, overwritten on every run (each says so at its top):
 #     scripts/sdd/*                     OpenSpec runner, archive and spec checks, base pins,
 #                                       settings, the Azure DevOps archive-PR helpers,
-#                                       setup.sh, the setup a person (or /start-work, at the
-#                                       default branch's tip) runs: npm ci --ignore-scripts
+#                                       setup.sh, the setup a person (or /sdd:setup, or
+#                                       /start-work at the default branch's tip) runs:
+#                                       npm ci --ignore-scripts
 #                                       --include=dev, then the skills; and on GitHub only,
 #                                       the CI reporter (sdd-github.mjs) and the CI-log
 #                                       verdict reader (sdd-verdict.sh)
@@ -36,7 +42,8 @@
 # And edits that only ever add: package.json (pinned OpenSpec, scripts, engines.node, the
 # cross-spawn override under OpenSpec, and sdd.host on Azure DevOps or when --host is given),
 # .claude/settings.json (telemetry off, the plugin enabled), .gitignore (a line only where the
-# repository's own .gitignore files don't already ignore what it covers), and
+# repository's own .gitignore files don't already ignore what it covers), .gitattributes (Unix
+# line endings for scripts/sdd/*.sh, unless the repository's rules already give them), and
 # the `@.claude/sdd-workflow.md` import line in CLAUDE.md. A value the repo
 # already set differently is kept and reported as a warning. The removals: the
 # opt-out line /sdd:opt-out writes (scripts/optout-line.txt, matched exactly) is
@@ -88,6 +95,7 @@ repo="."
 openspec_version="1.14.1"
 ci=1
 install=1
+allow_older=0
 marketplace_repo="TimZander/claude"
 host=""
 while [ $# -gt 0 ]; do
@@ -98,6 +106,7 @@ while [ $# -gt 0 ]; do
         --host) [ $# -ge 2 ] || usage; host="$2"; shift 2 ;;
         --no-ci) ci=0; shift ;;
         --no-install) install=0; shift ;;
+        --allow-older) allow_older=1; shift ;;
         -h|--help) usage ;;
         *) echo "sdd-init: unknown argument: $1" >&2; usage ;;
     esac
@@ -122,6 +131,19 @@ cd "$root"
 
 version="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version || "0.0.0")' \
     "$PLUGIN_DIR/.claude-plugin/plugin.json")"
+if [ $allow_older -eq 0 ]; then
+    # Prints the repository's version when it is newer; one that isn't x.y.z doesn't count.
+    newer="$(node -e '
+        const parts = x => /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/.exec(x.trim())?.slice(1).map(Number)
+        let have
+        try { have = parts(require("fs").readFileSync(".claude/sdd-version", "utf8")) } catch {}
+        const own = parts(process.argv[1])
+        const at = have && own ? have.findIndex((x, i) => x !== own[i]) : -1
+        if (at >= 0 && have[at] > own[at]) {
+            process.stdout.write(have.join("."))
+        }' "$version")"
+    [ -z "$newer" ] || fail "this repository's sdd files are version $newer, newer than this plugin's $version: update the plugin (/plugin update sdd) and restart Claude Code, then run this again, or pass --allow-older to install the older files; nothing was changed"
+fi
 # The host: --host, else package.json's sdd.host, else the origin remote, else github.
 pkg_host="$(node -e '
     try {
@@ -346,6 +368,33 @@ node_modules|node_modules/sdd-probe
 .claude/skills/openspec-*/|.claude/skills/openspec-propose/SKILL.md
 .claude/commands/opsx/|.claude/commands/opsx/propose.md
 EOF
+
+# Git for Windows checks text files out with Windows line endings, which break a shell script, and
+# keep /sdd:setup from taking it for the default branch's. The last line that matches a file wins.
+sh_attr='scripts/sdd/*.sh text eol=lf'
+# Do the repository's own .gitattributes files keep the scripts' Unix line endings? Asked through an
+# empty git folder, so the user's and the machine's attributes, which other clones don't have, and
+# this clone's .git/info/attributes don't count.
+git init -q --template= "$TMPDIR_INIT/no-attributes"
+keeps_unix_endings() {
+    case "$(GIT_ATTR_NOSYSTEM=1 git --git-dir="$TMPDIR_INIT/no-attributes/.git" --work-tree="$root" -c core.attributesFile=/dev/null \
+        check-attr text eol -- scripts/sdd/setup.sh 2>/dev/null)" in
+        *': text: unset'* | *': eol: lf') return 0 ;;
+    esac
+    return 1
+}
+if ! keeps_unix_endings; then
+    if [ -L .gitattributes ]; then
+        note "warning: .gitattributes is a link, which git ignores. Make it a file with the line \`$sh_attr\`, or Git for Windows gives those scripts Windows line endings and /sdd:setup refuses them"
+    else
+        if ! grep -qxF -- "$sh_attr" .gitattributes 2>/dev/null; then
+            [ -z "$(tail -c 1 .gitattributes 2>/dev/null)" ] || echo >> .gitattributes
+            echo "$sh_attr" >> .gitattributes
+            note "added $sh_attr to .gitattributes"
+        fi
+        keeps_unix_endings || note "warning: another rule in the repository's .gitattributes files overrides \`$sh_attr\`, so those scripts can get Windows line endings, and /sdd:setup then refuses them"
+    fi
+fi
 
 # An earlier opt-out would contradict the workflow import. One pass drops the exact line (not
 # inside a fenced code block), the blank line it leaves behind, and blank lines it leaves at
