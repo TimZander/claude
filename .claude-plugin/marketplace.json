@@ -189,6 +189,14 @@
       "source": "./plugins/checkmarx-triage",
       "category": "security",
       "strict": false
+    },
+    {
+      "name": "standup",
+      "description": "Summarize what you did on the last workday, short enough to read aloud: commits across all your local repositories, pull requests, work items and Claude sessions. Read-only; Azure DevOps and GitHub",
+      "author": { "name": "Tim Zander" },
+      "source": "./plugins/standup",
+      "category": "productivity",
+      "strict": false
     }
   ]
 }
