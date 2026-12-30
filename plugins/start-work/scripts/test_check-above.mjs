@@ -326,7 +326,7 @@ test('check_GitCannotReadTheFolderAbove_RefusedWithGitsReasonAndTheRest', () => 
   write(repo.outer, { '.git': 'gitdir: nowhere' })
   write(repo.main, { '.nvmrc': '22' })
   // Act / Assert
-  assertRefused(repo, /case-\w+ holds a repository that git can't read, and it may be this one's \(git rev-parse failed .*nowhere/)
+  assertRefused(repo, /case-\w+ holds a repository that git can't read, and it may be this one's \(git rev-parse failed in .*: fatal: .+\)/)
   assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
 })
 
