@@ -1,6 +1,6 @@
 name: test-standup-scripts
 
-# The tests use real git repositories and a stand-in for gh, and need no network. Windows is in the
+# The tests use real git repositories and mocked gh answers, and need no network. Windows is in the
 # matrix because paths and output encoding work differently there; Python 3.9 is the oldest supported.
 on:
   pull_request:

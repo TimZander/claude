@@ -28,11 +28,14 @@ If your clones are elsewhere, or you also commit under another name or email tha
 ## Standup
   - Repos: ~/src
   - Also commits as: jdoe@contoso.com
+  - Also commits as: J. Doe
 ```
 
 ## Limits
 
 - It is read-only and never fetches, so commits made on another machine appear only once you have fetched them.
 - The last workday is Monday to Friday. It doesn't know holidays: name the day.
-- It doesn't see meetings, chat, email or the reviews you gave.
-- GitHub pull requests in repositories you haven't cloned next to the others are treated as personal, and left out of the summary.
+- It doesn't see meetings, chat or email. It sees a review you gave only if you did it in a Claude session.
+- GitHub pull requests in repositories you haven't cloned next to the others are treated as personal. They are left out of the summary and named in the note below it. A repository counts as cloned when its name matches, whoever owns it, so forks are covered.
+- For a day some time ago it can miss work items that someone else has changed since, because Azure DevOps shows only the last change.
+- The Azure DevOps server reaches one organization. Clones from another are covered by their commits only.
