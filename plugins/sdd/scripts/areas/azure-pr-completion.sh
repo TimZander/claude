@@ -144,40 +144,117 @@ for strategy in allowRebase allowRebaseMerge; do
     expect_exit 0 apr merge --default main --pr 7
     ends completed "a rebase of a linear branch ($strategy)"
 done
-ado_scenario "$crafted"
-expect_exit 0 apr merge --default main --pr 7
-ends completed "a squash of a branch with a merge commit"
-# az never ends: a read is given up after its limit, and a completion too, saying what may be.
-ado_scenario "$ahead" && echo "sleep $HANG" > "$AZ_FIX/policies.1.hook"
-expect_exit 1 env SDD_AZ_WAIT_CALL=15 bash -c 'cd "$1" && PATH="$2:$PATH" exec bash "$3" merge --default main --pr 7' _ "$awc" "$azbin" "$APR"
-nothing_sent "a read that never ends" 'still running after 15s'
-ado_scenario "$ahead" && touch "$AZ_FIX/hang-patch"
-expect_exit 1 env SDD_AZ_WAIT_CALL=15 bash -c 'cd "$1" && PATH="$2:$PATH" exec bash "$3" merge --default main --pr 7' _ "$awc" "$azbin" "$APR"
-ends failed "a completion that never ends"
-grep -q 'still running after 15s' "$TMP_ROOT/out" && grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a completion that never ends not explained"; }
-clear_refs
-# A signal ends a read that hangs, and killing the launcher ends the run before it completes the PR.
-started() { # what: waits for the hook of the first policies call
-    for _ in $(seq 300); do [ ! -f "$AZ_FIX/reading" ] || return 0; sleep 0.2; done
-    cat "$TMP_ROOT/out"; fail "test setup: $1: the policies were never read"
+# A merge commit is no reason to refuse where nothing is replayed.
+for strategy in allowSquash allowNoFastForward; do
+    ado_scenario "$crafted"
+    printf '[%s]' "$(mpol "{\"$strategy\":true}")" > "$AZ_FIX/merge-policies.json"
+    expect_exit 0 apr merge --default main --pr 7
+    ends completed "a branch with a merge commit ($strategy)"
+done
+# A check that can't be made refuses too.
+node_shim
+ado_scenario "$ahead"
+printf '[%s]' "$(mpol '{"allowRebase":true}')" > "$AZ_FIX/merge-policies.json"
+NODE_OPTIONS="$SHIM" SDD_FAKE_GIT='rev-list --min-parents=2' expect_exit 1 apr merge --default main --pr 7
+nothing_sent "a rebase whose commits can't be listed" 'cannot tell whether'
+
+# --- What is ended, and what isn't -----------------------------------------------------------
+limited() { # seconds, then what sdd-azure-pr.sh gets: with a limit on each call
+    local limit="$1"; shift
+    SDD_AZ_WAIT_CALL="$limit" TMPDIR="$scratch" apr "$@"
 }
-ado_scenario "$ahead" && echo "touch '$AZ_FIX/reading'; sleep $HANG" > "$AZ_FIX/policies.1.hook"
-(cd "$awc" && TMPDIR="$scratch" PATH="$azbin:$PATH" exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
-merging=$!
-started "a signal while a read hangs"
+start() { # runs a merge in the background: merging is its process
+    # exec, so that a kill reaches sdd-azure-pr.sh itself.
+    (cd "$awc" && TMPDIR="$scratch" PATH="${front:-}$azbin:$PATH" SDD_AZ_POLL=1 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
+    merging=$!
+}
+until_there() { # file, what
+    for _ in $(seq 300); do [ ! -e "$1" ] || return 0; sleep 0.2; done
+    cat "$TMP_ROOT/out"; fail "test setup: $2: never got there"
+}
+all_gone() { # what: neither the az that hung nor what it started is left
+    local pid
+    [ -s "$AZ_FIX/hanging" ] || fail "test setup: $1: nothing hung"
+    for pid in $(cat "$AZ_FIX/hanging"); do
+        for _ in $(seq 25); do kill -0 "$pid" 2>/dev/null || continue 2; sleep 0.2; done
+        ps -ef 2>/dev/null | grep "$pid" || true
+        fail "$1: process $pid is still running"
+    done
+}
+stops() { # what; waits for a run whose launcher was killed to end, and to clean up
+    for _ in $(seq 300); do ! grep -q '^archive-pr:' "$TMP_ROOT/out" || break; sleep 0.2; done
+    for _ in $(seq 50); do [ -n "$(ls -A "$scratch")" ] || break; sleep 0.2; done
+    [ -z "$(ls -A "$scratch")" ] || { cat "$TMP_ROOT/out"; ls -AR "$scratch"; fail "$1: scratch files left"; }
+}
+hang_hook="sleep $HANG & echo \"\$\$ \$!\" > '\$AZ_FIX/hanging.new'; mv '\$AZ_FIX/hanging.new' '\$AZ_FIX/hanging'; wait"
+hang_read() { ado_scenario "$ahead" && printf '%s\n' "${hang_hook//\$AZ_FIX/$AZ_FIX}" > "$AZ_FIX/policies.1.hook"; }
+# A read, a completion and a git call that hang are given up after the limit.
+hang_read
+expect_exit 1 limited 15 merge --default main --pr 7
+nothing_sent "a read that never ends" 'still running after 15s'
+all_gone "a read that never ends"
+grep -qx 'GIT_TERMINAL_PROMPT=0' "$AZ_FIX/prompt.log" && ! grep -qx 'GIT_TERMINAL_PROMPT=' "$AZ_FIX/prompt.log" || fail "git may ask in the terminal"
+for how in hang-patch ignore-term; do
+    ado_scenario "$ahead" && touch "$AZ_FIX/hang-patch" "$AZ_FIX/$how"
+    expect_exit 1 limited 15 merge --default main --pr 7
+    ends failed "a completion that never ends ($how)"
+    grep -q 'still running after 15s' "$TMP_ROOT/out" && grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a completion that never ends not explained ($how)"; }
+    all_gone "a completion that never ends ($how)"
+    kept_ref "a completion that never ends ($how)"
+done
+ado_scenario "$ahead"
+NODE_OPTIONS="$SHIM" SDD_HANG_GIT='fetch -q' expect_exit 1 limited 5 merge --default main --pr 7
+nothing_sent "a fetch that never ends" 'git was still running after 5s'
+ado_scenario "$ahead" && printf 'sleep %s\n' "$HANG" > "$AZ_FIX/list.1.hook"
+expect_exit 1 limited 5 find --default main
+grep -q 'still running after 5s' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a find that never ends not explained"; }
+# A signal ends a read that hangs, but lets verify end, which removes its checkout.
+hang_read; start
+until_there "$AZ_FIX/hanging" "a signal while a read hangs"
 before=$SECONDS; got=0; kill -TERM "$merging"; wait "$merging" || got=$?
 [ "$got" = 1 ] && [ $((SECONDS - before)) -lt $((HANG / 2)) ] || { cat "$TMP_ROOT/out"; fail "a signal while a read hangs: exit $got after $((SECONDS - before))s"; }
 nothing_sent "a signal while a read hangs" 'stopped by a signal'
+all_gone "a signal while a read hangs"
+export OPENSPEC_STUB_MARK="$TMP_ROOT/verifying"
+for signal in TERM KILL; do
+    rm -f "$OPENSPEC_STUB_MARK".*
+    ado_scenario "$ahead"
+    export OPENSPEC_STUB_ARCHIVE=hang; start; unset OPENSPEC_STUB_ARCHIVE
+    until_there "$OPENSPEC_STUB_MARK.started" "$signal during verify"
+    kill -s "$signal" "$merging"; wait "$merging" 2>/dev/null || true
+    stops "$signal during verify"
+    if [ "$signal" = TERM ]; then nothing_sent "a signal during verify" 'stopped by a signal'; else nothing_sent "a launcher killed during verify" 'sdd-azure-pr.sh was killed'; fi
+    [ -e "$OPENSPEC_STUB_MARK.done" ] || fail "$signal during verify: verify didn't end by itself"
+    [ "$(git -C "$awc" worktree list | grep -c .)" = 1 ] || { git -C "$awc" worktree list; fail "$signal during verify: its checkout was left"; }
+done
+# The launcher is killed: the run ends before it completes the PR. While it waits; while a read
+# hangs; while node starts, by a shim that stays its parent. This script doesn't wait for the
+# killed process at first, so its id still looks alive.
 ado_scenario "$ahead" && echo "touch '$AZ_FIX/reading'" > "$AZ_FIX/policies.1.hook"
 printf '[%s]' "$(pol $BUILD running)" > "$AZ_FIX/policies.1.json"
-(cd "$awc" && TMPDIR="$scratch" PATH="$azbin:$PATH" SDD_AZ_POLL=5 exec bash "$APR" merge --default main --pr 7) > "$TMP_ROOT/out" 2>&1 &
-merging=$!
-started "a killed launcher"
-kill -KILL "$merging"; wait "$merging" 2>/dev/null || true
-for _ in $(seq 300); do ! grep -q '^archive-pr:' "$TMP_ROOT/out" || break; sleep 0.2; done
-nothing_sent "a killed launcher" 'sdd-azure-pr.sh was killed'
-for _ in $(seq 25); do [ -n "$(ls -A "$scratch")" ] || break; sleep 0.2; done
-[ -z "$(ls -A "$scratch")" ] || { ls -AR "$scratch"; fail "a killed launcher left its scratch files"; }
+cp "$AZ_FIX/policies.1.json" "$AZ_FIX/policies.2.json" && cp "$AZ_FIX/policies.1.json" "$AZ_FIX/policies.3.json"
+start; until_there "$AZ_FIX/reading" "a launcher killed while it waits"
+kill -KILL "$merging"; stops "a launcher killed while it waits"
+nothing_sent "a launcher killed while it waits" 'sdd-azure-pr.sh was killed'
+hang_read; start; until_there "$AZ_FIX/hanging" "a launcher killed while a read hangs"
+kill -KILL "$merging"; stops "a launcher killed while a read hangs"
+nothing_sent "a launcher killed while a read hangs" 'sdd-azure-pr.sh was killed'
+all_gone "a launcher killed while a read hangs"
+mkdir "$TMP_ROOT/shims"
+printf '#!/usr/bin/env bash\ntouch "$AZ_FIX/starting"; sleep 3\n"%s" "$@"\nexit $?\n' "$(command -v node)" > "$TMP_ROOT/shims/node" && chmod +x "$TMP_ROOT/shims/node"
+ado_scenario "$ahead"
+front="$TMP_ROOT/shims:"; start; front=""
+until_there "$AZ_FIX/starting" "a launcher killed while node starts"
+kill -KILL "$merging"; stops "a launcher killed while node starts"
+nothing_sent "a launcher killed while node starts" 'sdd-azure-pr.sh was killed'
+# While the completion is being sent, it isn't ended: the PR may merge, and the run says so.
+ado_scenario "$ahead" && touch "$AZ_FIX/slow-patch"
+start; until_there "$AZ_FIX/patching" "a launcher killed while completing"
+kill -KILL "$merging"; stops "a launcher killed while completing"
+ends failed "a launcher killed while completing"
+[ -f "$AZ_FIX/patched" ] && grep -q 'may have merged' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "a launcher killed while completing not explained"; }
+kept_ref "a launcher killed while completing"
+wait 2>/dev/null || true
 # A message that starts with dashes is a message (#286).
 ado_scenario "$ahead"
 apr merge --default main --pr 7 --message '--bypass-reviewers' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a message that starts with dashes"; }

@@ -67,7 +67,7 @@ pass "invalid change names are refused"
 
 base="$(git -C "$r" rev-parse HEAD)"
 git -C "$r" checkout -q -b archive
-STUB_DATE=2026-01-02 bash "$r/scripts/sdd/sdd-archive.sh" run -C "$r" >/dev/null
+OPENSPEC_STUB_DATE=2026-01-02 bash "$r/scripts/sdd/sdd-archive.sh" run -C "$r" >/dev/null
 [ -d "$r/openspec/changes/archive/2026-01-02-a-first" ] || fail "run did not archive"
 git -C "$r" add -A && git -C "$r" commit -q -m archive
 out="$(bash "$r/scripts/sdd/sdd-archive.sh" verify -C "$r" --base "$base" --result HEAD)" || { echo "$out"; fail "verify on a mechanical archive"; }

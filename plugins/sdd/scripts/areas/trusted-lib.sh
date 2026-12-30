@@ -2,7 +2,7 @@
 . "$(dirname "$0")/lib.sh"
 
 SETUP="$SCRIPT_DIR/sdd-setup.sh"
-export XDG_CONFIG_HOME="$TMP_ROOT/xdg" NPM_LOG="$TMP_ROOT/npm.log" STUB_INIT_LOG="$TMP_ROOT/init.log" RAN="$TMP_ROOT/ran"
+export XDG_CONFIG_HOME="$TMP_ROOT/xdg" NPM_LOG="$TMP_ROOT/npm.log" OPENSPEC_STUB_INIT_LOG="$TMP_ROOT/init.log" OPENSPEC_STUB_RAN="$TMP_ROOT/ran"
 
 # The stub CLI, which the fake npm puts in place as `npm ci` would.
 export STUB_FROM="$TMP_ROOT/stub"
@@ -46,7 +46,7 @@ pair() {
     git -C "$clone" worktree add -q -b work "$w"
     echo mine > "$w/feature.txt"
     commit "$w"
-    : > "$NPM_LOG"; : > "$STUB_INIT_LOG"; rm -f "$RAN"
+    : > "$NPM_LOG"; : > "$OPENSPEC_STUB_INIT_LOG"; rm -f "$OPENSPEC_STUB_RAN"
 }
 # origin takes the seed's new commit. Fetched, not pushed: a pre-push hook of whoever runs this
 # may refuse main.
@@ -60,7 +60,7 @@ last() { printf '%s\n' "$out" | tail -n 1; }
 ready() { # what
     run_setup "$w"
     [ "$status" = 0 ] && [ "$(last)" = "sdd-setup: ready" ] || { echo "$out"; fail "$1: exit $status"; }
-    [ -s "$STUB_INIT_LOG" ] || { echo "$out"; fail "$1: no skills generated"; }
+    [ -s "$OPENSPEC_STUB_INIT_LOG" ] || { echo "$out"; fail "$1: no skills generated"; }
 }
 person() { # what, text of the reason
     run_setup "$w"
@@ -68,7 +68,7 @@ person() { # what, text of the reason
     printf '%s\n' "$out" | grep -qF -- "$2" || { echo "$out"; fail "$1: reason not given: $2"; }
     nothing_ran "$1"
 }
-nothing_ran() { [ ! -s "$NPM_LOG" ] && [ ! -s "$STUB_INIT_LOG" ] && [ ! -e "$RAN" ] || { echo "$out"; cat "$RAN" 2>/dev/null; fail "$1: something ran"; }; }
+nothing_ran() { [ ! -s "$NPM_LOG" ] && [ ! -s "$OPENSPEC_STUB_INIT_LOG" ] && [ ! -e "$OPENSPEC_STUB_RAN" ] || { echo "$out"; cat "$OPENSPEC_STUB_RAN" 2>/dev/null; fail "$1: something ran"; }; }
 stopped() { # what, text of the reason: the check couldn't be made
     run_setup "$w"
     [ "$status" = 3 ] && [ "$(last)" = "sdd-setup: failed" ] || { echo "$out"; fail "$1: exit $status"; }

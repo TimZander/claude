@@ -211,9 +211,9 @@ and reads the PR until it is completed, confirming both the source and the targe
 merged. The body is pinned to the verified head as `lastMergeSourceCommit`, names the merge
 strategy the branch's "Require a merge strategy" policies allow (squash first: it lands one
 commit, so the branch's intermediate commits, which verify doesn't judge, stay out of the
-history; a policy that forbids squash brings them along; it refuses to rebase a branch with a merge
-commit, since that could land something other than what was verified), and deletes the source branch when it
-is an `archive/` branch, which has no further use (any other branch is kept). No completion goes past a reviewer who voted Reject or
+history; a policy that forbids squash brings them along), and deletes the source branch when it is
+an `archive/` branch, which has no further use (any other branch is kept). A branch with a merge
+commit is never rebased, since what lands could differ from what was verified. No completion goes past a reviewer who voted Reject or
 Waiting for author, or a required reviewer who hasn't approved.
 
 Act on its last line, `archive-pr: <state>`:
@@ -221,7 +221,9 @@ Act on its last line, `archive-pr: <state>`:
 - `verified`: the archive is mechanical, and it stopped before completing, as asked.
 - `behind`: the PR's branch is behind the default branch, the tip moved during the run, or the
   PR's merge was being recomputed or was computed against another commit than the verified tip.
-  If the branch is behind, merge the default branch into it and push; then run it again. If it
+  If the branch is behind, merge the default branch into it and push; then run it again. Where the
+  policies only allow a rebase, that merge commit would be refused: with the owner's go-ahead,
+  abandon the PR and make the archive again on a new branch from the tip. If it
   keeps ending `behind` (or `timeout`, waiting for the merge to be computed against the tip)
   while the branch isn't behind, `origin` may be a mirror that lags Azure DevOps: report it
   rather than pushing anything.
@@ -242,7 +244,9 @@ Act on its last line, `archive-pr: <state>`:
   a vote against, or another unmet policy (a linked work item, comments, a status) is the
   owner's to resolve; it is refused at once, since waiting won't meet it. A push
   to the PR's branch after it was verified is refused too: someone is still working on it, so
-  leave it to its owner, and never push to it or reset it yourself.
+  leave it to its owner, and never push to it or reset it yourself. For a branch with a merge
+  commit where only a rebase is allowed, the owner chooses: allow squash in the policy, or have you
+  abandon the PR and make the archive again on a new branch from the tip.
 - `timeout`: Azure DevOps was still computing something (a merge, a build, the completion).
   A build that never starts may need queueing by hand. Report it; run again later.
 - `unverified`: it completed with a source or target commit other than the ones verified. Say

@@ -239,14 +239,27 @@ export const AT_TOP = ['rev-parse', '--is-inside-work-tree', '--show-prefix']
 export const NOT_AT_TOP = 'git reads another folder than the temporary checkout. Is core.worktree set? See `git config --show-origin --get core.worktree`, and unset it'
 
 /**
- * Names that hold a secret, by how such names are made: the OpenSpec CLI and what it depends on
- * have no use for one. It can't know every name, and doesn't look at values. GIT_CONFIG_KEY_<n>
- * is git's, and comes with a count.
+ * All that the OpenSpec CLI gets of the environment: what it and Node read, and what a program
+ * needs to start. A list of what to leave out would miss a secret under a name it doesn't know.
  */
-const SECRET = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)PAT(_|$)|KEY(_ID)?$|CONNECTION_?STRING|CONNSTR_|DATABASE_URL|^ENDPOINT_|FEED_ENDPOINTS/i
+const OPENSPEC_NAMES = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
+  'TERM', 'COLORTERM', 'TERM_PROGRAM', 'NO_COLOR', 'FORCE_COLOR', 'CI', 'TF_BUILD', 'DO_NOT_TRACK', 'EDITOR', 'VISUAL',
+  'NODE_ENV', 'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS', 'CODEX_HOME', 'OPEN_SPEC_INTERACTIVE', 'ZSH', 'ZSH_CUSTOM', 'PROFILE',
+  // Windows. The last keeps it from running a program from the current folder.
+  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'OS', 'USERNAME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'PSMODULEPATH', 'WT_SESSION', 'MSYSTEM', 'NODEFAULTCURRENTDIRECTORYINEXEPATH',
+])
+const OPENSPEC_PREFIXES = /^(LC_|XDG_|OPENSPEC_)/
+
+/** The environment for the OpenSpec CLI, with its telemetry off. @returns {Record<string, string>} */
+export function openspecEnv() {
+  const kept = Object.entries(process.env).filter(([x]) => OPENSPEC_NAMES.has(x.toUpperCase()) || OPENSPEC_PREFIXES.test(x.toUpperCase()))
+  return { .../** @type {Record<string, string>} */ (Object.fromEntries(kept)), OPENSPEC_TELEMETRY: '0' }
+}
 
 /**
- * This process's environment for a child: no tokens or other secrets, no LFS downloads, and commits read as
+ * This process's environment for git and sdd's own scripts: no GitHub tokens, no LFS downloads, and commits read as
  * they are, not as a refs/replace/ entry shows them. Nor any name that points git at another
  * repository, work tree or index than the folder it runs in: a git hook sets some (pre-commit,
  * GIT_INDEX_FILE), and so does an alias for a bare repository. With GIT_WORK_TREE set, `verify`
@@ -257,11 +270,11 @@ const SECRET = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)PAT(_|$)
 export function cleanEnv() {
   const unwanted = [
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG',
-    'SDD_ARCHIVE_EXIT_BASE',
+    'GITHUB_TOKEN', 'GH_TOKEN', 'SDD_ARCHIVE_EXIT_BASE',
   ]
   // Windows ignores the case of these names, but a copy of process.env doesn't.
   const nameOf = (/** @type {string} */ x) => (process.platform === 'win32' ? x.toUpperCase() : x)
-  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)) && !SECRET.test(x))
+  const kept = Object.entries(process.env).filter(([x]) => !unwanted.includes(nameOf(x)))
   return { ...Object.fromEntries(kept), GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
 }
 
@@ -285,21 +298,16 @@ export function gitFromPathOnly({ platform, node, uv, env } = { platform: proces
   env.NoDefaultCurrentDirectoryInExePath = '1'
 }
 
-/** The environment for child processes, with OpenSpec's telemetry off. */
-function childEnv() {
-  return { ...cleanEnv(), OPENSPEC_TELEMETRY: '0' }
-}
-
 /**
  * Runs git and returns its standard output; its errors go to ours, or nowhere with quiet.
- * Throws when git can't be started, unless quiet.
+ * Throws when git can't be started or takes too long, unless quiet.
  * @param {string[]} args
  * @param {{ quiet?: boolean }} [options]
  * @returns {Result}
  */
 function git(args, { quiet = false } = {}) {
   const ran = spawnSync('git', args, {
-    env: childEnv(), encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', quiet ? 'ignore' : 'inherit'],
+    env: cleanEnv(), timeout: STEP_TIMEOUT_MS, encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', quiet ? 'ignore' : 'inherit'],
   })
   if (ran.error && !quiet) {
     throw new InternalError(`cannot run git: ${messageOf(ran.error)}`)
@@ -314,24 +322,24 @@ function git(args, { quiet = false } = {}) {
  * @returns {Result & { said: string }}
  */
 function answer(args) {
-  const ran = spawnSync('git', args, { env: childEnv(), encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] })
+  const ran = spawnSync('git', args, { env: cleanEnv(), timeout: STEP_TIMEOUT_MS, encoding: 'latin1', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] })
   return { status: ran.status ?? -1, output: ran.stdout ?? '', said: ran.error ? messageOf(ran.error) : ran.stderr ?? '' }
 }
 
 /**
  * Runs a program with its output and errors in one file, so they stay in the order they were
- * written, and returns them.
+ * written, and returns them. It is ended after STEP_TIMEOUT_MS.
  * @param {string} log a scratch file
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd?: string, timeout?: number }} [options]
+ * @param {{ cwd?: string, env?: Record<string, string> }} [options]
  * @returns {Result}
  */
 function merged(log, command, args, options = {}) {
   const fd = openSync(log, 'w')
   let ran
   try {
-    ran = spawnSync(command, args, { ...options, env: childEnv(), stdio: ['ignore', fd, fd] })
+    ran = spawnSync(command, args, { env: cleanEnv(), timeout: STEP_TIMEOUT_MS, ...options, stdio: ['ignore', fd, fd] })
   } finally {
     closeSync(fd)
   }
@@ -589,7 +597,7 @@ async function cmdRun(io, dir) {
   for (const name of names) {
     io.out(`archiving ${name}`)
     const { status, error } = spawnSync(process.execPath, [cli, 'archive', name, '--yes'], {
-      cwd: root, env: childEnv(), stdio: ['ignore', 'inherit', 'inherit'],
+      cwd: root, env: openspecEnv(), stdio: ['ignore', 'inherit', 'inherit'],
     })
     // Before its status is judged: the signal may have stopped the CLI too.
     await checkSignal(io)
@@ -707,7 +715,7 @@ async function reproduce(io, root, base, result, changes) {
     return failedHere('- cannot make a scratch directory:', messageOf(error))
   }
   const checkout = join(scratch, 'base')
-  const step = async (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {{ cwd?: string, timeout?: number }} */ options = {}) => {
+  const step = async (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {{ cwd?: string, env?: Record<string, string> }} */ options = {}) => {
     const ran = merged(join(scratch, 'log'), command, args, options)
     await checkSignal(io)
     return ran
@@ -733,8 +741,7 @@ async function reproduce(io, root, base, result, changes) {
     for (const { change, folder } of changes) {
       // Pins, against the main specs as the archives before it left them. A passing gate
       // prints only notes (unfinished tasks).
-      const gate = await step(process.execPath, [join(SCRIPT_DIR, 'sdd-specs.mjs'), 'gate', '--cli-root', root, '--dir', checkout, '--change', change],
-        { timeout: STEP_TIMEOUT_MS })
+      const gate = await step(process.execPath, [join(SCRIPT_DIR, 'sdd-specs.mjs'), 'gate', '--cli-root', root, '--dir', checkout, '--change', change])
       const stale = gate.status === 1 ? gateProblems(gate.output) : null
       if (gate.status === 0) {
         addAll(notes, linesOf(gate.output))
@@ -746,7 +753,7 @@ async function reproduce(io, root, base, result, changes) {
       }
 
       const before = new Set(listed(join(checkout, ARCHIVE)))
-      const archive = await step(process.execPath, [join(root, ...CLI), 'archive', change, '--yes'], { cwd: checkout, timeout: STEP_TIMEOUT_MS })
+      const archive = await step(process.execPath, [join(root, ...CLI), 'archive', change, '--yes'], { cwd: checkout, env: openspecEnv() })
       if (archive.status === -1) {
         return failedHere(`- \`openspec archive ${change}\` did not start, or was stopped:`, archive.output)
       }

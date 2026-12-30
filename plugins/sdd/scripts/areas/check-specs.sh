@@ -159,9 +159,9 @@ else
     echo "skip: npm run spec:check: no npm"
 fi
 # A change that validates now, but whose archived specs don't: what this script is for.
-expect_exit 1 env STUB_SPECS=fail bash "$CS" -C "$rc"
+expect_exit 1 env OPENSPEC_STUB_SPECS=fail bash "$CS" -C "$rc"
 ends "archived specs that don't validate" 'spec-validate: success' '  | the archived specs are bad' 'archived-specs: failure' 'base-pins: success' 'spec-checks: failure'
-expect_exit 1 env STUB_ARCHIVE=fail bash "$CS" -C "$rc"
+expect_exit 1 env OPENSPEC_STUB_ARCHIVE=fail bash "$CS" -C "$rc"
 ends "a change that doesn't archive" 'spec-validate: success' '- `openspec archive a-change` failed:' '  | archive-mechanical: success' \
     'archived-specs: failure' 'base-pins: success' 'spec-checks: failure'
 # A pin check that fails without a verdict, or that says it passed without one.
@@ -249,14 +249,14 @@ pass "check-specs refuses links and submodules under openspec/, and writes nothi
 # the change isn't; the revision has it, and it doesn't archive.
 git -C "$rc" checkout -q -b no-change index-check
 git -C "$rc" rm -rq openspec/changes/a-change && git -C "$rc" commit -q -m "no change"
-expect_exit 1 env GIT_DIR="$(node_path "$rc/.git")" GIT_WORK_TREE="$(node_path "$rc")" STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
+expect_exit 1 env GIT_DIR="$(node_path "$rc/.git")" GIT_WORK_TREE="$(node_path "$rc")" OPENSPEC_STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
 ends "GIT_DIR and GIT_WORK_TREE set" '- `openspec archive a-change` failed:' 'archived-specs: failure' 'spec-checks: failure'
 pass "check-specs checks the revision when GIT_DIR and GIT_WORK_TREE name another work tree"
 # The repository's config can do the same: with extensions.worktreeConfig, a core.worktree there
 # also holds in the checkout check-specs makes.
 git -C "$rc" config extensions.worktreeConfig true
 git -C "$rc" config core.worktree "$(node_path "$rc")"
-expect_exit 3 env STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
+expect_exit 3 env OPENSPEC_STUB_ARCHIVE=fail bash "$CS" -C "$rc" --rev index-check
 grep -q '^- reason: .*core.worktree' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "core.worktree not given as the reason"; }
 ends "core.worktree set" 'spec-checks: failure'
 git -C "$rc" config --unset core.worktree
@@ -463,23 +463,23 @@ if on_windows; then
     exit 0
 fi
 mkdir -p "$TMP_ROOT/stopped"
-export STUB_ARCHIVE=hang STUB_MARK="$TMP_ROOT/hang"
+export OPENSPEC_STUB_ARCHIVE=hang OPENSPEC_STUB_MARK="$TMP_ROOT/hang"
 stopped() { # what stopped it
     ! grep -qE '^(archived-specs|spec-checks):' "$TMP_ROOT/out" || { cat "$TMP_ROOT/out"; fail "$1: a stopped check-specs printed a verdict"; }
-    [ ! -e "$STUB_MARK.done" ] || fail "$1: the CLI wasn't stopped"
+    [ ! -e "$OPENSPEC_STUB_MARK.done" ] || fail "$1: the CLI wasn't stopped"
     [ -z "$(git -C "$rc" worktree list | grep sdd-check- || true)" ] || fail "$1: its checkout left registered"
     [ -z "$(ls -A "$TMP_ROOT/stopped")" ] || { ls -A "$TMP_ROOT/stopped"; fail "$1: files left behind"; }
-    rm -f "$STUB_MARK".*
+    rm -f "$OPENSPEC_STUB_MARK".*
 }
 for s in SIGHUP:129 SIGINT:130 SIGTERM:143; do
-    expect_exit "${s#*:}" env TMPDIR="$TMP_ROOT/stopped" STUB_SIGNAL="${s%:*}" bash "$CS" -C "$rc"
+    expect_exit "${s#*:}" env TMPDIR="$TMP_ROOT/stopped" OPENSPEC_STUB_SIGNAL="${s%:*}" bash "$CS" -C "$rc"
     stopped "${s%:*} to node"
 done
 # Sent to check-specs.sh itself: it has become node by then.
 TMPDIR="$TMP_ROOT/stopped" bash "$CS" -C "$rc" > "$TMP_ROOT/out" 2>&1 &
 pid=$!
 tries=0
-until [ -e "$STUB_MARK.started" ]; do
+until [ -e "$OPENSPEC_STUB_MARK.started" ]; do
     tries=$((tries + 1)); [ "$tries" -le 100 ] || fail "test setup: the CLI never ran"
     sleep 0.1
 done

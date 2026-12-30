@@ -49,7 +49,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cleanEnv, gitFromPathOnly, NO_HOOKS, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { cleanEnv, gitFromPathOnly, NO_HOOKS, openspecEnv, WHOLE_CHECKOUT } from './sdd-archive.mjs'
 import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, mayBeInOpenspec, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
@@ -225,17 +225,12 @@ export function codeSpan(text) {
  * @returns {Buffer}
  */
 function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, env: childEnv(), maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
+  return execFileSync('git', args, { cwd, env: cleanEnv(), maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 /** @param {string} cwd @param {string[]} args */
 function git(cwd, args) {
   return runGit(cwd, args).toString('utf8')
-}
-
-/** The environment for child processes, with telemetry and colour off. */
-function childEnv() {
-  return { ...cleanEnv(), OPENSPEC_TELEMETRY: '0', NO_COLOR: '1' }
 }
 
 /** The openspec/ tree of one commit (`ref`) or of a directory on disk (`dir`). */
@@ -585,7 +580,7 @@ function openspec(cliRoot, cwd, args) {
     throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Run /sdd:setup, which installs it when that is safe. Otherwise it is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\` there`)
   }
   const run = spawnSync(process.execPath, [bin, ...args], {
-    cwd, env: childEnv(), encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
+    cwd, env: { ...openspecEnv(), NO_COLOR: '1' }, encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
   })
   if (run.error || run.signal || run.status === null) {
     throw new InternalError(`the OpenSpec CLI could not run: ${run.error ? run.error.message : `killed by ${run.signal}`}`)

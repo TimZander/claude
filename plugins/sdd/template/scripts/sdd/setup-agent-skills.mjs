@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { openspecEnv } from './sdd-archive.mjs'
 import { readConfig } from './sdd-config.mjs'
 
 /** @param {string | undefined} value */
@@ -99,7 +100,7 @@ try {
       stdio: 'inherit',
       shell: false,
       cwd: repoRoot,
-      env: { ...process.env, OPENSPEC_TELEMETRY: '0', XDG_CONFIG_HOME: settingsDir },
+      env: { ...openspecEnv(), XDG_CONFIG_HOME: settingsDir },
     },
   )
 } catch (error) {

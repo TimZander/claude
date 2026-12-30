@@ -50,7 +50,9 @@
 //          with sdd-azure.mjs complete-body: pinned to <head> (lastMergeSourceCommit), with the merge
 //          strategy the branch's policies allow, deleting the source branch
 //          (`deleteSourceBranch`) when it is an `archive/` branch, and a bypass only as
-//          complete-body allows one. A build queued again since step 6 ends `timeout`: run
+//          complete-body allows one. Where only a rebase is allowed, a branch with a merge
+//          commit is `refused`: a rebase drops that commit, so what lands could differ from
+//          what was verified. A build queued again since step 6 ends `timeout`: run
 //          again once it finishes.
 //          The API pins only the source, so the target is checked here instead: the tip must
 //          still be <tip>, and Azure DevOps must have computed the PR's merge against <tip>
@@ -65,14 +67,15 @@
 //         verified     the archive is mechanical; not completed (--no-merge, autoMerge false)
 //         behind       the PR's branch is behind the default branch, the tip moved, or the PR's
 //                      merge is being recomputed or was computed against another commit: merge
-//                      the default branch into the branch if it is behind, push, and run again;
-//                      otherwise just run again
+//                      the default branch into the branch if it is behind, push, and run again
+//                      (or, where the policies only allow a rebase, make the archive again on a
+//                      new branch); otherwise just run again
 //         review       only reviewer policies are unmet, still waiting for approvals: it needs
 //                      one, from the reviewers a "Required reviewers" policy names when one is
 //                      unmet (a vote rejecting it is `refused`; --bypass-reviewers never skips
 //                      a Required reviewers policy)
 //         refused      the PR can't be adopted, or verify, a reviewer, the policies or the
-//                      settings refuse it
+//                      settings refuse it, or it could only be rebased and has a merge commit
 //         timeout      still waiting on Azure DevOps (a merge, a build, the completion), or for
 //                      the PR's merge to be computed against the tip
 //         unverified   completed, but with a source or target commit other than the verified
@@ -92,10 +95,10 @@
 // Environment: SDD_AZ_WAIT_MERGE (default 120), SDD_AZ_WAIT_POLICIES (1200) and
 // SDD_AZ_WAIT_COMPLETE (120) are the longest waits in seconds, the az calls in them included (one
 // that is running ends first; 0: don't wait); SDD_AZ_WAIT_CALL (300, at least 1) the longest that
-// one call to az or git may take, before it is ended; SDD_AZ_POLL (10, at least 1) the pause between
-// tries. Each is at most 86400. az is told to write UTF-8 (see findAz and
-// azJson), so non-ASCII names reach the helpers intact on Windows, where it otherwise writes in
-// the system's code page.
+// one call to az or git may take, before it is ended and the run with it, as `failed`; SDD_AZ_POLL
+// (10, at least 1) the pause between tries. Each is at most 86400. az is told to write UTF-8 (see
+// findAz and azJson), so non-ASCII names reach the helpers intact on Windows, where it otherwise
+// writes in the system's code page.
 //
 // A signal ends the az or git call running at that moment, then the run, as `failed` (1). Only
 // verify, and the request that completes or opens the PR, are left to end first. After the PATCH
@@ -104,14 +107,15 @@
 // signal in its folder SDD_AZURE_PR_NOTES, for one that node misses: while it starts, or any but
 // Ctrl+C on Windows. If node itself is killed or crashes, sdd-azure-pr.sh reads there what had
 // been sent, says what may have happened, and deletes what the run left, except the ref once the
-// PATCH was being sent. If sdd-azure-pr.sh is killed, this ends the run as a signal does.
+// PATCH was being sent. If sdd-azure-pr.sh is killed, this ends the run as a signal does:
+// SDD_AZURE_PR_PIPE says that it holds the other end of standard input.
 //
 // Exit status: 0 completed or verified, or find/open done; 1 any other state, or find/open
 // failed (an az call, or a list of open PRs that may be cut short); 2 usage error. No other
 // status.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, posix, win32 } from 'node:path'
+import { basename, dirname, join, posix, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findBash, isInside, realPath } from './bash.mjs'
@@ -168,20 +172,24 @@ class Ended extends Error {
   }
 }
 
-/** Set by the first signal that arrives. (A Ctrl+C in a terminal reaches a child too.) */
+/** Set by the first signal that arrives. (A Ctrl+C in a terminal reaches verify too.) */
 const stop = new AbortController()
 /** The folder of notes shared with sdd-azure-pr.sh, which lists them; empty when run without it. */
 const NOTES = process.env.SDD_AZURE_PR_NOTES ?? ''
-/** sdd-azure-pr.sh's process id, as this system knows it; 0 when run without it. */
-const LAUNCHER = Number(process.env.SDD_AZURE_PR_LAUNCHER ?? 0) || 0
-/** Not so where a shim starts node for it. */
-const LAUNCHER_IS_PARENT = process.ppid === LAUNCHER
+/**
+ * Was sdd-azure-pr.sh killed? It holds the other end of this process's standard input, which
+ * the system closes when it ends, however it ends. (A process id wouldn't do: it can be used
+ * again, and that of a killed process stays in use until its parent has waited for it.)
+ */
+let launcherGone = false
 /** How often a pause, or a call that a signal ends, looks for a reason to stop. */
 const NOTE_CHECK_MS = 1000
-/** How long a program that is ended has, before it is killed. */
+/** How long a program that is ended has, before it is killed, and then to be gone. */
 const KILL_AFTER_MS = 2000
+const GONE_CHECK_MS = 50
+const ON_WINDOWS = process.platform === 'win32'
 /** The longest an az or git call may take, in seconds: SDD_AZ_WAIT_CALL. */
-let callLimit = 0
+let callLimit = 300
 /** What a request already sent may have done, for a run that then fails. */
 let sent = ''
 /** Whether a request was sent at all, or may have been. */
@@ -314,21 +322,12 @@ function stopNoted() {
   }
 }
 
-/** Was sdd-azure-pr.sh killed? Whoever did that wants the run to stop, and nothing else says so. */
-function launcherGone() {
-  if (LAUNCHER === 0) {
-    return false
-  }
-  // Neither check is enough alone: on Windows ppid never changes, and elsewhere a killed process
-  // still answers kill(0) until its own parent waits for it.
-  if (LAUNCHER_IS_PARENT && process.ppid !== LAUNCHER) {
-    return true
-  }
-  try {
-    process.kill(LAUNCHER, 0)
-    return false
-  } catch (error) {
-    return /** @type {NodeJS.ErrnoException} */ (error).code === 'ESRCH'
+function watchLauncher() {
+  const gone = () => { launcherGone = true }
+  process.stdin.on('end', gone).on('close', gone).on('error', gone).resume()
+  // It must not keep this process running. (Not every kind of standard input can.)
+  if ('unref' in process.stdin) {
+    process.stdin.unref()
   }
 }
 
@@ -337,7 +336,7 @@ function reasonToStop() {
   if (stop.signal.aborted || stopNoted()) {
     return '- stopped by a signal'
   }
-  return launcherGone() ? '- stopped, since sdd-azure-pr.sh was killed' : ''
+  return launcherGone ? '- stopped, since sdd-azure-pr.sh was killed: run it again' : ''
 }
 
 function stopIfAsked() {
@@ -347,7 +346,7 @@ function stopIfAsked() {
   }
 }
 
-/** Waits, unless a signal ends the run. @param {number} ms */
+/** Waits, unless something asks the run to stop. @param {number} ms */
 async function pause(ms) {
   const end = performance.now() + ms
   for (let left = ms; left > 0; left = end - performance.now()) {
@@ -358,6 +357,41 @@ async function pause(ms) {
 
 /** A program that couldn't be started, so it did nothing. */
 class NotStarted extends Ended {}
+
+/** Sends a signal to a program's process group, or asks if it has one left (0). @param {number} id @param {NodeJS.Signals | 0} signal */
+function signalGroup(id, signal) {
+  try {
+    process.kill(-id, signal)
+    return true
+  } catch (error) {
+    // ESRCH: nothing is left of it. Another error: something is, that can't be reached.
+    return /** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH'
+  }
+}
+
+/**
+ * Ends a program and what it started: az is often a script that starts the Python that sends the
+ * request, and git on Windows a small program that starts the real one.
+ * @param {number} id
+ * @returns {Promise<boolean>} is all of it gone?
+ */
+async function endAll(id) {
+  if (ON_WINDOWS) {
+    const taskkill = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+    return spawnSync(taskkill, ['/PID', String(id), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: KILL_AFTER_MS * RM_RETRIES }).status === 0
+  }
+  for (const signal of /** @type {const} */ (['SIGTERM', 'SIGKILL'])) {
+    signalGroup(id, signal)
+    const end = performance.now() + KILL_AFTER_MS
+    while (performance.now() < end) {
+      if (!signalGroup(id, 0)) {
+        return true
+      }
+      await delay(GONE_CHECK_MS)
+    }
+  }
+  return false
+}
 
 /**
  * Runs a program, and returns what it printed. It is ended, and the run with it, when it takes
@@ -378,8 +412,10 @@ async function spawned(command, args, { env = {}, log, input, ends = 'asked' } =
       const err = []
       const failed = (/** @type {unknown} */ error) => reject(new NotStarted('failed', [`- cannot run ${command}: ${messageOf(error)}`]))
       let child
+      let ending = false
       try {
-        child = spawn(command, args, { env: { ...process.env, ...env }, stdio: [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'], windowsHide: true })
+        // In a process group of its own, so that all of it can be ended.
+        child = spawn(command, args, { env: { ...process.env, ...env }, stdio: [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'], windowsHide: true, detached: ends !== 'never' && !ON_WINDOWS })
       } catch (error) {
         // Node throws some errors here, and gives the others to the listener below.
         failed(error)
@@ -390,27 +426,40 @@ async function spawned(command, args, { env = {}, log, input, ends = 'asked' } =
       child.stdout?.on('data', x => { out.push(x) })
       child.stderr?.on('data', x => { err.push(x) })
       const started = performance.now()
+      const stopFor = async (/** @type {string} */ reason) => {
+        ending = true
+        clearInterval(watch)
+        const gone = await endAll(/** @type {number} */ (child.pid))
+        // Not waited for: what couldn't be ended can hold its output open.
+        for (const x of [child.stdin, child.stdout, child.stderr]) {
+          x?.destroy()
+        }
+        child.unref()
+        reject(new Ended('failed', gone ? [reason] : [reason, `- ${name} could not be stopped, and may still be running`]))
+      }
+      const name = basename(command)
       const watch = ends === 'never' ? undefined : setInterval(() => {
-        const late = performance.now() - started >= callLimit * MS_PER_SECOND
-        const reason = late ? `- ${command} was still running after ${callLimit}s, so it was stopped` : ends === 'asked' ? reasonToStop() : ''
-        if (reason === '') {
+        if (performance.now() - started >= callLimit * MS_PER_SECOND) {
+          void stopFor(`- ${name} was still running after ${callLimit}s (SDD_AZ_WAIT_CALL), so it was ended`)
           return
         }
-        clearInterval(watch)
-        // Not waited for: a program it started can hold its output open.
-        child.kill()
-        setTimeout(() => { child.kill('SIGKILL') }, KILL_AFTER_MS).unref()
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-        child.unref()
-        reject(new Ended('failed', [reason]))
+        const reason = ends === 'asked' ? reasonToStop() : ''
+        if (reason !== '') {
+          void stopFor(reason)
+        }
       }, NOTE_CHECK_MS)
       child.on('error', error => {
         clearInterval(watch)
-        failed(error)
+        // Only one that never ran did nothing.
+        if (child.pid === undefined) {
+          failed(error)
+        }
       })
       child.on('close', (status, signal) => {
         clearInterval(watch)
+        if (ending) {
+          return
+        }
         const why = signal === null ? '' : `stopped by ${signal}\n`
         done({ status, out: Buffer.concat(out), err: Buffer.concat(err).toString('utf8') + why })
       })
@@ -890,7 +939,7 @@ async function checkBased({ root, opts }, tip, head) {
   // It exits 1 for "no"; anything else (128) is git failing, not a branch behind.
   const based = await git(root, ['merge-base', '--is-ancestor', '--end-of-options', tip, head])
   if (based.status === 1) {
-    throw new Ended('behind', [`- the PR's branch is behind ${opts.default} (${tip}): merge ${opts.default} into it, push, and run again`])
+    throw new Ended('behind', [`- the PR's branch is behind ${opts.default} (${tip}): merge ${opts.default} into it, push, and run again. If ${opts.default} only takes a rebase, make the archive again on a new branch from its tip instead: a merge commit would be refused`])
   }
   if (based.status !== 0) {
     throw failure(`cannot tell whether the PR's head is based on ${opts.default}'s tip (git merge-base exited ${based.status}):`, based.err)
@@ -912,8 +961,8 @@ export function verifyPassed(status, output, tip, head) {
 }
 
 /**
- * Step 4, the gate: verify, with this checkout's scripts, in a process of its own. It limits its
- * steps itself, and removes its temporary checkout, so nothing here ends it.
+ * Step 4, the gate: verify, with this checkout's scripts, in a process of its own. Nothing here
+ * ends it: it ends each of its steps after 10 minutes, and removes its temporary checkout.
  * @param {Context} ctx
  * @param {string} tip
  * @param {string} head
@@ -1048,7 +1097,7 @@ async function checkReplay({ root, opts }, strategy, tip, head) {
     throw failure('cannot tell whether the PR\'s branch has a merge commit:', merges.err)
   }
   if (lineOf(merges) !== '') {
-    throw new Ended('refused', [`- ${opts.default} only takes a rebase, and the PR's branch has a merge commit (${lineOf(merges)}), which a rebase drops: what lands could differ from what was verified. Make the archive again on a new branch from ${opts.default}'s tip`])
+    throw new Ended('refused', [`- ${opts.default} only takes a rebase, and the PR's branch has a merge commit (${lineOf(merges)}), which a rebase drops: what lands could differ from what was verified. Abandon this PR and make the archive again on a new branch from ${opts.default}'s tip, or allow squash in the merge strategy policy`])
   }
 }
 
@@ -1198,7 +1247,7 @@ async function runMode(opts, waits) {
   }
   if (tmp !== '') {
     // sdd-azure-pr.sh removes its folder, unless it was killed.
-    removeFolder(NOTES !== '' && launcherGone() ? NOTES : tmp)
+    removeFolder(NOTES !== '' && launcherGone ? NOTES : tmp)
   }
   if (ref.root !== '' && requested && state !== 'completed') {
     say(`the verified commit is kept as ${ref.name} in this repository, since completing deletes the source branch when it is an archive/ branch; delete the ref with \`git update-ref -d ${ref.name}\` once the PR is settled`)
@@ -1215,9 +1264,12 @@ async function runMode(opts, waits) {
 async function main(argv) {
   // git here must read this script's own repository, and its commits as they are: not what these
   // name, nor what a refs/replace/ entry shows. cleanEnv() in sdd-archive.mjs drops the same GIT_
-  // names for verify, and secrets too. The last four are sdd-azure-pr.sh's, for this
+  // names for verify, and GitHub's tokens too. The last four are sdd-azure-pr.sh's, for this
   // process only.
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_NOTES', 'SDD_AZURE_PR_LAUNCHER', 'MSYS2_ARG_CONV_EXCL']) {
+  if (process.env.SDD_AZURE_PR_PIPE) {
+    watchLauncher()
+  }
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'SDD_AZURE_PR_EXIT_BASE', 'SDD_AZURE_PR_NOTES', 'SDD_AZURE_PR_PIPE', 'MSYS2_ARG_CONV_EXCL']) {
     delete process.env[name]
   }
   process.env.GIT_NO_REPLACE_OBJECTS = '1'

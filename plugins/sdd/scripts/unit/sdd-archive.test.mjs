@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { captured, SCRIPTS, tempDir } from './helpers.mjs'
 
-const { cleanEnv, gateProblems, gitFromPathOnly, idIn, linesOf, neutralise, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
+const { cleanEnv, gateProblems, gitFromPathOnly, idIn, linesOf, neutralise, openspecEnv, rename, run, shown, withoutFilters } = await import(pathToFileURL(join(SCRIPTS, 'sdd-archive.mjs')).href)
 
 /** Text as sdd-archive.mjs handles it: one character per byte. @param {string} s */
 const bytes = s => Buffer.from(s, 'utf8').toString('latin1')
@@ -108,29 +108,55 @@ test('cleanEnv_NamesThatPointGitElsewhere_AreLeftOut', t => {
   assert.equal(env.GIT_LFS_SKIP_SMUDGE, '1')
 })
 
-test('cleanEnv_NamesOfSecrets_AreLeftOut', t => {
-  // Arrange
-  const secrets = [
-    'AZURE_DEVOPS_EXT_PAT', 'SYSTEM_ACCESSTOKEN', 'AZURE_CLIENT_SECRET', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'AWS_ACCESS_KEY_ID',
-    'STORAGE_ACCOUNT_KEY', 'OPENAI_API_KEY', 'DB_PASSWORD', 'PGPASSWORD', 'SQLCONNSTR_Main', 'APP_CONNECTION_STRING', 'DATABASE_URL',
-    'VSS_NUGET_EXTERNAL_FEED_ENDPOINTS', 'ENDPOINT_AUTH_x', 'npm_config__authToken',
-  ]
-  const kept = ['PATH', 'SDD_TEST_KEPT', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_ASKPASS', 'KEYBOARD', 'COMPATIBLE']
+/** Sets each name to a dummy value, until the test ends. @param {{ after: (fn: () => void) => void }} t @param {string[]} names */
+function planted(t, names) {
   const before = { ...process.env }
   t.after(() => {
-    Object.keys(process.env).filter(x => !(x in before)).forEach(x => { delete process.env[x] })
+    names.filter(x => !(x in before)).forEach(x => { delete process.env[x] })
     Object.assign(process.env, before)
   })
-  for (const name of [...secrets, ...kept.filter(x => x !== 'PATH')]) {
-    process.env[name] = 'dummy'
-  }
+  names.forEach(x => { process.env[x] = 'dummy' })
+}
+
+test('cleanEnv_NamesGitMayNeed_AreKept', t => {
+  // Arrange
+  const names = ['AZURE_DEVOPS_EXT_PAT', 'GIT_SSL_KEY', 'GCM_CREDENTIAL_STORE', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']
+  planted(t, names)
 
   // Act
-  const names = Object.keys(cleanEnv()).map(x => x.toUpperCase())
+  const env = cleanEnv()
 
   // Assert
-  assert.deepEqual(secrets.filter(x => names.includes(x.toUpperCase())), [])
-  assert.deepEqual(kept.filter(x => !names.includes(x)), [])
+  assert.deepEqual(names.filter(x => !(x in env)), [])
+})
+
+test('openspecEnv_AnyOtherName_IsLeftOut', t => {
+  // Arrange
+  const names = [
+    'GITHUB_TOKEN', 'GH_TOKEN', 'AZURE_DEVOPS_EXT_PAT', 'SYSTEM_ACCESSTOKEN', 'DB_PASS', 'MYSQL_PWD', 'npm_config__auth', 'STORAGE_KEY1',
+    'AZURE_STORAGE_SAS', 'HTTPS_PROXY', 'GIT_CONFIG_VALUE_0', 'GIT_DIR', 'NODE_AUTH_TOKEN', 'A_NAME_NOBODY_KNOWS',
+  ]
+  planted(t, names)
+
+  // Act
+  const got = Object.keys(openspecEnv()).map(x => x.toUpperCase())
+
+  // Assert
+  assert.deepEqual(names.filter(x => got.includes(x.toUpperCase())), [])
+})
+
+test('openspecEnv_NamesOpenSpecAndNodeRead_AreKeptWithTelemetryOff', t => {
+  // Arrange
+  const names = ['HOME', 'LC_ALL', 'XDG_CONFIG_HOME', 'NO_COLOR', 'NODE_OPTIONS', 'OPENSPEC_CONCURRENCY', 'EDITOR', 'APPDATA', 'SystemRoot', 'NoDefaultCurrentDirectoryInExePath']
+  planted(t, [...names, 'OPENSPEC_TELEMETRY'])
+
+  // Act
+  const env = openspecEnv()
+
+  // Assert
+  const got = Object.keys(env).map(x => x.toUpperCase())
+  assert.deepEqual([...names, 'PATH'].filter(x => !got.includes(x.toUpperCase())), [])
+  assert.equal(env.OPENSPEC_TELEMETRY, '0')
 })
 
 test('idIn_OneIdAndNothingElse_IsRead', () => {
