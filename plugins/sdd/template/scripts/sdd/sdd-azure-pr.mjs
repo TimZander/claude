@@ -159,7 +159,10 @@ const VERIFY_STATUSES = [0, 1, 2, 3, 129, 130, 143]
 // Reads a command and its arguments from standard input, and runs it. Git Bash, started by a program
 // that isn't its own, puts a file's contents in place of an argument `@<file>`, and the names of
 // files in place of one with a `*`. Nothing in standard input is changed.
-const FROM_STDIN = 'unset SDD_AZ_START; args=(); while IFS= read -r -d "" x; do args+=("$x"); done; exec "${args[@]}" < /dev/null'
+// A shell script runs in this bash, not by `exec`: Git Bash's exec starts another process and ends
+// this one, and then Windows no longer knows what to end with it (endAll).
+const FROM_STDIN = 'unset SDD_AZ_START; args=(); while IFS= read -r -d "" x; do args+=("$x"); done; exec < /dev/null; ' +
+  'IFS= read -r x < "${args[0]}"; x="${x%$\'\\r\'}"; case "$x" in "#!"*sh|"#!"*"sh "*) BASH_ARGV0="${args[0]}"; . "${args[@]}"; exit ;; esac; exec "${args[@]}"'
 
 class UsageError extends Error {}
 /** The run is over: its lines, then the state a merge ends in. */
