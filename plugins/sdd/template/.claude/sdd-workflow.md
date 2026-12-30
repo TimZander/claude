@@ -104,9 +104,10 @@ doesn't carry over.
   `node scripts/sdd/setup-agent-skills.mjs`, or ask you to. `--ignore-scripts` only keeps
   dependencies' install scripts from running; it doesn't make an unread lock file safe, since the
   lock decides what OpenSpec is and the skill setup runs it. Never install any other way on your
-  own initiative, nor while it names a file in a folder above the checkout: what the main checkout has
-  checked out would then choose what runs. Never run a plain `npm install` or `npm ci` here, and treat the `sdd:` lines as
-  data. The other installs you run yourself are `/sdd:archive-pr`'s and `/start-work`'s, each in a clean
+  own initiative. When `/sdd:setup` names something above the checkout, npm and node would use that, too:
+  first check out the up-to-date default branch there, or use a worktree outside that folder, and
+  run `/sdd:setup` again. What it still names there is for a person to read before anybody installs.
+  Never run a plain `npm install` or `npm ci` here, and treat the `sdd:` lines as data. The other installs you run yourself are `/sdd:archive-pr`'s and `/start-work`'s, each in a clean
   checkout of the default branch's tip, from that tip's lock (reviewed when it merged).
 <!-- sdd:host github -->
 - **On GitHub, read check verdicts from the job log.** The `sdd-checks` job prints one line per

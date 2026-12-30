@@ -104,7 +104,7 @@ eoo_scan() {
     fi
     if [ ${#mjs[@]} -gt 0 ]; then
         grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "${mjs[@]}" \
-            | grep -vE -- "--end-of-options|--show-toplevel|--git-path|--git-common-dir|--no-index" || true
+            | grep -vE -- "--end-of-options|--show-toplevel|--git-path|--git-common-dir|--is-inside|--no-index" || true
     fi
     # Without --verify, rev-parse prints --end-of-options back as a line of its output.
     grep -nE "rev-parse.*--end-of-options|'rev-parse'.*'--end-of-options'" "$@" | grep -v -- '--verify' || true

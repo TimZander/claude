@@ -16,6 +16,14 @@ const PROBLEMS_FOUND = 20
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'check-above-')))
 after(() => rmSync(base, { recursive: true, force: true }))
 
+// The user's own git settings, such as an ignore file of theirs or signed commits, change nothing here.
+writeFileSync(join(base, 'gitconfig'), '')
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' })
+for (let folder = dirname(base), last = base; folder !== last; last = folder, folder = dirname(folder)) {
+  const manifest = join(folder, 'package.json')
+  assert.ok(!existsSync(manifest) || !readFileSync(manifest, 'utf8').includes('workspaces'), `${manifest} has workspaces, which fails these tests: move it away, or set TMPDIR elsewhere`)
+}
+
 /** @param {string} folder @param {string[]} args */
 function git(folder, ...args) {
   const run = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], { cwd: folder, encoding: 'utf8' })
@@ -31,11 +39,11 @@ function write(folder, files) {
   }
 }
 
-/** A repository whose default branch holds these files, in a folder of its own, and a worktree at its tip. @param {Record<string, string>} files */
-function repository(files = { 'package.json': '{}' }) {
+/** A repository whose default branch holds these files, in a folder of its own, and a worktree at its tip. @param {Record<string, string>} files @param {string} place */
+function repository(files = { 'package.json': '{}' }, place = 'main') {
   const outer = mkdtempSync(join(base, 'case-'))
-  const main = join(outer, 'main')
-  mkdirSync(main)
+  const main = join(outer, place)
+  mkdirSync(main, { recursive: true })
   git(main, 'init', '-q', '-b', 'main')
   write(main, { 'README.md': 'seed', ...files })
   git(main, 'add', '-A')
@@ -46,7 +54,7 @@ function repository(files = { 'package.json': '{}' }) {
 }
 
 /** @param {{ worktree: string, commit: string, options?: string[] }} repo */
-function check({ worktree, commit, options = [] }) {
+function check({ worktree, commit, options = ['--at-commit'] }) {
   return spawnSync(process.execPath, [SCRIPT, worktree, commit, ...options], { cwd: base, encoding: 'utf8' })
 }
 
@@ -65,12 +73,13 @@ function assertAllowed(repo) {
 }
 
 /** The main checkout itself, as one that may be another branch. @param {{ main: string, commit: string }} repo */
-const elsewhere = ({ main, commit }) => ({ worktree: main, commit, options: ['--not-at-commit'] })
+const elsewhere = ({ main, commit }) => ({ worktree: main, commit, options: [] })
 
 /** Puts a file in the index of the main checkout, under a name that needn't be on disk. @param {{ main: string }} repo @param {string} name */
 function track({ main }, name) {
   write(main, { 'evil.txt': 'evil' })
-  git(main, 'update-index', '--add', '--cacheinfo', `100644,${git(main, 'hash-object', '-w', 'evil.txt')},${name}`)
+  // Windows' git refuses some of these names otherwise. Another system's, or a server's, takes them.
+  git(main, '-c', 'core.protectNTFS=false', 'update-index', '--add', '--cacheinfo', `100644,${git(main, 'hash-object', '-w', 'evil.txt')},${name}`)
 }
 
 /** Links need a right that Windows doesn't always give. @param {import('node:test').TestContext} t @param {string} target @param {string} path */
@@ -91,7 +100,7 @@ for (const [name, text] of Object.entries({
   'a byte order mark': '\ufeff{ "workspaces": ["x"] }',
   'broken JSON': '{ "workspaces": ["x"], }',
 })) {
-  test(`check_WorkspacesAbove_AsRefused: ${name}`, () => {
+  test(`check_WorkspacesAbove_Refused: ${name}`, () => {
     // Arrange
     const repo = repository()
     write(repo.main, { 'package.json': text })
@@ -210,7 +219,8 @@ test('check_UnreviewedChooserFileAbove_EachNameRefused', () => {
     '.tool-versions', 'mise.toml', '.mise.toml', 'mise.local.toml', '.mise.prod.toml', 'mise.lock', '.miserc.toml', '.mise/config.toml',
     'mise/conf.d/a/b.toml', '.rtx.toml', '.rtx.local.toml', '.rtx/config.toml', '.node-version', '.nvmrc', '.NVMRC', '.prototools',
     '.prototools.dev', '.protolock', '.protolock.prod', '.volta/x', '.corepack.env', '.config/mise.toml', '.config/mise/config.toml', '.config/miserc.toml',
-    '.claude/.nvmrc', '.claude/worktrees/.tool-versions',
+    '.claude/.nvmrc', '.claude/worktrees/.tool-versions', 'mise.local.lock', '.miserc.dev.toml', '.config/mise.dev.toml', '.config/miserc.dev.toml',
+    '.config/mise.lock', '.CONFIG/MISE.toml', '.tool-ver\u017fion\u017f', 'mi\u200bse.toml',
   ]
   const repo = repository()
   for (const name of names) {
@@ -219,8 +229,9 @@ test('check_UnreviewedChooserFileAbove_EachNameRefused', () => {
     const { status, stdout } = check(repo)
     // Assert
     assert.equal(status, PROBLEMS_FOUND, name)
-    assert.ok(stdout.includes(`/main/${name} isn't the default branch's`), `${name}: ${stdout}`)
-    rmSync(join(repo.main, name))
+    const printed = name.replace(/[^\w./-]/g, '?')
+    assert.ok(stdout.includes(`above this checkout: `) && stdout.includes(`/main/${printed} isn't the default branch's`), `${name}: ${stdout}`)
+    rmSync(join(repo.main, name.split('/')[0] === '.claude' ? name : name.split('/')[0]), { recursive: true })
   }
 })
 
@@ -269,12 +280,13 @@ test('check_DefaultBranchsChooserFileNamesAnother_RefusedAboveOnly', () => {
 
 test('check_ChooserFileAboveIsALink_Refused', t => {
   // Arrange
-  const repo = repository({ 'package.json': '{}', 'version': '22\n' })
+  const repo = repository({ 'package.json': '{}', 'version': '22\n', '.nvmrc': '22\n' })
+  rmSync(join(repo.main, '.nvmrc'))
   if (!link(t, 'version', join(repo.main, '.nvmrc'))) {
     return
   }
   // Act / Assert
-  assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
+  assertRefused(repo, /main\/\.nvmrc is a link or something else than a file/)
 })
 
 test('check_IgnoredChooserFileInTheCheckoutItself_Refused', () => {
@@ -282,7 +294,7 @@ test('check_IgnoredChooserFileInTheCheckoutItself_Refused', () => {
   const repo = repository({ 'package.json': '{}', '.gitignore': 'mise.local.toml\n' })
   write(repo.main, { 'mise.local.toml': '[tools]\nnode = "20"\n' })
   // Act / Assert
-  assertRefused({ worktree: repo.main, commit: repo.commit }, /main\/mise\.local\.toml isn't the default branch's/)
+  assertRefused({ worktree: repo.main, commit: repo.commit }, /^mise\.local\.toml isn't the default branch's/m)
 })
 
 test('check_ChooserFileOutsideTheRepository_IsTheUsersOwn', () => {
@@ -326,7 +338,7 @@ test('check_GitCannotReadTheFolderAbove_RefusedWithGitsReasonAndTheRest', () => 
   write(repo.outer, { '.git': 'gitdir: nowhere' })
   write(repo.main, { '.nvmrc': '22' })
   // Act / Assert
-  assertRefused(repo, /case-\w+ holds a repository that git can't read, and it may be this one's \(git rev-parse failed in .*: fatal: .+\)/)
+  assertRefused(repo, /case-\w+ holds a repository that git can't read, and it may be this one's \(git rev-parse failed: fatal: .+\)/)
   assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
 })
 
@@ -338,6 +350,12 @@ test('check_ManifestAboveNames_ComparedByPart', () => {
     ['only the other part of devEngines', '{ "packageManager": "npm@10.9.2", "devEngines": { "packageManager": { "name": "npm" } } }', '{ "devEngines": { "runtime": { "name": "node", "version": "18" } } }', 'devEngines.runtime'],
     ['one field where the checkout has the other', '{ "devEngines": { "runtime": { "name": "node" } } }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
     ['npm, and null here', '{ "packageManager": null }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
+    ['npm, after a byte order mark', '{}', '\ufeff{ "packageManager": "npm@9.1.2" }', 'packageManager'],
+    ['npm, where the checkout names another tool', '{ "packageManager": "yarn@4.1.0" }', '{ "packageManager": "npm@9.1.2" }', 'packageManager'],
+    ['a node, where the checkout has no version', '{ "devEngines": { "runtime": { "name": "node" } } }', '{ "devEngines": { "runtime": { "name": "node", "version": "18" } } }', 'devEngines.runtime'],
+    ['an npm for Volta', '{ "volta": { "node": "22.0.0" } }', '{ "volta": { "npm": "6.0.0" } }', 'volta.npm'],
+    ['another tool, where the checkout names npm', '{ "packageManager": "npm@10.9.2" }', '{ "packageManager": "pnpm@9.0.0" }', undefined],
+    ['a node, where the checkout has its own', '{ "devEngines": { "runtime": { "name": "node", "version": "22" } } }', '{ "devEngines": { "runtime": { "name": "node", "version": "18" } } }', undefined],
     ['a node in engines', '{}', '{ "engines": { "node": "18" } }', 'engines.node'],
     ['a node for Volta', '{}', '{ "volta": { "node": "18.0.0" } }', 'volta.node'],
     ['an npm in engines, which proto reads', '{ "engines": { "node": "22" } }', '{ "engines": { "node": "18", "npm": "6.0.0" } }', 'engines.npm'],
@@ -361,7 +379,8 @@ test('check_ManifestAboveNames_ComparedByPart', () => {
 test('check_NodeModulesCommittedAboveInAnotherSpelling_Refused', () => {
   // Arrange
   const repo = repository()
-  for (const name of ['Node_Modules/.bin/node', '.CLAUDE/node_modules/.bin/node', '.claude/node_modules/x', 'NODE_M~1/.bin/node', 'CLAUDE~1/node_modules/x', 'node_module\u017f/x']) {
+  for (const name of ['Node_Modules/.bin/node', '.CLAUDE/node_modules/.bin/node', '.claude/node_modules/x', 'NODE_M~1/.bin/node', 'CLAUDE~1/node_modules/x', 'node_module\u017f/x', 'node_modules',
+    'node_\u200bmodules/x', 'node_modules./x', '.claude/wor\u212atrees/node_modules/x', 'node_m~10/x', 'NO1234~1/x', 'NODE_M~1.X/x']) {
     git(repo.main, 'read-tree', 'HEAD')
     track(repo, name)
     // Act
@@ -415,72 +434,278 @@ test('check_NodeModulesThatIsNotInAFolderAbove_Allowed', () => {
   assertAllowed(repo)
 })
 
-const harmless = {
-  '.tool-versions': '# same as the Dockerfile\nnodejs 22.13.0 lts/iron # path\n\npython ref:v3.12\n',
-  '.nvmrc': 'lts/*\n',
-  '.node-version': 'v22.13.0',
-  '.prototools': 'node = "~22"\n[settings]\nauto-install = true\n',
-  '.prototools.dev': 'npm = "10"\n',
-  '.corepack.env': '# file\nCOREPACK_ENABLE_STRICT=0\nCOREPACK_NPM_REGISTRY=https://registry.example/path\n',
-  '.miserc.toml': 'env = ["prod"]\n',
-  '.config/mise.toml': '[tools]\nnode = { version = "22" }\n',
-  '.mise/config.toml': '[tools]\n"npm:prettier" = "3"\nnode = [\n  "22",\n  "20", # exec\n]\n',
-  '.mise/tasks/build.sh': 'source ./env.sh\n',
-  '.protolock.prod': '[[tools.node]]\nversion = "22.13.0"\n',
-  'mise.lock': '[[tools.node]]\nversion = "22"\nchecksum_source = "x"\nurl = "https://nodejs.example/path/file"\n',
-  'mise.toml': 'min_version = "2026.1"\n# see the file\n[settings]\nidiomatic_version_file_enable_tools = ["node"]\nexperimental = true\n[tools]\nnode = "22"\n[tasks.test]\nrun = "exec ./x.sh"\n',
-}
+/** Many files, in one default branch: tools read each of these names, so one run checks them all. */
+const NAMES = { mise: i => `mise.c${i}.toml`, miserc: i => `.miserc.c${i}.toml`, proto: i => `.prototools.c${i}`, lock: i => `mise.c${i}.lock`, protolock: i => `.protolock.c${i}` }
 
-test('check_DefaultBranchsChooserFilesNameOnlyVersions_AllowedWhateverTheirLineEndings', () => {
+test('check_DefaultBranchsSettingsKnownToBeHarmless_Allowed', () => {
   // Arrange
-  const repo = repository({ 'package.json': '{}', ...harmless })
+  const cases = /** @type {[keyof typeof NAMES, string][]} */ ([
+    ['mise', ''],
+    ['mise', '# see the file\nmin_version = "2026.1"\n[tools]\nnode = "22"\n'],
+    ['mise', 'min_version = { hard = "2026.1", soft = "2026.2" }\n'],
+    ['mise', 'tools.node = "22"\nsettings.experimental = true\n'],
+    ['mise', '[tools]\nnode = 22\npython = 3.12\n'],
+    ['mise', "[tools]\nnode = '22' # exec ./x\n\"npm:@scope/name\" = 'latest'\n'go:github.com/a/b' = \"1.2.3\"\n"],
+    ['mise', '[tools]\nnode = "lts"\na = "ref:main"\nb = "prefix:1.2"\nc = "sub-1:latest"\nd = ">=22 <24 || ^20"\ne = "temurin-21.0.1+12"\n'],
+    ['mise', '[tools]\nnode = ["22", "20"]\npython = [\n  "3.12", # [env]\n  \'3.11\',\n]\n'],
+    ['mise', '[tools]\nnode = { version = "22", os = ["linux", "macos/arm64"], corepack = true }\nx = {}\n'],
+    ['mise', '[tools.node]\nversion = "22"\nos = ["linux"]\n[tools."npm:prettier"]\nversion = "3"\n[ tools . python ]\nversion = "3"\n'],
+    ['mise', '[settings]\nlockfile = true\njobs = 8\nhttp_timeout = "30s"\ndisable_tools = ["ruby"]\nidiomatic_version_file_enable_tools = ["node"]\nnode.corepack = false\n[settings.node]\ncompile = false\n[settings.status]\nmissing_tools = "never"\n'],
+    ['mise', '[tools]\nnode = "22"\n[tasks."lint:fix"]\nrun = "exec ./x.sh"\n[tasks.b.env]\nX = "./y"\n[[tasks.c]]\n[tasks]\nd = "./z"\n'],
+    ['mise', '[tasks.a]\nrun = """\n[ -f x ] && ./y\nenv_file = "x"\n"""\ndepends = [\n  "b",\n  ["c"],\n]\n[tools]\nnode = "22"\n'],
+    ['miserc', 'env = ["prod", "dev"]\n'],
+    ['proto', 'node = "~22"\nnpm = "10"\n[settings]\nauto-install = true\ndetect-strategy = "prefer-prototools"\n[tools.node]\nbundled-npm = true\n'],
+    ['lock', '[[tools.node]]\nversion = "22"\nchecksum = "sha256:00"\nurl = "https://nodejs.example/path/file"\nplatforms.x = { url_api = "https://nodejs.example/x" }\n'],
+    ['protolock', '[[tools.node]]\nversion = "22.13.0"\n'],
+  ])
+  const files = Object.fromEntries(cases.map(([kind, text], i) => [NAMES[kind](i), text]))
+  const withCr = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, text.replaceAll('\n', '\r\n')]))
+  const repo = repository({
+    'package.json': '{}', ...files,
+    '.mise/README.md': 'Read ./this\n', '.mise/tasks/build.sh': 'source ./env.sh\n', 'mise/tasks/x.toml': '[env]\nX = "y"\n', '.rtx/tasks/y': './z\n',
+    '.mise/locks/npm-x/1.0.0/package.json': '{ "dependencies": { "x": "1.0.0" } }\n', '.config/mise/config.toml': '[tools]\nnode = "22"\n', '.volta/x': 'x',
+  })
+  const committedWithCr = repository({ 'package.json': '{}', ...withCr })
   // Act / Assert
-  assertAllowed(repo)
   assertAllowed(elsewhere(repo))
-  write(repo.main, Object.fromEntries(Object.entries(harmless).map(([name, text]) => [name, text.replaceAll('\n', '\r\n')])))
   assertAllowed(repo)
+  write(repo.main, withCr)
+  assertAllowed(elsewhere(repo))
+  assertAllowed(elsewhere(committedWithCr))
 })
 
-test('check_DefaultBranchsChooserFileMayNameAnother_RefusedWithTheLine', () => {
-  // Arrange: each case is a commit of its own, checked in the checkout itself.
-  const repo = repository()
-  for (const [name, text, line] of /** @type {[string, string, number][]} */ ([
-    ['.tool-versions', 'python 3.12\nnodejs path:./evil\n', 2],
-    ['.nvmrc', './evil\n', 1],
-    ['.prototools', '[plugins]\nnode = "file://./x.toml"\n', 1],
-    ['.prototools', 'node = "22"\n[env]\nfile = ".env"\n', 2],
-    ['.corepack.env', 'COREPACK_HOME=./tools\n', 1],
-    ['mise.lock', 'url = "file:x"\n', 1],
-    ['.volta/x', 'x', 1],
-    ['mise.toml', '[tools]\nnode = "path:./evil"\n', 2],
-    ['mise.toml', '[tools]\nnode = { version = "22", postinstall = "./x.sh" }\n', 2],
-    ['mise.toml', '[tools]\nnode.postinstall = "setup"\n', 2],
-    ['mise.toml', '[env]\nNODE_OPTIONS = "--require ./x.cjs"\n', 1],
-    ['mise.toml', 'env.BASH_ENV = "x"\n', 1],
-    ['mise.toml', '[hooks]\nenter = "x"\n', 1],
-    ['mise.toml', '[settings]\nenv_file = "x"\n', 2],
-    ['mise.toml', '[settings.node]\ndefault_packages_file = "x"\n', 2],
-    ['mise.toml', '[settings]\nx = "./y"\n', 2],
-    ['mise.toml', '[tasks]\nx = "y"\n[env]\n_.path = "bin"\n', 3],
-    ['mise.toml', 'include = "x/y"\n', 1],
-  ])) {
-    write(repo.main, { [name]: text })
-    git(repo.main, 'add', '-A')
-    git(repo.main, 'commit', '-q', '-m', 'case')
-    // Act
-    const { status, stdout } = check({ ...elsewhere(repo), commit: 'HEAD' })
-    // Assert
-    assert.equal(status, PROBLEMS_FOUND, `${name}: ${text}`)
-    assert.ok(stdout.includes(`/main/${name} may choose which node or npm runs, and may name other files (line ${line})`), `${text}: ${stdout}`)
-    rmSync(join(repo.main, name))
+test('check_DefaultBranchsSettingsThatMayNameAFile_RefusedWithTheLine', () => {
+  // Arrange: the kind of file, its text, and the line that counts.
+  const cases = /** @type {[keyof typeof NAMES, string, number][]} */ ([
+    // A table in any spelling, wherever it is.
+    ['mise', '[env]\nX = "y"\n', 1],
+    ['mise', '["env"]\nX = "y"\n', 1],
+    ['mise', "['hooks']\nenter = 'x'\n", 1],
+    ['mise', '["\\u0065nv"]\nX = "y"\n', 1],
+    ['mise', '[ env ]\nX = "y"\n', 1],
+    ['mise', '[[hooks]]\nenter = "x"\n', 1],
+    ['mise', '[tasks.a]\nrun = "x"\n["env"]\n_.source = "./x"\n', 3],
+    ['mise', '[tasks.a]\nrun = "x"\n[env] # ]\n_.source = "./x"\n', 3],
+    ['mise', '[tasks.a]\nrun = "x"\n  ["a\\"#b"]\nx = "y"\n', 3],
+    ['mise', '[tasks.a]\nrun = "x"\n[hooks."enter"]\nx = "y"\n', 3],
+    ['mise', '[tasks.a]\nrun = "x"\n[tools."node"]\nversion = "path:./evil"\n', 4],
+    ['mise', '[tasks.a]\nrun = """\n[tools]\nnode = "path:evil"\n"""\n', 4],
+    ['mise', '[tasks.a]\nrun = "x"\n[env] # note\nX = "y"\n', 3],
+    ['mise', '[tasks.a]\nrun = "x"\r[env]\nX = "y"\n', 2],
+    ['mise', '[plugins]\nnode = "https://example.com/x"\n', 1],
+    ['mise', '[alias.node]\nx = "22"\n', 1],
+    ['mise', '[tools]\nnode = "22"\r[env]\n', 2],
+    ['mise', '\ufeff[env]\nX = "y"\n', 1],
+    // Above the first table.
+    ['mise', 'include = "shared.toml"\n', 1],
+    ['mise', 'include = ["shared.toml"]\n', 1],
+    ['mise', 'dotenv = "env.txt"\n', 1],
+    ['mise', 'env_file = "x"\n', 1],
+    ['mise', 'env = ["x"]\n', 1],
+    ['mise', 'env.BASH_ENV = "x"\n', 1],
+    ['mise', '"env".BASH_ENV = "x"\n', 1],
+    ['mise', 'env = { BASH_ENV = "x" }\n', 1],
+    ['mise', 'hooks.enter = "x"\n', 1],
+    // A version that is a path.
+    ['mise', '[tools]\nnode = "path:evil"\n', 2],
+    ['mise', "[tools]\nnode = 'path:./evil'\n", 2],
+    ['mise', '[tools]\nnode = "\\u0070ath:evil"\n', 2],
+    ['mise', '[tools]\nnode = "~/evil"\n', 2],
+    ['mise', '[tools]\nnode = "/abs/evil"\n', 2],
+    ['mise', '[tools]\nnode = "C:/evil"\n', 2],
+    ['mise', '[tools]\nnode = "x/../../evil"\n', 2],
+    ['mise', '[tools]\nnode = "{{env.X}}"\n', 2],
+    ['mise', '[tools]\npython = "3"\nnode = [\n  "22",\n  "path:evil",\n]\n', 3],
+    ['mise', '[tools]\nnode = [\n  "22"\n[env]\nX = "y"\n]\n', 2],
+    ['mise', '[tools]\nnode = [["path:evil"]]\n', 2],
+    ['mise', '[tools]\nnode = """\n22"""\n', 2],
+    ['mise', 'tools.node = "path:evil"\n', 1],
+    ['mise', 'tools = { node = "path:evil" }\n', 1],
+    // What else a tool can have.
+    ['mise', '[tools]\nnode = { version = "22", postinstall = "setup" }\n', 2],
+    ['mise', '[tools]\nnode = { path = "evil" }\n', 2],
+    ['mise', '[tools]\nnode = { version = "22", install_env = { X = "y" } }\n', 2],
+    ['mise', '[tools]\nnode.postinstall = "setup"\n', 2],
+    ['mise', '[tools.node.version]\npath = "evil"\n', 2],
+    ['mise', '[tools.node]\npostinstall = "setup"\n', 2],
+    ['mise', '[tools]\n"vfox:./evil" = "1"\n', 2],
+    ['mise', '[tools]\n"asdf:https://example.com/x" = "1"\n', 2],
+    // Settings: only those on the list, with a plain value.
+    ['mise', '[settings]\nenv_file = "x"\n', 2],
+    ['mise', '[settings]\n"env_\\u0066ile" = "x"\n', 2],
+    ['mise', '[settings]\nexperimental = true\naqua.registries = ["registry.yaml"]\n', 3],
+    ['mise', '[settings.aqua]\nregistries = ["registry.yaml"]\n', 2],
+    ['mise', '[settings.node]\napply_patches = "my.patch"\n', 2],
+    ['mise', '[settings.python]\nuv_venv_auto = true\n', 2],
+    ['mise', '[settings]\nnpm.package_manager = "bun"\n', 2],
+    ['mise', '[settings]\nexperimental = "./x"\n', 2],
+    ['mise', 'settings = { env_file = "x" }\n', 1],
+    ['mise', '[settings]\nexperimental\n', 2],
+    ['miserc', 'ceiling_paths = ["x"]\n', 1],
+    ['proto', '[plugins]\nnode = "file://./x.toml"\n', 1],
+    ['proto', '["plugins"]\nnode = "evil.toml"\n', 1],
+    ['proto', 'node = "22"\n[env]\nfile = "x"\n', 2],
+    ['proto', 'env.file = "evil"\n', 1],
+    ['proto', '["env"]\nfile = "evil.env"\n', 1],
+    ['proto', '[settings.http]\nroot-cert = "corp.pem"\n', 2],
+    ['proto', '[tools.node.env]\nfile = "x"\n', 2],
+    ['proto', 'node = "path:evil"\n', 1],
+    ['lock', 'version = "22"\nurl = "file:x"\n', 2],
+    ['lock', 'version = "path:./evil"\n', 1],
+    ['lock', 'url = "\\u0066ile:///x"\n', 1],
+    ['lock', 'version = "\\u0070ath:x"\n', 1],
+    ['lock', 'url = "./x.tgz"\n', 1],
+    ['lock', 'x = "FILE:y"\n', 1],
+    ['protolock', 'version = "path:evil"\n', 1],
+  ])
+  const files = Object.fromEntries(cases.map(([kind, text], i) => [NAMES[kind](i), text]))
+  const repo = repository({ 'package.json': '{}', ...files, '.mise/config.toml': '[env]\n', '.mise/conf.d/mise/tasks/x.toml': '[env]\n', '.mise/locks/x/package.json': '{ "x": "file:../y" }\n' })
+  // Act
+  const { status, stdout } = check(elsewhere(repo))
+  // Assert
+  assert.equal(status, PROBLEMS_FOUND)
+  const lines = stdout.trim().split('\n')
+  const refused = (/** @type {string} */ name, /** @type {number} */ line) => lines.includes(`${name} may choose which node or npm runs, and may name other files (line ${line} isn't a plain version or a known setting), which aren't compared with the default branch's`)
+  for (const [i, [kind, text, line]] of cases.entries()) {
+    const name = NAMES[kind](i)
+    assert.ok(refused(name, line), `${text}: ${lines.find(x => x.startsWith(`${name} `)) ?? 'allowed'}`)
   }
+  const first = 1
+  assert.ok(refused('.mise/config.toml', first))
+  assert.ok(refused('.mise/conf.d/mise/tasks/x.toml', first))
+  assert.ok(refused('.mise/locks/x/package.json', first))
+})
+
+test('check_FilesOfOneName_RefusedWithTheLineOrAllowed', () => {
+  // Arrange: a tool reads one file of this name in a folder, so each case has a folder of its own,
+  // inside the one before, with the checkout in the last. The line is 0 for a file that is allowed.
+  const cases = /** @type {[string, string, number][]} */ ([
+    ['.tool-versions', '# as in the Dockerfile\nnodejs 22.13.0 lts/iron # path:x\n\npython ref:v3.12\ngo:github.com/a/b 1.2\n', 0],
+    ['.tool-versions', 'python 3.12\nnodejs path:./evil\n', 2],
+    ['.tool-versions', 'nodejs 22 path:evil\n', 1],
+    ['.tool-versions', './evil 22\n', 1],
+    ['.nvmrc', 'lts/*\n', 0],
+    ['.nvmrc', './evil\n', 1],
+    ['.nvmrc', '22#./evil\n', 1],
+    ['.node-version', 'v22.13.0', 0],
+    ['.node-version', '22\n~/evil\n', 2],
+    ['.corepack.env', '# file\nCOREPACK_ENABLE_STRICT=0\nCOREPACK_NPM_REGISTRY=https://registry.example/path\nCOREPACK_INTEGRITY_KEYS=0\nOTHER=./x\n', 0],
+    ['.corepack.env', 'COREPACK_HOME=./tools\n', 1],
+    ['.corepack.env', 'COREPACK_ENABLE_STRICT=0 COREPACK_ROOT=x\n', 1],
+    ['.corepack.env', 'COREPACK_NPM_REGISTRY_FILE=x\n', 1],
+  ])
+  const folderOf = (/** @type {number} */ i) => `${'d/'.repeat(i + 1)}`
+  const repo = repository({ 'package.json': '{}', ...Object.fromEntries(cases.map(([name, text], i) => [`${folderOf(i)}${name}`, text])) })
+  const deepest = join(repo.main, folderOf(cases.length), 'w')
+  git(repo.main, 'worktree', 'add', '-q', '--detach', deepest)
+  // Act
+  const { stdout } = check({ worktree: deepest, commit: repo.commit })
+  // Assert
+  for (const [i, [name, text, line]] of cases.entries()) {
+    const found = stdout.split('\n').find(x => x.includes(`/main/${folderOf(i)}${name} `))
+    assert.equal(/\(line (\d+) isn't/.exec(found ?? '(line 0 isn\'t')?.[1], String(line), `${text}: ${found}`)
+  }
+})
+
+test('check_CloneInAFolderCalledMiseTasks_StillRead', () => {
+  // Arrange: only a folder of the repository's own holds mise's tasks.
+  const repo = repository({ 'package.json': '{}', 'mise.toml': '[env]\nX = "y"\n' }, 'mise/tasks/app')
+  // Act / Assert
+  assertRefused(elsewhere(repo), /^mise\.toml may choose/m)
+  assertRefused(repo, /mise\/tasks\/app\/mise\.toml may choose/)
+})
+
+test('check_BareRepositoryWithWorktreesBesideIt_FilesThereAreTheUsersOwn', () => {
+  // Arrange
+  const repo = repository()
+  const project = join(repo.outer, 'project')
+  mkdirSync(project)
+  git(repo.outer, 'clone', '-q', '--bare', repo.main, join(project, '.bare'))
+  write(project, { '.git': 'gitdir: ./.bare\n', 'mise.toml': '[env]\nX = "y"\n' })
+  const worktree = join(project, 'feature')
+  git(project, 'worktree', 'add', '-q', '--detach', worktree)
+  // Act / Assert
+  assertAllowed({ worktree, commit: repo.commit })
+})
+
+test('check_MainCheckoutMarkedAsBareByMistake_StillChecked', () => {
+  // Arrange
+  const repo = repository()
+  write(repo.main, { '.nvmrc': '22' })
+  git(repo.main, 'config', 'core.bare', 'true')
+  // Act / Assert
+  assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
+})
+
+test('check_FolderOnTheDefaultBranchWhereAFileIs_Refused', () => {
+  // Arrange
+  const repo = repository({ 'package.json': '{}', '.nvmrc/x': '22' })
+  rmSync(join(repo.main, '.nvmrc'), { recursive: true })
+  write(repo.main, { '.nvmrc': '22' })
+  // Act / Assert
+  assertRefused(repo, /main\/\.nvmrc isn't the default branch's/)
+})
+
+test('check_LinkOnTheDefaultBranchWhereAFileIs_Refused', () => {
+  // Arrange: git keeps a link as a blob that holds its target, here the same text as the file.
+  const repo = repository()
+  write(repo.main, { '.nvmrc': '22' })
+  git(repo.main, 'update-index', '--add', '--cacheinfo', `120000,${git(repo.main, 'hash-object', '-w', '.nvmrc')},.nvmrc`)
+  git(repo.main, 'commit', '-q', '-m', 'link')
+  // Act / Assert
+  assertRefused({ ...elsewhere(repo), commit: 'HEAD' }, /^\.nvmrc isn't the default branch's/m)
+})
+
+test('check_DotConfigIsAFileWhereTheDefaultBranchHasSettings_Refused', () => {
+  // Arrange
+  const repo = repository({ 'package.json': '{}', '.config/mise.toml': '' })
+  rmSync(join(repo.main, '.config'), { recursive: true })
+  write(repo.main, { '.config': 'x' })
+  // Act / Assert
+  assertRefused(elsewhere(repo), /^\.config\/mise\.toml is on the default branch, and not here/m)
+})
+
+test('check_GitsReasonNamesAHostileFolder_PrintedWithoutBackticks', () => {
+  // Arrange
+  const repo = repository({ 'package.json': '{}' }, 'a`b/main')
+  write(join(repo.outer, 'a`b'), { '.git': 'gitdir: nowhere' })
+  // Act
+  const { status, stdout } = check(repo)
+  // Assert
+  assert.equal(status, PROBLEMS_FOUND)
+  assert.match(stdout, /git can't read/)
+  assert.doesNotMatch(stdout, /`/)
+})
+
+test('check_GitFailsPartWay_KeepsWhatWasFound', () => {
+  // Arrange
+  const repo = repository()
+  writeFileSync(join(repo.main, '.git/index'), 'damaged')
+  // Act
+  const without = check(repo)
+  write(repo.worktree, { '.nvmrc': '22' })
+  const withProblem = check(repo)
+  // Assert
+  assert.equal(without.status, COULD_NOT_CHECK)
+  assert.equal(without.stdout, '')
+  assert.match(without.stderr, /^check-above: git ls-files failed: /)
+  assert.equal(withProblem.status, PROBLEMS_FOUND)
+  assert.match(withProblem.stdout, /^the check stopped before its end, .*git ls-files failed: .*\n\.nvmrc isn't the default branch's/)
+})
+
+test('check_PackageJsonInAFolderBetweenNamesNpm_Refused', () => {
+  // Arrange
+  const repo = repository()
+  write(repo.main, { '.claude/package.json': '{ "packageManager": "npm@9.1.2" }' })
+  // Act / Assert
+  assertRefused(repo, /^above this checkout: .*main\/\.claude\/package\.json has packageManager/m)
 })
 
 test('check_DefaultBranchsFileBetweenNamesAnother_Refused', () => {
   // Arrange: the checkout's own copy isn't read as a setting there, so only the one above counts.
   const repo = repository({ 'package.json': '{}', '.claude/mise.toml': '[env]\nX = "y"\n' })
   // Act
-  const { status, stdout } = check({ ...repo, options: ['--not-at-commit'] })
+  const { status, stdout } = check({ ...repo, options: [] })
   // Assert
   const lines = 1
   assert.equal(status, PROBLEMS_FOUND)
@@ -490,14 +715,20 @@ test('check_DefaultBranchsFileBetweenNamesAnother_Refused', () => {
 
 test('check_NotAtCommit_OwnFilesMissingOrNamingOthersRefused', () => {
   // Arrange
-  const missing = repository({ 'package.json': '{}', '.nvmrc': '22\n', '.config/mise/config.toml': '[tools]\n' })
+  const missing = repository({ 'package.json': '{}', '.nvmrc': '22\n', '.config/mise/config.toml': '[tools]\n', '.mise/x.toml': '', 'mise.a `b`.toml': '', '.config/other.toml': '' })
+  rmSync(join(missing.main, '.mise/x.toml'))
+  rmSync(join(missing.main, 'mise.a `b`.toml'))
+  rmSync(join(missing.main, '.config/other.toml'))
   rmSync(join(missing.main, '.nvmrc'))
   rmSync(join(missing.main, '.config/mise/config.toml'))
   const volta = repository({ 'package.json': '{ "volta": { "extends": "./x.json" } }' })
   // Act / Assert
   assertRefused(elsewhere(missing), /^\.nvmrc is on the default branch, and not here/m)
   assertRefused(elsewhere(missing), /^\.config\/mise\/config\.toml is on the default branch, and not here/m)
-  assertRefused(elsewhere(volta), /package\.json has volta\.extends/)
+  assertRefused(elsewhere(missing), /^\.mise\/x\.toml is on the default branch, and not here/m)
+  assertRefused(elsewhere(missing), /^mise\.a\?\?b\?\.toml is on the default branch, and not here/m)
+  assert.doesNotMatch(check(elsewhere(missing)).stdout, /other\.toml/)
+  assertRefused(elsewhere(volta), /^package\.json may choose .*volta\.extends/m)
   assertAllowed({ worktree: volta.main, commit: volta.commit })
 })
 
@@ -506,7 +737,7 @@ test('check_OwnPackageJsonIsAFolder_Refused', () => {
   const repo = repository({})
   mkdirSync(join(repo.worktree, 'package.json'))
   // Act / Assert
-  assertRefused(repo, /worktrees\/w\/package\.json can't be read/)
+  assertRefused(repo, /^package\.json can't be read/m)
 })
 
 test('check_DotConfigAboveIsALink_WhatItHoldsRefused', () => {
@@ -528,9 +759,9 @@ test('check_AnotherRepositoryBetween_ItsFilesCountAsAbove', () => {
 })
 
 test('check_SddsCopy_IsTheSameFile', t => {
-  // Arrange
+  // Arrange: in this repository a copy that is missing, or has moved, fails.
   const copy = join(dirname(SCRIPT), '../../sdd/scripts/check-above.mjs')
-  if (!existsSync(copy)) {
+  if (!existsSync(copy) && !existsSync(join(dirname(SCRIPT), '../../../.claude-plugin/marketplace.json'))) {
     t.skip('the sdd plugin is not here')
     return
   }
@@ -545,9 +776,13 @@ test('check_BadArguments_CouldNotCheck', () => {
   // Act
   const none = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' })
   const noSuchCommit = check({ worktree: repo.worktree, commit: 'no-such-commit' })
-  const badOption = check({ ...repo, options: ['--at-commit'] })
+  const badOption = check({ ...repo, options: ['--not-at-commit'] })
   // Assert
   assert.equal(none.status, COULD_NOT_CHECK)
   assert.equal(noSuchCommit.status, COULD_NOT_CHECK)
   assert.equal(badOption.status, COULD_NOT_CHECK)
+  assert.match(none.stderr, /usage: /)
+  assert.match(noSuchCommit.stderr, /no-such-commit/)
+  assert.match(badOption.stderr, /usage: /)
+  assert.equal(none.stdout + noSuchCommit.stdout + badOption.stdout, '')
 })

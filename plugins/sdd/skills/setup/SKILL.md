@@ -34,8 +34,16 @@ that all of it is the default branch's, which was reviewed when it merged.
      until then, read the generated skill's own file in `.claude/skills/openspec-*/`.
    - `sdd-setup: left-to-person`: nothing ran. Tell the user what the `- ` lines say, and what
      settles each:
-     - `mise.local.toml` or another file git ignores that chooses node or npm: it is probably the
-       user's own. They decide whether to move it away, or run `bash scripts/sdd/setup.sh`;
+     - a line that starts with `above this checkout`: npm and node would use that file or folder too,
+       and it isn't this branch's. If a branch other than the default one is checked out there, or
+       it is behind, the user checks out the up-to-date default branch; they move away a file of
+       their own that git ignores; or they use a worktree outside that folder, which settles all of
+       these. Then run step 2 again. What is still named is the default branch's own, such as its
+       `workspaces` or an `[env]` in its `mise.toml`: the user reads it, and what it names in that
+       folder, and then decides, as for the lines below. Don't run `scripts/sdd/setup.sh` before that;
+     - `mise.local.toml` or another file of this checkout that git ignores and that chooses node or
+       npm: it is probably the user's own. They decide whether to move it away, or run
+       `bash scripts/sdd/setup.sh`;
      - a file that differs from the default branch's, or isn't on it: if the branch is only behind,
        merging the default branch in may settle it; offer that. Otherwise the user reads those
        files, and then runs `bash scripts/sdd/setup.sh` or asks you to;
@@ -44,15 +52,14 @@ that all of it is the default branch's, which was reviewed when it merged.
        the file is the default branch's apart from its line endings. When it says the repository
        needs a rule in `.gitattributes`, that goes to the default branch;
      - the default branch has no `scripts/sdd/setup.sh`: the owner re-runs `/sdd:init` there;
-     - anything in a folder above (`workspaces`, a `package.json` or another file that chooses node or
-       npm, a committed `node_modules`): it is what the main checkout has checked out, not this branch.
-       Checking out the default branch there, or a worktree outside that folder, settles it. Don't run
-       `scripts/sdd/setup.sh` here before that: npm and node would use those files, too;
-     - a file that "may name other files", at the line it gives: it is the default branch's, so merging
-       can't help. The user reads that line and what it names, and then decides. To settle it for
-       good, the default branch keeps only versions in that file;
+     - a file that "may name other files", at the line or the setting it gives: the file is the default
+       branch's, so merging can't help. The line isn't necessarily wrong: only plain versions and a
+       short list of settings are known to be harmless. The user reads it and what it names, and
+       then decides. To settle it for good, the default branch keeps only versions there;
      - a repository above that git can't read: git's reason is in the line. A folder owned by somebody
-       else, or a leftover `.git`, is the user's to fix;
+       else, or a leftover `.git`, is the user's to fix, or they use a worktree outside that folder;
+     - "there may be more than this": the check failed after it had found something, so the list may
+       be incomplete. The reason is in that line. Settle that, and run step 2 again;
      - a submodule, or workspaces, a lock file or an `.npmrc` of the default branch itself: merging
        can't help. The user decides, once they have read the files.
    - `sdd-setup: incomplete`: setup ran, and something is missing; report its `sdd: warning:` and

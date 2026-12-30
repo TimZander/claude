@@ -256,11 +256,11 @@ run_sdd_setup() {
     fi
     # From /, where no version manager's file of the checkout can choose the node this runs on.
     # Checked once: a branch switched above while npm ci runs isn't seen.
-    above="$(cd / && node "$here/check-above.mjs" "$root" "$tip" </dev/null)" || rc=$?
+    above="$(cd / && node "$here/check-above.mjs" "$root" "$tip" --at-commit </dev/null)" || rc=$?
     again="\`start-work.sh --sdd-setup\` checks again; running \`bash $script\` yourself doesn't check, so do that only when you trust those files."
     if [ "$rc" -eq "$PROBLEMS_ABOVE" ]; then
         above="$(printf '%s\n' "$above" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')"
-        printf 'sdd: note: setup is left to you, because files outside this branch could change what it runs: %s. Read them, then restore or remove them, or start in the main checkout itself with --no-worktree. %s\n' "$above" "$again" | printable
+        printf 'sdd: note: setup is left to you, because files outside this branch could change what it runs: %s. In a checkout above, check out the up-to-date default branch, and move away files of your own that git ignores, or use a worktree outside that folder. What is named after that is for you to read and decide on. %s\n' "$above" "$again" | printable
         return
     fi
     if [ "$rc" -ne 0 ] || [ "$above" != "ok" ]; then

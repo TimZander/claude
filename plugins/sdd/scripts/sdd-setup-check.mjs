@@ -26,7 +26,8 @@
 // installs afresh.
 //
 // With no problem it prints `same` and exits 0. Else it prints a `- ` line for each and exits 20,
-// or, if it couldn't check, one with the reason and exits 3. Node itself exits 1 when it breaks off.
+// or, if it couldn't check, one with the reason and exits 3; when it had found problems by then, that
+// one comes first, and it exits 20. Node itself exits 1 when it breaks off.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
@@ -43,6 +44,7 @@ const SETUP = `${SCRIPTS}/setup.sh`
 const MAX_FILE_BYTES = 16 * 1024 * 1024
 const MAX_GIT_BYTES = 256 * 1024 * 1024
 const MAX_GIT_MS = 120_000
+const MAX_ABOVE_MS = 300_000
 const MAX_SHOWN = 10
 const PROBLEMS_FOUND = 20
 const COULD_NOT_CHECK = 3
@@ -61,7 +63,6 @@ const problems = []
 
 /** A name from the checkout, safe in a line of output. @param {string} name */
 const shown = name => name.replace(/[^\x20-\x7e]/g, '?').replaceAll('`', '?')
-
 
 /** @param {string[]} args */
 function git(args) {
@@ -189,8 +190,8 @@ function checkTree() {
  */
 function checkAbove() {
   // From this process's own folder, the plugin's: Windows looks for git in the current one first.
-  const { status, stdout, stderr, error } = spawnSync(process.execPath, [fileURLToPath(new URL('check-above.mjs', import.meta.url)), resolve(root), commit, '--not-at-commit'], {
-    env: cleanEnv(), encoding: 'utf8', maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'pipe'],
+  const { status, stdout, stderr, error } = spawnSync(process.execPath, [fileURLToPath(new URL('check-above.mjs', import.meta.url)), resolve(root), commit], {
+    env: cleanEnv(), encoding: 'utf8', maxBuffer: MAX_GIT_BYTES, timeout: MAX_ABOVE_MS, stdio: ['ignore', 'pipe', 'pipe'],
   })
   if (status === PROBLEMS_FOUND) {
     problems.push(...stdout.trim().split('\n'))
@@ -261,7 +262,7 @@ try {
     checkLocks()
   }
 } catch (error) {
-  const failure = `the check of this checkout's install files failed: ${shown(String(error instanceof Error ? error.message : error))}`
+  const failure = `${problems.length === 0 ? '' : 'there may be more than this, since '}the check of this checkout's install files failed: ${shown(String(error instanceof Error ? error.message : error))}`
   if (problems.length === 0) {
     console.log(`- ${failure}`)
     process.exit(COULD_NOT_CHECK)

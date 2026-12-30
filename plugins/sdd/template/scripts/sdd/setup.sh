@@ -7,7 +7,8 @@
 # /sdd:setup only when the files that decide what it runs are the default branch's. It is not a
 # hook: nothing runs it at session start. In a worktree inside another checkout, npm, corepack and
 # version managers also read files in the folders above (package.json, .tool-versions, mise.toml and
-# so on), and that checkout can have any branch: before running it by hand, check out one you trust there.
+# so on), and that checkout can have any branch: before running it by
+# hand, check out the up-to-date default branch there, or use a worktree outside that folder.
 #
 #   bash scripts/sdd/setup.sh [<repo-dir>]
 #
