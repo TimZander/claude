@@ -435,6 +435,45 @@ grep -qxF '.claude/skills/openspec-*/' "$rn/.gitignore" || { cat "$rn/.gitignore
 grep -qxF '.claude/commands/opsx/' "$rn/.gitignore" && { cat "$rn/.gitignore"; fail "a path .claude/** ignores got a line anyway"; }
 pass "init adds only .gitignore lines the repository's own rules don't already cover"
 
+# .gitattributes: Unix line endings for the shell scripts, which Git for Windows would otherwise
+# check out with Windows ones. Only where the repository's own rules don't already give them.
+ra="$(fresh_repo)"
+printf '*.png binary' > "$ra/.gitattributes"
+bash "$INIT" --repo "$ra" --no-install >/dev/null
+bash "$INIT" --repo "$ra" --no-install >/dev/null
+[ "$(cat "$ra/.gitattributes")" = "$(printf '*.png binary\nscripts/sdd/*.sh text eol=lf')" ] || { cat "$ra/.gitattributes"; fail "init didn't add one line-ending rule on a line of its own"; }
+rb="$(fresh_repo)"
+printf '*.sh text eol=lf\n' > "$rb/.gitattributes"
+bash "$INIT" --repo "$rb" --no-install >/dev/null
+[ "$(cat "$rb/.gitattributes")" = '*.sh text eol=lf' ] || { cat "$rb/.gitattributes"; fail "init added a line-ending rule the repository already has"; }
+# Personal attributes don't count: other clones don't have them.
+rp="$(fresh_repo)"
+printf '*.sh text eol=lf\n' > "$TMP_ROOT/personal-attributes"
+git -C "$rp" config core.attributesFile "$TMP_ROOT/personal-attributes"
+mkdir -p "$rp/.git/info"
+cp "$TMP_ROOT/personal-attributes" "$rp/.git/info/attributes"
+bash "$INIT" --repo "$rp" --no-install >/dev/null
+grep -qxF 'scripts/sdd/*.sh text eol=lf' "$rp/.gitattributes" || fail "personal attributes counted as the repository's"
+rt="$(fresh_repo)"
+printf '* -text\n' > "$rt/.gitattributes"
+bash "$INIT" --repo "$rt" --no-install >/dev/null
+[ "$(cat "$rt/.gitattributes")" = '* -text' ] || fail "init added a line-ending rule where git changes no line endings"
+# A rule further down the tree wins, so ours does nothing: say so.
+rd="$(fresh_repo)"
+mkdir -p "$rd/scripts/sdd" && printf '*.sh text eol=crlf\n' > "$rd/scripts/sdd/.gitattributes"
+out="$(bash "$INIT" --repo "$rd" --no-install)"
+printf '%s\n' "$out" | grep -q 'warning: .*Windows line endings' || { echo "$out"; fail "a rule that overrides ours isn't reported"; }
+if ! on_windows; then
+    # Git ignores a .gitattributes that is a link, and what it points to isn't the repository's.
+    rl="$(fresh_repo)"
+    echo '# shared' > "$TMP_ROOT/shared-attributes"
+    ln -s "$TMP_ROOT/shared-attributes" "$rl/.gitattributes"
+    out="$(bash "$INIT" --repo "$rl" --no-install 2>/dev/null)"
+    [ "$(cat "$TMP_ROOT/shared-attributes")" = '# shared' ] || fail "init wrote through a linked .gitattributes"
+    printf '%s\n' "$out" | grep -q 'warning: \.gitattributes is a link' || { echo "$out"; fail "a linked .gitattributes isn't reported"; }
+fi
+pass "init gives scripts/sdd/*.sh Unix line endings, unless the repository's rules already do"
+
 # The GitHub-only scripts are not installed on Azure DevOps, and an earlier sdd's copy is
 # removed; a repository's own file of that name is kept. An sdd-installed session-start.sh is
 # removed (renamed setup.sh).

@@ -56,7 +56,7 @@ The installer script does the work; you run it, then report.
    - `removed hooks.SessionStart (scripts/sdd/session-start.sh)`: not a warning, but name it: the
      hook sdd added before 0.5.0 ran the checkout's own script (an `npm ci` and OpenSpec) at
      every session start, including in checkouts of unreviewed branches. The plugin's own hook
-     only reports now, so installing is a person's decision (below).
+     only reports now; `/sdd:setup` or a person installs (below).
    - `updated scripts.…` in `package.json`: not a warning, but name it, since it changed a value
      already in the repository, and only one sdd wrote itself: `openspec` and `spec:validate` from
      before 0.4.7 now run through `scripts/sdd/bash.mjs`, so they work from cmd.exe on Windows,
@@ -78,8 +78,9 @@ The installer script does the work; you run it, then report.
 5. List the next steps that apply:
    - commit the changes on a branch and open a PR (this is a code-free change);
    - restart Claude Code here so the `/opsx:*` commands `/sdd:init` generated load;
-   - in every other checkout of the repository, installing the pinned OpenSpec CLI is a person's
-     decision, once they have read the branch's `package.json`, `package-lock.json`,
+   - in every other checkout of the repository, `/sdd:setup` installs the pinned OpenSpec CLI, when
+     the files that decide what runs are the default branch's (so only once this PR has merged).
+     Otherwise installing is a person's decision, once they have read the branch's `package.json`, `package-lock.json`,
      `scripts/sdd/` and any `.npmrc`: `npm ci --ignore-scripts --include=dev`, then
      `node scripts/sdd/setup-agent-skills.mjs`. Nothing installs at session start;
    - `openspec/specs/` is empty: describe the first capability with `/opsx:propose`;

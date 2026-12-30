@@ -76,7 +76,19 @@ for f in "$P/template/scripts/sdd/openspec.sh" "$P/template/scripts/sdd/check-sp
     "$P/template/scripts/sdd/sdd-specs.mjs" "$P/template/scripts/sdd/sdd-azure-pr.mjs" "$P/template/scripts/sdd/setup.sh" "$P/hooks/session-report.sh"; do
     grep -qF -- 'npm ci --ignore-scripts --include=dev' "$f" || fail "${f##*/} doesn't give the install step"
 done
-grep -qF -- 'Installing is a person'"'"'s decision.' "$P/template/.claude/sdd-workflow.md" || fail "sdd-workflow.md lost the install rule"
+for t in "**Installing is a person's decision, unless \`/sdd:setup\` makes it.**" 'Never install any other way on' 'When it says `left-to-person`, once a person'; do
+    tr '\r\n' '  ' < "$P/template/.claude/sdd-workflow.md" | sed 's/  */ /g' | grep -qF -- "$t" || fail "sdd-workflow.md lost the install rule: $t"
+done
+# Each answer sdd-setup.sh gives is explained in the skill, and every error about a missing OpenSpec
+# names the command.
+for t in ready left-to-person incomplete failed; do
+    grep -qF "sdd-setup: $t" "$P/scripts/sdd-setup.sh" && grep -qF -- "- \`sdd-setup: $t\`" "$P/skills/setup/SKILL.md" || fail "/sdd:setup and its script disagree on '$t'"
+done
+grep -qF 'scripts/sdd-setup.sh"' "$P/skills/setup/SKILL.md" || fail "/sdd:setup doesn't run its script"
+bad="$(grep -rnE "OpenSpec is not installed( in [^.]*)?\. " "$P/template" | grep -v 'Run /sdd:setup' || true)"
+[ -z "$bad" ] || { echo "$bad"; fail "an error about a missing OpenSpec doesn't name /sdd:setup"; }
+grep -qF '`/sdd:setup` installs the pinned OpenSpec CLI, when' "$P/commands/init.md" || fail "/sdd:init's next steps don't name /sdd:setup"
+grep -qF -- 'Never get past `left-to-person` by yourself' "$P/skills/setup/SKILL.md" || fail "/sdd:setup lost its limit"
 pass "no remedy tells the agent to run a plain npm install or npm ci, or to install itself"
 
 # Every git call given a revision from a variable ends git's options before it, so a value that
@@ -92,7 +104,7 @@ eoo_scan() {
     fi
     if [ ${#mjs[@]} -gt 0 ]; then
         grep -nE "(git|runGit)\([^)]*'(rev-parse|diff|ls-tree|cat-file|show|merge-base)'|'worktree', 'add'" "${mjs[@]}" \
-            | grep -vE -- "--end-of-options|--show-toplevel|--git-path|--no-index" || true
+            | grep -vE -- "--end-of-options|--show-toplevel|--git-path|--git-common-dir|--no-index" || true
     fi
     # Without --verify, rev-parse prints --end-of-options back as a line of its output.
     grep -nE "rev-parse.*--end-of-options|'rev-parse'.*'--end-of-options'" "$@" | grep -v -- '--verify' || true

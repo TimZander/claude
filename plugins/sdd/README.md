@@ -32,14 +32,41 @@ and running `/sdd:init` later removes it again.
 
 ### Installing the pinned OpenSpec CLI
 
-Installing is a person's decision, in each checkout: a person runs the two commands below, or
-asks a session to, once they have read the branch's `package.json`, `package-lock.json`, `scripts/sdd/`
-and any `.npmrc` (npm obeys a project `.npmrc`: its registry, its `git`, its `script-shell`).
-The one exception is `/sdd:archive-pr`, which installs by itself in a clean checkout of the
-default branch's tip, from that tip's lock, reviewed when it merged. A session never installs
-on its own initiative, and nothing installs at session start, because a session can start in a
-checkout of a branch nobody has reviewed yet (a PR worktree for a review, say), and anything run
-from it would run that branch's code with your credentials.
+Every checkout needs its own install, each new git worktree included. `/sdd:setup` does it, and a
+session may run that without asking, because it goes ahead only when what it would run is the
+default branch's, reviewed when it merged:
+
+- it fetches the default branch from origin, then compares `package.json`, the lock files
+  (`yarn.lock` too, which npm reads), `.npmrc`, everything in `scripts/sdd/`, and the files that tell
+  a version manager which node to run (`.tool-versions`, `mise.toml`) or corepack where to get npm
+  (`.corepack.env`), as they are on disk
+  (uncommitted, untracked and ignored files included), with that branch's;
+- it refuses a branch with `node_modules` committed, a symlink or submodule that isn't the same on
+  the default branch, committed files where OpenSpec's skills and commands are generated, a lock
+  file that installs a folder or file of the repository or an `.npmrc` that names one, npm
+  workspaces, here or in a folder above (npm would use that folder's lock file), and a checkout that
+  is a submodule;
+- it always installs afresh, since a branch checked out earlier may have written into
+  `node_modules`. That replaces the whole folder: what `npm rebuild` or `npm link` added is gone;
+- `openspec init`, which it runs, gets an empty Codex folder, since it can delete prompts from
+  yours;
+- the comparison is the plugin's own script, never the checkout's, and when anything differs
+  nothing from the checkout runs.
+
+It trusts origin: in a clone of somebody else's fork, the default branch is only their word, so read
+it first. The output names the origin.
+
+How many commits the branch has, and what else they change, doesn't matter. A branch cut before the
+default branch changed one of those files is refused until the default branch is merged into it.
+
+When `/sdd:setup` says `left-to-person`, installing is a person's decision: a person runs the two
+commands below, or asks a session to, once they have read the branch's `package.json`,
+`package-lock.json`, `scripts/sdd/` and any `.npmrc` (npm obeys a project `.npmrc`: its registry,
+its `git`, its `script-shell`). `/sdd:archive-pr` and `/start-work` also install by themselves, each
+in a clean checkout of the default branch's tip, from that tip's lock. A session never installs any
+other way on its own initiative, and nothing installs at session start, because a session can start in a checkout of a
+branch nobody has reviewed yet (a PR worktree for a review, say), and anything run from it would
+run that branch's code with your credentials.
 
 ```
 npm ci --ignore-scripts --include=dev
@@ -107,8 +134,9 @@ problems show as `WARNING` lines in `/root/setup-script.log`. The default "Trust
 allows the access it needs. It doesn't install a repository's npm packages (its result is cached
 for the whole environment), and nothing else does at session start, so a cloud session in a
 spec-driven repository starts without OpenSpec: the sdd scripts that need it fail, and
-`/opsx:*` is missing. Once you have read the branch, ask the session to run the
-[install step](#installing-the-pinned-openspec-cli); it never does so on its own initiative.
+`/opsx:*` is missing. The session runs `/sdd:setup` when the work needs it; when that leaves it to
+you, read the branch, then ask the session to run the
+[install step](#installing-the-pinned-openspec-cli).
 Commands generated mid-session (`/opsx:*`) appear only in a new session.
 
 ## Decisions and learning mode
@@ -133,9 +161,10 @@ or ask for it on a single change.
 | `/sdd:spec-review <change>` | After proposing, before any code | Fresh-agent, read-only review of the change's meaning: contradictions, dangling references, untestable or ambiguous requirements, coverage, scope, undecided requirements, and three questions the code would otherwise answer by accident (existing requirements that see the new state, cost on the target device, waits that never answer) |
 | `/sdd:conformance-review <change>` | After `/opsx:apply`, before the PR | Fresh-agent review of the code against the spec: every scenario tested, code does what the spec says and nothing unspecified, plus a mutation spot check on the 3 riskiest scenarios. At most 15 findings, each routed to spec, test or code |
 | `/sdd:spec-fix <change>` | On any finding, UAT remark or bug | Triage, then spec delta → check → commit, then failing test, then code |
+| `/sdd:setup` | When OpenSpec isn't installed in a checkout, such as a new worktree | Installs it and generates `/opsx:*`, by itself when the files that decide what runs are the default branch's; else says what differs and leaves it to a person |
 | `/sdd:archive-pr` | Before new work, when a change is still active | Archive-only PR, merged without code review once it is shown to be mechanical against the current tip, within the repository's branch protection: on GitHub, CI's `archive-mechanical: success` plus its own re-run; on Azure DevOps, its own re-run only (CI there is advisory), then a completion that names the verified commit, within the branch's policies, confirmed afterwards |
 
-`/sdd:archive-pr` and `/sdd:conformance-review` find the default branch with the plugin's
+`/sdd:archive-pr`, `/sdd:conformance-review` and `/sdd:setup` find the default branch with the plugin's
 `scripts/sdd-default-branch.sh`: what origin reports now (`git ls-remote --symref origin HEAD`);
 only when origin can't be asked or names no branch, the clone's `origin/HEAD`; else `main`. A
 name origin reports that isn't a plain branch name gives `main`. Its `source=` and `reason=`
@@ -164,7 +193,7 @@ session:
 | `scripts/sdd/sdd-verdict.sh` | plugin | GitHub only: reads a verdict from a CI log, for `/sdd:archive-pr`. Not installed on Azure DevOps |
 | `scripts/sdd/sdd-azure.mjs` | plugin | Azure DevOps: the remote's organization, project and repository, and `/sdd:archive-pr`'s decisions (can this PR be adopted, are its policies met, the pinned completion body). Inert on GitHub |
 | `scripts/sdd/sdd-azure-pr.sh`, `sdd-azure-pr.mjs` | plugin | Azure DevOps: `/sdd:archive-pr`'s `find`, `open` and `merge` (verify, then complete pinned and confirm), through `az`. Call the `.sh`: it only starts the `.mjs`, which does the work. Inert on GitHub |
-| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person (and `/start-work`, at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by SHA-256, recorded at install), and OpenSpec's skills generated on every run, then the state, a line each. A failed step's last lines are shown, quoted. Not a hook |
+| `scripts/sdd/setup.sh` | plugin | The [install step](#installing-the-pinned-openspec-cli) in one command, for a person, `/sdd:setup`, and `/start-work` (at the default branch's tip only): `npm ci --ignore-scripts --include=dev` unless `node_modules` holds this lock file's install (by SHA-256, recorded at install), and OpenSpec's skills generated on every run, then the state, a line each. A failed step's last lines are shown, quoted. Not a hook |
 | `scripts/sdd/bash.mjs` | plugin | Runs the bash script behind the `openspec` and `spec:validate` npm scripts: Git Bash on Windows (npm runs scripts with `cmd.exe` there, where a bare `bash` is missing or WSL's), `bash` elsewhere. `SDD_BASH` names another |
 | `scripts/sdd/setup-agent-skills.mjs` | plugin | The install step's second command: generates OpenSpec's skills from the pinned version, for the tools in the settings, with a private copy of your OpenSpec settings, which it never writes. Never an npm lifecycle script |
 | `.github/workflows/sdd-checks.yml` | plugin | GitHub: PR checks under `pull_request_target`: runs base-branch code, reads the PR as data (see below) |
@@ -382,6 +411,26 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.17
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `.claude/sdd-workflow.md`, `scripts/sdd/` and `.claude/sdd-version`. Until that PR has
+merged, `/sdd:setup` leaves its branch to a person, since `scripts/sdd/` differs there. Until a
+repository has the new workflow doc, its old rule (a person installs) holds, and `/sdd:setup` asks
+first. What changes:
+
+- **`/sdd:setup` sets a checkout up without asking, when that is safe.** Until now only
+  `/start-work` did, in a checkout exactly at the default branch's tip; a worktree made another way,
+  or with a commit of its own, had no OpenSpec until a person installed it. The new rule compares
+  the files that decide what runs, not the commit
+  ([above](#installing-the-pinned-openspec-cli)). Anything else is still a person's decision.
+- The session hook's line about a missing install, and the sdd scripts' errors about one, name
+  `/sdd:setup`. The hook still only reports.
+- **`/sdd:init` adds `scripts/sdd/*.sh text eol=lf` to `.gitattributes`** where the repository's own
+  rules don't already give those files Unix line endings. Without it, Git for Windows checks them
+  out with Windows ones, and `/sdd:setup` refuses them. A clone made before the rule keeps its
+  Windows line endings until those files are checked out again; `/sdd:setup` says how.
 
 ## Upgrading to 0.5.16
 
