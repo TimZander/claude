@@ -20,7 +20,7 @@
 #
 # It ships inside the deep-review plugin, so sourcing it keeps the plugin
 # self-contained. Another plugin cannot source it: plugins are installed
-# independently and must stand alone. craft-pr/scripts/create-pr.sh and
+# independently and must stand alone. craft-pr/scripts/create-pr.mjs and
 # start-work's origin-info.sh still parse remotes their own way.
 #
 # CALLING CONSTRAINT: host_matches, equals_ignoring_case and urls_same_scope

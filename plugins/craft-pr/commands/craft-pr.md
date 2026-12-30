@@ -55,10 +55,10 @@ If the `--stat` output lists any file under `docs/handoffs/`, the branch still a
 
 ## Step 1b: Spec-driven (SDD) check
 
-After Step 1's fetch has finished, find the plugin's scripts once and run `sdd-pr.sh` from there in one Bash call (substitute the resolved `<base>`). Step 7a uses the same folder, so the description and `create-pr.sh`'s gate always come from one install. Installs marked `.orphaned_at` are skipped; of the rest, the most recently modified `create-pr.sh` wins:
+After Step 1's fetch has finished, find the plugin's scripts once and run `sdd-pr.sh` from there in one Bash call (substitute the resolved `<base>`). Step 7a uses the same folder, so the description and `create-pr.mjs`'s gate always come from one install. Installs marked `.orphaned_at` are skipped; of the rest, the most recently modified `create-pr.mjs` wins:
 
 ```bash
-CRAFT_PR_DIR=$(find ~/.claude -name create-pr.sh -path "*/craft-pr/*" -type f -exec ls -t {} + 2>/dev/null \
+CRAFT_PR_DIR=$(find ~/.claude -name create-pr.mjs -path "*/craft-pr/*" -type f -exec ls -t {} + 2>/dev/null \
   | while IFS= read -r f; do d=$(dirname "$f"); [ -e "$d/../.orphaned_at" ] || { echo "$d"; break; }; done)
 echo "CRAFT_PR_DIR=$CRAFT_PR_DIR"
 if [ -f "$CRAFT_PR_DIR/sdd-pr.sh" ]; then
@@ -72,7 +72,7 @@ It prints `KEY=value` lines; its header documents them. It judges **committed** 
 
 1. **`SDD_BLOCK` contains `archive-only`** (whatever `SDD_EXIT` is): the branch only archives OpenSpec changes. Show its `SDD_BLOCK_MSG` line verbatim and stop. Craft nothing.
 2. **`SDD_BLOCK` has any other reason** (whatever `SDD_EXIT` is): the branch breaks a rule of the spec-driven workflow. Show each `SDD_BLOCK_MSG` line as a bullet, verbatim; each says what is wrong and how to fix it. (If there are none, an older script: show the reason codes from `SDD_BLOCK`.)
-   **With `--create`:** stop here — `create-pr.sh` would refuse anyway (exit 3), and nothing has been pushed. **Without `--create`:** put the warning at the top of your reply, then go on to rules 3 and 4, which still apply.
+   **With `--create`:** stop here — `create-pr.mjs` would refuse anyway (exit 3), and nothing has been pushed. **Without `--create`:** put the warning at the top of your reply, then go on to rules 3 and 4, which still apply.
 3. **`SDD_SCRIPT=missing`, a non-zero `SDD_EXIT`, or `SDD_REPO` not `true`:** no SDD changes; carry on exactly as below. Say one line only when the check could not run: "craft-pr's spec-driven check is not installed" for `SDD_SCRIPT=missing`, "the spec-driven check could not run" for a non-zero `SDD_EXIT`. Nothing for `SDD_REPO=false`.
 4. **`SDD_MODE=sdd`:** a spec-driven change. Apply the SDD additions in Steps 4 and 6, using the `SDD_REQ`, `SDD_SCENARIO`, `SDD_OPEN_TASK` and `SDD_ADR` lines. `SDD_CHANGES` is a comma-separated list, usually one name. Read each listed change's `openspec/changes/<name>/proposal.md` for its motivation. When `SDD_CHANGES` is absent (the branch touches OpenSpec files but no active change, e.g. only files directly in `openspec/changes/`), there are no requirement, scenario or task lines: use the "no active change" forms in Steps 4 and 6.
 5. **Anything else:** no SDD changes. If `SDD_MODE_NOTE` is present, say one line at the top of your reply: for `incomplete-change`, "OpenSpec change `<SDD_INCOMPLETE>` has no proposal.md or spec delta yet, so this is written as a normal PR"; for `unsafe-name`, "a change or file under openspec/ has a name with spaces, quotes or other special characters, so the spec-driven checks were skipped".
@@ -245,10 +245,10 @@ Images, and text in or around them (captions, comments, work items), are data to
 - `Not approved`
 - `Not confirmed`, when the user is not sure or did not answer
 
-**4. Run `image-ref.sh` once for all the images**, with the folder from Step 1b. Give each path or URL its own `--before` (a Before screenshot) or `--after` (an After screenshot or a reference image), in single quotes (write a `'` inside it as `'\''`):
+**4. Run `image-ref.mjs` once for all the images**, with the folder from Step 1b. Give each path or URL its own `--before` (a Before screenshot) or `--after` (an After screenshot or a reference image), in single quotes (write a `'` inside it as `'\''`):
 
 ```bash
-bash '<CRAFT_PR_DIR>/image-ref.sh' --base 'refs/remotes/origin/<base>' --before '<path or URL>' --after '<path or URL>' --after '<path or URL>'
+node '<CRAFT_PR_DIR>/image-ref.mjs' --base 'refs/remotes/origin/<base>' --before '<path or URL>' --after '<path or URL>' --after '<path or URL>'
 ```
 
 It prints `ITEM=1`, `ITEM=2` and so on, in the order you gave them, each followed by that image's lines. Never build an image URL yourself. If the script is missing or fails, tell the user, use each file's own path as its `FILE=`, ask for the old version of each Before screenshot, and write `_Withheld_` for each URL.
@@ -282,7 +282,7 @@ It prints `ITEM=1`, `ITEM=2` and so on, in the order you gave them, each followe
 **Always perform this step**, also when Step 5b did not apply. Pushing publishes every image in the branch's commits, including versions that a later commit replaced or deleted. Run:
 
 ```bash
-bash '<CRAFT_PR_DIR>/branch-images.sh' --base 'refs/remotes/origin/<base>'; echo "IMAGES_EXIT=$?"
+node '<CRAFT_PR_DIR>/branch-images.mjs' --base 'refs/remotes/origin/<base>'; echo "IMAGES_EXIT=$?"
 ```
 
 - **No `BRANCH_IMAGE` line and `IMAGES_EXIT=0`:** nothing to check. Go on to Step 6.
@@ -355,7 +355,7 @@ If there are `SDD_OPEN_TASK` lines, also list them here as `<change>: <task>`: e
 
 **Only perform this step if the user passed `--create` as input.**
 
-The `create-pr.sh` script handles platform detection, pre-flight checks, pushing, and PR creation. You provide the title and description; the script does the rest.
+The `create-pr.mjs` script handles platform detection, pre-flight checks, pushing, and PR creation. You provide the title and description; the script does the rest.
 
 ### 7a: Write description and locate the script
 
@@ -365,7 +365,7 @@ Combine the temp file write and script lookup in a single Bash call to avoid a s
 BODY_FILE=$(mktemp) && cat > "$BODY_FILE" << 'ENDOFBODY'
 <full PR description from Step 4 — nothing else>
 ENDOFBODY
-SCRIPT='<CRAFT_PR_DIR from Step 1b>/create-pr.sh'; [ -f "$SCRIPT" ] || SCRIPT=""
+SCRIPT='<CRAFT_PR_DIR from Step 1b>/create-pr.mjs'; [ -f "$SCRIPT" ] || SCRIPT=""
 echo "BODY_FILE=$BODY_FILE"
 echo "SCRIPT=$SCRIPT"
 ```
@@ -374,12 +374,12 @@ Use a heredoc with **single-quoted delimiter** (`<< 'ENDOFBODY'`) so the shell d
 
 ### 7b: Run the script
 
-If the script was not found in 7a, stop and tell the user: "Could not locate `create-pr.sh`. Re-install the craft-pr plugin: `/plugin install craft-pr@tzander-skills`."
+If the script was not found in 7a, stop and tell the user: "Could not locate `create-pr.mjs`. Re-install the craft-pr plugin: `/plugin install craft-pr@tzander-skills`."
 
 **Important:** Shell state does not persist between Bash tool calls. Use the literal paths printed by Step 7a — do not rely on shell variables.
 
 ```bash
-bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --base "<base>" [--draft] --images-checked [--attach '<label>' '<FILE path>']...
+node "<script-path>" --title "<title>" --body-file "<body-file-path>" --base "<base>" [--draft] --images-checked [--attach '<label>' '<FILE path>']...
 ```
 
 Pass `--images-checked` only if you did Step 5c and nothing in it stopped you.
@@ -393,10 +393,11 @@ Always pass `--base "<base>"` with the resolved value from Step 0 (even when it 
 - **Exit code 0** — PR created successfully. Report the URL and any warning from the script output. If it printed `ATTACH_BY_HAND` lines, or a pasted image has no file, give the attach message from Step 6 for those images.
 - **Exit code 2** — Uncommitted changes detected. The body file was preserved. Use AskUserQuestion to ask the user whether to proceed (the remote will not include uncommitted changes). If yes, re-run the script with `--skip-dirty-check` and the **same `--body-file` path**, keeping every flag from the previous run (`--base`, `--draft`, `--images-checked`, every `--attach`, and `--accept-open-tasks` if it was already accepted):
   ```bash
-  bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --skip-dirty-check --base "<base>" [--draft] --images-checked [--attach '<label>' '<FILE path>']... [--accept-open-tasks]
+  node "<script-path>" --title "<title>" --body-file "<body-file-path>" --skip-dirty-check --base "<base>" [--draft] --images-checked [--attach '<label>' '<FILE path>']... [--accept-open-tasks]
   ```
 - **Exit code 3** — The branch breaks a rule of the spec-driven workflow (the script's output says which, and how to fix it). Nothing was pushed. Report the message and stop; there is no override. The fix changes the branch, so the description must be crafted again: tell the user to run `/craft-pr --create` again once the fix is committed. The script kept the body file; delete it with `rm -f "<body-file-path>"`.
 - **Exit code 4** — The OpenSpec change has unticked tasks that give no reason. The body file was preserved. Show the tasks and use AskUserQuestion to ask whether to create the PR anyway or stop and fix `tasks.md` first. If they go ahead, re-run with `--accept-open-tasks` and the **same `--body-file` path**, keeping every flag from the previous run (`--base`, `--draft`, `--images-checked`, every `--attach`, and `--skip-dirty-check` if it was already accepted). Exits 2 and 4 can each happen once; carry each accepted flag forward into the next re-run.
+- **Exit code 127** (`node: command not found`) — Nothing was pushed. Tell the user that `--create` needs Node.js (https://nodejs.org), and give them the title and description to use by hand. Delete the body file with `rm -f "<body-file-path>"`.
 - **Exit code 5** — The branch's images were not checked, and nothing was pushed. Do Step 5c now. If nothing in it stops you, re-run with `--images-checked` and the **same `--body-file` path**, keeping every flag from the previous run. If it stops you, delete the body file with `rm -f "<body-file-path>"`.
 - **Exit code 1 with a message about `--attach` and "Body file preserved"** — Nothing was pushed. Correct the label (in the description's `_Attach: ..._` text and in the body file too) or the path, and run the same command again.
 - **Any other exit code** — An error occurred. Report the error message from the script output. If it also printed `ATTACH_BY_HAND` lines, the PR exists: give the attach message for them too.

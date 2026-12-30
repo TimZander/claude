@@ -4,9 +4,10 @@ name: test-craft-pr-scripts
 # branches they decide whether a PR may be opened at all. Their smoke tests
 # run offline against local bare repositories, with gh and az stubbed where a run
 # would otherwise reach the network. macOS is in the matrix for bash 3.2.
-# On Windows (Git Bash) only the image suites run, since they handle paths:
-# forks there make the others take far longer than the job allowance, so those
-# are checked by hand when the scripts change.
+# On Windows the Node scripts' suites run, since paths and programs work
+# differently there. sdd-pr.sh is still bash, and forks in Git Bash make its
+# suite take far longer than the job allowance, so it is checked by hand when
+# the script changes.
 #
 # sdd-mode.sh is a copy of deep-review's and embeds the sdd plugin's opt-out
 # line; test_sdd-pr.sh fails when either drifts, so edits to those files run
@@ -44,29 +45,25 @@ jobs:
           git config --global user.name ci
       - name: syntax checks
         run: |
-          bash -n plugins/craft-pr/scripts/create-pr.sh
-          bash -n plugins/craft-pr/scripts/branch-images.sh
-          bash -n plugins/craft-pr/scripts/image-ref.sh
+          for f in plugins/craft-pr/scripts/*.mjs; do node --check "$f"; done
           bash -n plugins/craft-pr/scripts/sdd-pr.sh
           bash -n plugins/craft-pr/scripts/sdd-mode.sh
       - name: create-pr smoke test
         run: bash plugins/craft-pr/scripts/test_create-pr.sh
-      - name: image-ref tests
-        run: bash plugins/craft-pr/scripts/test_image-ref.sh
-      - name: branch-images tests
-        run: bash plugins/craft-pr/scripts/test_branch-images.sh
+      - name: image tests
+        run: node plugins/craft-pr/scripts/test_images.mjs
       - name: sdd-pr smoke test
         run: bash plugins/craft-pr/scripts/test_sdd-pr.sh
 
-  craft-pr-image-tests-windows:
+  craft-pr-tests-windows:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: image-ref tests
-        run: bash plugins/craft-pr/scripts/test_image-ref.sh
-      - name: branch-images tests
-        run: bash plugins/craft-pr/scripts/test_branch-images.sh
+      - name: image tests
+        run: node plugins/craft-pr/scripts/test_images.mjs
+      - name: create-pr smoke test
+        run: bash plugins/craft-pr/scripts/test_create-pr.sh

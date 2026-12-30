@@ -11,7 +11,9 @@ Writes a pull request title and description for the current branch, compared to 
 /craft-pr --create --draft     # open it as a draft
 ```
 
-With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed.
+`--create`, and the image checks below, need [Node.js](https://nodejs.org) 20 or later. Without it, craft-pr still writes the title and description, and asks you to check the images yourself.
+
+With `--create`, `scripts/create-pr.mjs` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed.
 
 ## Screenshots and reference images
 
@@ -26,7 +28,7 @@ craft-pr checks each image for secrets and personal data, and asks you about the
 
 ## Images in the branch's commits
 
-A push publishes every image in the branch's commits, including versions that a later commit replaced or deleted. So craft-pr lists them all (`scripts/branch-images.sh`) and looks at each one, with or without `--create`. If one shows something sensitive, it stops. `create-pr.sh` enforces this: when there are such images, or they cannot be listed, it refuses to push (exit 5) without `--images-checked`.
+A push publishes every image in the branch's commits, including versions that a later commit replaced or deleted. So craft-pr lists them all (`scripts/branch-images.mjs`) and looks at each one, with or without `--create`. If one shows something sensitive, it stops. `create-pr.mjs` enforces this: when there are such images, or they cannot be listed, it refuses to push (exit 5) without `--images-checked`.
 
 ## Attribution
 
@@ -42,7 +44,7 @@ A repository is spec-driven when its **base branch** has `openspec/` and `.claud
   - A high-risk change needs a security review and an attack test.
   - Archive the change after merge, with `/sdd:archive-pr`.
 - **An archive-only branch** is sent to `/sdd:archive-pr`, which checks that the archive is mechanical and merges it. craft-pr writes nothing for it.
-- **Broken rules block `--create`**, with no override (`create-pr.sh` exits 3). The rules:
+- **Broken rules block `--create`**, with no override (`create-pr.mjs` exits 3). The rules:
   - an archive that is not a plain move;
   - an archive inside a change PR;
   - an archive alongside other work;
@@ -52,7 +54,7 @@ A repository is spec-driven when its **base branch** has `openspec/` and `.claud
   Without `--create`, the description is still written, under a warning.
 - **A change without its proposal.md or spec delta yet** gets a normal description, with a one-line note saying why. So does a branch whose OpenSpec file names have spaces, quotes or other special characters. A branch that deletes a change without archiving it says so in Changes.
 - **A branch that touches OpenSpec files but no active change** (say, only files directly in `openspec/changes/`) gets a Spec change section that says so, with no requirement lists.
-- **Unticked tasks** that give no reason (` - not done: <reason>` after the task text, with a space before the dash) make `--create` ask before going ahead (`create-pr.sh` exits 4; `--accept-open-tasks` proceeds).
+- **Unticked tasks** that give no reason (` - not done: <reason>` after the task text, with a space before the dash) make `--create` ask before going ahead (`create-pr.mjs` exits 4; `--accept-open-tasks` proceeds).
 
 If the check itself cannot run (`sdd-pr.sh` is missing, the base cannot be fetched, or the script fails before it finds a broken rule), it warns and the PR is created as before.
 
@@ -62,9 +64,8 @@ If the check itself cannot run (`sdd-pr.sh` is missing, the base cannot be fetch
 
 ```
 bash plugins/craft-pr/scripts/test_create-pr.sh
-bash plugins/craft-pr/scripts/test_image-ref.sh
-bash plugins/craft-pr/scripts/test_branch-images.sh
+node plugins/craft-pr/scripts/test_images.mjs
 bash plugins/craft-pr/scripts/test_sdd-pr.sh
 ```
 
-The suites run offline against local repositories, with `gh` and `az` stubbed. CI (`.github/workflows/test-craft-pr-scripts.yml`) runs them on Linux and macOS (bash 3.2). On Windows (Git Bash) it runs only the two image suites, because paths work differently there; the others are too slow.
+The suites run offline against local repositories, with `gh` and `az` stubbed. CI (`.github/workflows/test-craft-pr-scripts.yml`) runs them on Linux and macOS (bash 3.2). On Windows it runs the image and `create-pr.mjs` suites, because paths and programs work differently there; `test_sdd-pr.sh` is too slow in Git Bash.

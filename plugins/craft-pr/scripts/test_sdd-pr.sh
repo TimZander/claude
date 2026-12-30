@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for sdd-pr.sh and the spec-driven gate in create-pr.sh.
+# Smoke test for sdd-pr.sh and the spec-driven gate in create-pr.mjs.
 # Invoke: bash scripts/test_sdd-pr.sh
 #
 # Coverage: usage and argument errors; the sdd-mode.sh copy matching
@@ -9,7 +9,7 @@
 # CRLF, `|` in names, RENAMED, several changes, no active change); only
 # committed content judged (a dirty tree neither hides nor adds anything, and
 # leaves no temp files); each SDD_BLOCK reason with its SDD_BLOCK_MSG;
-# create-pr.sh's gate: exit 3 on a block (body kept, block beats open tasks,
+# create-pr.mjs's gate: exit 3 on a block (body kept, block beats open tasks,
 # block honoured when sdd-pr.sh then fails), exit 4 on open tasks, fail-open
 # when sdd-pr.sh is missing, fails or the base cannot be fetched (credentials
 # masked), and no output at all on a non-SDD repo. `gh` is stubbed on PATH to
@@ -25,7 +25,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$SCRIPT_DIR/sdd-pr.sh"
-CREATE="$SCRIPT_DIR/create-pr.sh"
+CREATE="$SCRIPT_DIR/create-pr.mjs"
 
 fail=0
 pass=0
@@ -88,7 +88,7 @@ assert_lacks() {
     esac
 }
 
-# A stub gh that refuses `auth status`, so create-pr.sh stops at its pre-flight.
+# A stub gh that refuses `auth status`, so create-pr.mjs stops at its pre-flight.
 mkdir -p "$TEST_TMPDIR/bin"
 cat > "$TEST_TMPDIR/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -139,14 +139,14 @@ commit_all() { git add -A && git commit -qm "$1"; }
 run() { out="$(bash "$SCRIPT" --base refs/remotes/origin/main 2>&1)"; code=$?; }
 k=0
 body() { k=$((k + 1)); f="$TEST_TMPDIR/body$k.md"; echo body > "$f"; echo "$f"; }
-run_create() { B="$(body)"; out="$(PATH="$STUB_PATH" bash "$CREATE" --title t --body-file "$B" --base main "$@" 2>&1)"; code=$?; }
-# run_stub <sdd-pr.sh body | none>: create-pr.sh copied next to a stub
+run_create() { B="$(body)"; out="$(PATH="$STUB_PATH" node "$CREATE" --title t --body-file "$B" --base main "$@" 2>&1)"; code=$?; }
+# run_stub <sdd-pr.sh body | none>: create-pr.mjs copied next to a stub
 # sdd-pr.sh (or none at all).
 run_stub() {
     local sd="$TEST_TMPDIR/stub$k"
-    rm -rf "$sd" && mkdir -p "$sd" && cp "$CREATE" "$sd/create-pr.sh"
+    rm -rf "$sd" && mkdir -p "$sd" && cp "$CREATE" "$SCRIPT_DIR/tools.mjs" "$sd/"
     [ "$1" = none ] || printf '#!/usr/bin/env bash\n%s\n' "$1" > "$sd/sdd-pr.sh"
-    B="$(body)"; out="$(PATH="$STUB_PATH" bash "$sd/create-pr.sh" --title t --body-file "$B" --base main 2>&1)"; code=$?
+    B="$(body)"; out="$(PATH="$STUB_PATH" node "$sd/create-pr.mjs" --title t --body-file "$B" --base main 2>&1)"; code=$?
 }
 tmp_left() { ls -A "$(git rev-parse --absolute-git-dir)" | grep '^sdd-pr-' || true; }
 
@@ -225,7 +225,7 @@ EOF
 
 echo "== syntax and usage"
 bash -n "$SCRIPT"; code=$?; out=""; assert_exit 0 "$code" "bash -n sdd-pr.sh"
-bash -n "$CREATE"; code=$?; assert_exit 0 "$code" "bash -n create-pr.sh"
+node --check "$CREATE"; code=$?; assert_exit 0 "$code" "node --check create-pr.mjs"
 out="$(bash "$SCRIPT" 2>&1)"; code=$?; assert_exit 2 "$code" "no --base is a usage error"
 out="$(bash "$SCRIPT" --base 2>&1)"; code=$?; assert_exit 2 "$code" "--base with no value is a usage error"
 out="$(bash "$SCRIPT" --base x --bogus 2>&1)"; code=$?; assert_exit 2 "$code" "an unknown argument is a usage error"
@@ -284,9 +284,9 @@ assert_contains "Not authenticated with GitHub CLI" "$out" "reached gh pre-fligh
 assert_gone "$B" "body deleted when the run ends after the gate"
 run_stub none
 assert_exit 1 "$code" "a missing sdd-pr.sh fails open"
-assert_contains "sdd-pr.sh not found next to create-pr.sh" "$out" "says it is missing"
+assert_contains "sdd-pr.sh not found next to create-pr.mjs" "$out" "says it is missing"
 assert_contains "Not authenticated with GitHub CLI" "$out" "reached gh pre-flight"
-B="$(body)"; out="$(PATH="$TEST_TMPDIR/failfetch:$STUB_PATH" bash "$CREATE" --title t --body-file "$B" --base main 2>&1)"; code=$?
+B="$(body)"; out="$(PATH="$TEST_TMPDIR/failfetch:$STUB_PATH" node "$CREATE" --title t --body-file "$B" --base main 2>&1)"; code=$?
 assert_exit 1 "$code" "a failed base fetch fails open"
 assert_contains "could not fetch 'main' from origin" "$out" "says the fetch failed"
 assert_contains "https://***@example.com" "$out" "shows git's error, credential masked"

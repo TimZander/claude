@@ -4,7 +4,7 @@ set -euo pipefail
 # sdd-pr.sh — What /craft-pr needs to know about a spec-driven (SDD) branch:
 # whether it is one, what its OpenSpec change says, and whether the workflow's
 # rules allow opening a PR for it. Used by craft-pr.md (to write the
-# description) and by create-pr.sh (to block or warn before creating the PR).
+# description) and by create-pr.mjs (to block or warn before creating the PR).
 #
 # Usage:
 #   bash sdd-pr.sh --base <ref>
@@ -101,6 +101,23 @@ root="$(git rev-parse --show-toplevel)" || die "not inside a git repository"
 # ls-tree and diff paths are relative to the current directory; work from the top.
 cd "$root"
 base_id="$(git rev-parse --verify --quiet "$base^{commit}")" || die "base '$base' is not a commit"
+
+# Most repositories are not spec-driven, and sdd-mode.sh takes many seconds in
+# Git Bash to say so. Its first two reasons need only this one look.
+sdd_files="$(git ls-tree --name-only "$base_id" -- openspec .claude/sdd-workflow.md)" || die "cannot read '$base'"
+case "
+$sdd_files
+" in
+    *"
+openspec
+"*) reason=no-workflow ;;
+    *) reason=no-openspec ;;
+esac
+case "$sdd_files" in
+    *openspec*.claude/sdd-workflow.md*|*.claude/sdd-workflow.md*openspec*) ;;
+    *) printf 'SDD_MODE=general\nSDD_MODE_SOURCE=auto\nSDD_REPO=false\nSDD_REPO_REASON=%s\n' "$reason"; exit 0 ;;
+esac
+
 gitdir="$(git rev-parse --absolute-git-dir)" || die "cannot find the git directory"
 
 g() { git -c core.quotePath=false "$@"; }
