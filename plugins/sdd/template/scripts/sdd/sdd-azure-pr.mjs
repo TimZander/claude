@@ -277,6 +277,11 @@ export function parse(argv) {
     if (!OPTIONS[mode].includes(option) || given.has(option) || (!isFlag && i + 1 >= rest.length)) {
       throw new UsageError(USAGE)
     }
+    // A flag here means that the option's value was left out. Taken as the value, it would be lost,
+    // and `--message --no-merge` would merge. Other text may start with dashes.
+    if (!isFlag && FLAGS.includes(rest[i + 1])) {
+      throw new UsageError(USAGE)
+    }
     given.set(option, isFlag ? '' : rest[++i])
   }
   const value = (/** @type {string} */ x) => given.get(x) ?? ''

@@ -53,6 +53,7 @@ test('parse_BadArguments_IsAUsageError', () => {
     [], ['bogus'], ['find'], ['find', '--default'], ['find', '--default', 'a..b'], ['find', '--default', 'main', '--pr', '7'],
     ['find', '--default', 'main', '--default', 'main'], ['merge', '--default', 'main'], ...['07', '0', '-1', '7;x', '7 8', '7\n8', ''].map(x => ['merge', '--default', 'main', '--pr', x]),
     ['merge', '--default', 'main', '--pr', '7', '--title', 'x'], ['merge', '--default', 'main', '--pr', '7', '--no-merge', '--no-merge'],
+    ...['--no-merge', '--bypass-reviewers'].map(x => ['merge', '--default', 'main', '--pr', '7', '--message', x]),
     ['open', '--default', 'main', '--source', 'archive/x', '--title', 't', '--description-file', 'no such file'],
     ['open', '--default', 'main', '--source', 'archive/x', '--title', 't', '--description-file', SCRIPTS],
     ['open', '--default', 'main', '--source', 'archive/x', '--title', '', '--description-file', join(SCRIPTS, 'bash.mjs')],
