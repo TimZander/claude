@@ -15,9 +15,15 @@ With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to 
 
 ## Screenshots and reference images
 
-When a change is visible to users, the description gets a **Screenshots** section with before and after images of each changed screen. When reference images (mockups, design exports) were used to build it, a **Reference Images** section lists each one, what it guided, and whether the product owner approved it: Approved, Not approved or Not confirmed. craft-pr uses what is already in the conversation and asks for the rest. It never assumes an approval.
+When a change is visible to users, the description gets a **Screenshots** section with before and after images of each changed screen. When reference images (mockups, design exports) were used to build it, a **Reference Images** section lists each one, what it guided, and whether the product owner approved it: Approved, Not approved or Not confirmed. craft-pr uses the images already in the conversation or on the branch, asks for the rest, and asks about each approval. Only your answer counts as one.
 
-An image that has a URL, or is committed on a GitHub branch, is embedded. craft-pr does not upload local files: the description marks each one's place with `Attach: <file name>`, and craft-pr lists the files for you to drop into the PR description. It never commits images to the branch.
+`scripts/image-ref.sh` decides how each image appears:
+
+- **Committed on a branch whose `origin` is GitHub:** embedded, by commit. A Before image comes from before the branch, even when the branch edited it in place or deleted it. It loads once the commit is pushed.
+- **A URL:** embedded when it is a direct image, linked when it is a page or needs its own sign-in (Figma, SharePoint, Azure DevOps). A URL that may carry an access token is left out.
+- **A local file, or one committed anywhere else:** with `--create` on GitHub, uploaded by `gh` 2.99.0 or later. Otherwise the description says `Attach: <label>` in its place, and craft-pr lists the files for you to drop in.
+
+craft-pr checks each image for secrets and personal data, and asks you about the ones it cannot open. If a sensitive image is already in the branch's commits, it stops before pushing. It never commits images to the branch.
 
 ## Attribution
 
@@ -53,7 +59,8 @@ If the check itself cannot run (`sdd-pr.sh` is missing, the base cannot be fetch
 
 ```
 bash plugins/craft-pr/scripts/test_create-pr.sh
+bash plugins/craft-pr/scripts/test_image-ref.sh
 bash plugins/craft-pr/scripts/test_sdd-pr.sh
 ```
 
-Both suites run offline against local bare repositories, with `gh` stubbed. CI (`.github/workflows/test-craft-pr-scripts.yml`) runs them on Linux and macOS (bash 3.2). It does not run them on Windows, where Git Bash makes them slow.
+The suites run offline against local repositories, with `gh` and `az` stubbed. CI (`.github/workflows/test-craft-pr-scripts.yml`) runs them on Linux and macOS (bash 3.2). It does not run them on Windows, where Git Bash makes them slow.

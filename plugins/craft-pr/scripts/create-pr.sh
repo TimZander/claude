@@ -6,7 +6,13 @@ set -euo pipefail
 # title and description.
 #
 # Usage:
-#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check] [--accept-open-tasks]
+#   bash create-pr.sh --title "PR title" --body-file /tmp/body.md [--base <branch>] [--draft] [--skip-dirty-check] [--accept-open-tasks] [--attach <label> <file>]...
+#
+# --attach names a local image for the text `_Attach: <label>_` in the body.
+# On GitHub, when the installed gh can upload (`gh pr create --attach`), that
+# text becomes the image. Otherwise, and for any image that could not be
+# uploaded, it stays, and once the PR exists the script prints one line each:
+#   ATTACH_BY_HAND=<label>|<file>
 #
 # Exit codes:
 #   0 — PR created successfully
@@ -33,6 +39,8 @@ BASE="main"
 DRAFT=false
 SKIP_DIRTY_CHECK=false
 ACCEPT_OPEN_TASKS=false
+ATTACH_LABELS=()
+ATTACH_FILES=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -42,6 +50,9 @@ while [[ $# -gt 0 ]]; do
         --draft)            DRAFT=true; shift ;;
         --skip-dirty-check) SKIP_DIRTY_CHECK=true; shift ;;
         --accept-open-tasks) ACCEPT_OPEN_TASKS=true; shift ;;
+        --attach)
+            [[ $# -ge 3 ]] || { echo "Error: --attach needs a label and a file." >&2; exit 1; }
+            ATTACH_LABELS+=("$2"); ATTACH_FILES+=("$3"); shift 3 ;;
         *)                  echo "Error: Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -61,6 +72,27 @@ if [[ ! -f "$BODY_FILE" ]]; then
     exit 1
 fi
 
+# Checked before anything is pushed. A label goes into Markdown as text and as
+# alt text, so characters with a meaning there are refused. The body file is
+# kept: the caller can correct the arguments and run again.
+for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
+    case "${ATTACH_LABELS[$i]}" in
+        ""|*[][\(\)\<\>\|\*_\`\&\\]*|*$'\n'*)
+            echo "Error: --attach label '${ATTACH_LABELS[$i]}' is empty or has one of [ ] ( ) < > | * _ \` & \\" >&2
+            exit 1 ;;
+    esac
+    if [[ ! -f "${ATTACH_FILES[$i]}" ]]; then
+        echo "Error: --attach file not found: ${ATTACH_FILES[$i]}" >&2
+        exit 1
+    fi
+    for ((j = 0; j < i; j++)); do
+        if [[ "${ATTACH_LABELS[$j]}" == "${ATTACH_LABELS[$i]}" ]]; then
+            echo "Error: two --attach images are labeled '${ATTACH_LABELS[$i]}'." >&2
+            exit 1
+        fi
+    done
+done
+
 # ── Cleanup ──────────────────────────────────────────────────────────
 # Always clean up temp files on exit, EXCEPT when exiting with code 2, 3
 # or 4 — the caller may fix the branch or re-invoke with a flag, and needs
@@ -68,10 +100,12 @@ fi
 
 KEEP_BODY=false
 LS_REMOTE_ERR=""
+UPLOAD_DIR=""
 cleanup() {
     if [[ "$KEEP_BODY" == false ]]; then
         rm -f "$BODY_FILE"
     fi
+    [[ -z "$UPLOAD_DIR" ]] || rm -rf "$UPLOAD_DIR"
     [[ -n "$LS_REMOTE_ERR" ]] && rm -f "$LS_REMOTE_ERR"
 }
 trap cleanup EXIT
@@ -242,6 +276,54 @@ git push -u origin HEAD || {
     exit 1
 }
 
+# ── Images ───────────────────────────────────────────────────────────
+
+BY_HAND=()
+for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
+    BY_HAND+=("${ATTACH_LABELS[$i]}|${ATTACH_FILES[$i]}")
+done
+print_by_hand() {
+    local line
+    [[ ${#BY_HAND[@]} -gt 0 ]] || return 0
+    for line in "${BY_HAND[@]}"; do
+        echo "ATTACH_BY_HAND=$line"
+    done
+}
+
+# Writes UPLOAD_DIR/body.md, where each image gh can take is a reference to a
+# copy beside it, and fills UPLOAD_ARGS and UPLOAD_BY_HAND. Copies, because gh
+# refuses the same file twice, and so that no local path reaches the body.
+UPLOAD_ARGS=()
+UPLOAD_BY_HAND=()
+prepare_uploads() {
+    local help body label file ext copy i
+    # gh got --attach in 2.99.0.
+    help=$(gh pr create --help 2>/dev/null) || return 0
+    [[ "$help" == *--attach* ]] || return 0
+    UPLOAD_DIR=$(mktemp -d)
+    body=$(cat "$BODY_FILE")
+    for ((i = 0; i < ${#ATTACH_LABELS[@]}; i++)); do
+        label="${ATTACH_LABELS[$i]}"
+        file="${ATTACH_FILES[$i]}"
+        ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
+        # One file gh refuses (type, or over 10 MB) stops the whole upload,
+        # and one the body doesn't mention would be added at its end.
+        case "$ext" in
+            png|jpg|jpeg|gif|webp|svg) ;;
+            *) UPLOAD_BY_HAND+=("$label|$file"); continue ;;
+        esac
+        if [[ "$(wc -c < "$file")" -gt 10000000 || "$body" != *"_Attach: ${label}_"* ]]; then
+            UPLOAD_BY_HAND+=("$label|$file")
+            continue
+        fi
+        copy="image-$i.$ext"
+        cp "$file" "$UPLOAD_DIR/$copy"
+        body="${body//"_Attach: ${label}_"/![$label](./$copy)}"
+        UPLOAD_ARGS+=(--attach "$UPLOAD_DIR/$copy")
+    done
+    printf '%s\n' "$body" > "$UPLOAD_DIR/body.md"
+}
+
 # ── Create PR ────────────────────────────────────────────────────────
 
 if [[ "$PLATFORM" == "github" ]]; then
@@ -249,7 +331,31 @@ if [[ "$PLATFORM" == "github" ]]; then
     if [[ "$DRAFT" == true ]]; then
         GH_ARGS+=(--draft)
     fi
-    "${GH_ARGS[@]}"
+    if [[ ${#ATTACH_LABELS[@]} -gt 0 ]]; then
+        prepare_uploads
+    fi
+    if [[ ${#UPLOAD_ARGS[@]} -gt 0 ]]; then
+        # The last --body-file wins. gh prints the PR's URL on stdout whenever
+        # it created one, even when an upload failed on the way.
+        GH_RC=0
+        PR_URL=$("${GH_ARGS[@]}" --body-file "$UPLOAD_DIR/body.md" "${UPLOAD_ARGS[@]}") || GH_RC=$?
+        if [[ "$GH_RC" -eq 0 ]]; then
+            printf '%s\n' "$PR_URL"
+            BY_HAND=()
+            if [[ ${#UPLOAD_BY_HAND[@]} -gt 0 ]]; then
+                BY_HAND=("${UPLOAD_BY_HAND[@]}")
+            fi
+        elif [[ -n "$PR_URL" ]]; then
+            printf '%s\n' "$PR_URL"
+            echo "Warning: the PR was created, but not every image uploaded. Attach by hand the ones that look broken in it." >&2
+        else
+            echo "Warning: gh could not create the PR with its images; creating it without them." >&2
+            "${GH_ARGS[@]}"
+        fi
+    else
+        "${GH_ARGS[@]}"
+    fi
+    print_by_hand
 
 elif [[ "$PLATFORM" == "azdo" ]]; then
     AZ_ARGS=(az repos pr create --detect --target-branch "$BASE" --title "$TITLE")
@@ -271,6 +377,7 @@ elif [[ "$PLATFORM" == "azdo" ]]; then
         if ! az repos pr update --id "$PR_ID" --detect --description @"$BODY_FILE"; then
             echo "Warning: PR created (ID: $PR_ID) but description could not be set." >&2
             echo "Update manually: az repos pr update --id $PR_ID" >&2
+            print_by_hand
             cat "$AZ_ERR" >&2
             rm -f "$AZ_ERR"
             exit 1
@@ -280,4 +387,5 @@ elif [[ "$PLATFORM" == "azdo" ]]; then
     else
         rm -f "$AZ_ERR"
     fi
+    print_by_hand
 fi

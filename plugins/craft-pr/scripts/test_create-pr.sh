@@ -4,10 +4,10 @@
 # Invoke: bash scripts/test_create-pr.sh
 #
 # Coverage: syntax, usage errors, platform detection, branch-safety
-# guards, base-branch existence check. NOT covered: push, gh/az API
-# calls, or the GitHub/ADO happy paths — those require authenticated
-# tooling and network access; test them manually when touching the
-# pre-flight or PR-create sections.
+# guards, base-branch existence check, and creating the PR (with and without
+# images) against stubbed gh and az. NOT covered: the real gh and az calls,
+# which need authentication and network access; test them manually when
+# touching the pre-flight or PR-create sections.
 
 set -u
 
@@ -233,6 +233,139 @@ if require_repo "$REPO" "test 12"; then
     esac
 fi
 rm -f "$B"
+
+# --- Creating the PR, with gh and az stubbed. ---
+# The gh stub keeps its arguments and the last --body-file's text. GH_ATTACH=1
+# makes its help offer --attach; GH_FAIL=all fails a call that attaches before
+# a PR exists, GH_FAIL=some fails it after printing the PR's URL.
+STUB="$TEST_TMPDIR/bin"
+mkdir "$STUB"
+cat > "$STUB/gh" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "auth status"|"pr list") exit 0 ;;
+esac
+case "$*" in
+    *--help*) [ "${GH_ATTACH:-}" != 1 ] || echo "  --attach file"; exit 0 ;;
+esac
+printf '%s\n' "$@" > "$STUB_LOG/args"
+attached=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --body-file) cat "$2" > "$STUB_LOG/body"; shift ;;
+        --attach) attached=true; [ -f "$2" ] || exit 9; shift ;;
+    esac
+    shift
+done
+if [ "$attached" = true ] && [ "${GH_FAIL:-}" = all ]; then exit 1; fi
+echo "https://github.com/contoso/app/pull/1"
+if [ "$attached" = true ] && [ "${GH_FAIL:-}" = some ]; then exit 1; fi
+exit 0
+STUB_EOF
+cat > "$STUB/az" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *"pr create"*"See PR body"*) echo 7; exit 0 ;;
+    *"pr create"*|*"pr update"*)
+        [ "${AZ_FAIL:-}" != 1 ] || exit 1
+        for a in "$@"; do case "$a" in @*) cat "${a#@}" > "$STUB_LOG/body" ;; esac; done ;;
+esac
+exit 0
+STUB_EOF
+chmod +x "$STUB/gh" "$STUB/az"
+export STUB_LOG="$TEST_TMPDIR/log"
+mkdir "$STUB_LOG"
+echo img > "$TEST_TMPDIR/home.png"
+echo img > "$TEST_TMPDIR/spec.pdf"
+IMG="$TEST_TMPDIR/home.png"
+N=0
+# create <github.com|dev.azure.com> [create-pr.sh args]: a fresh branch and a
+# body with two image places, then the script. Sets out, rc and B.
+# --skip-dirty-check: setup_repo leaves .allow-push-main untracked.
+create() {
+    local marker="$1"; shift
+    N=$((N + 1))
+    REPO=$(setup_repo "$TEST_TMPDIR/c$N" "$marker")
+    require_repo "$REPO" "create $N" || return 1
+    (cd "$REPO" && git checkout -q -b feat/c)
+    B=$(make_body)
+    printf '| Home | _Attach: Home before_ | _Attach: Home after_ |\n\n_last line_\n' > "$B"
+    cp "$B" "$STUB_LOG/want"
+    rm -f "$STUB_LOG/body" "$STUB_LOG/args"
+    out=$(cd "$REPO" && PATH="$STUB:$PATH" bash "$SCRIPT" --title t --body-file "$B" --skip-dirty-check "$@" 2>&1); rc=$?
+}
+assert_body_unchanged() {
+    if cmp -s "$STUB_LOG/want" "$STUB_LOG/body"; then
+        pass=$((pass + 1)); echo "  PASS $1"
+    else
+        fail=$((fail + 1)); echo "  FAIL $1: the body that was sent differs"
+    fi
+}
+TWO=(--attach "Home before" "$IMG" --attach "Home after" "$IMG")
+
+echo "13) PR created without images"
+create github.com
+assert_exit 0 "$rc" "GitHub happy path"
+assert_body_unchanged "body sent unchanged"
+
+echo "14) gh that can upload"
+export GH_ATTACH=1
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+assert_contains "| Home | ![Home before](./image-0.png) | ![Home after](./image-1.png) |" "$(cat "$STUB_LOG/body")" "places become images, same file used twice"
+assert_contains "_last line_" "$(cat "$STUB_LOG/body")" "rest of the body kept"
+case "$out" in *ATTACH_BY_HAND*) fail=$((fail + 1)); echo "  FAIL nothing is left to attach" ;; *) pass=$((pass + 1)); echo "  PASS nothing is left to attach" ;; esac
+
+echo "15) images gh cannot take stay for the user"
+create github.com --attach "Home before" "$IMG" --attach "Home after" "$TEST_TMPDIR/spec.pdf" --attach "Not in body" "$IMG"
+assert_contains "ATTACH_BY_HAND=Home after|$TEST_TMPDIR/spec.pdf" "$out" "unsupported type listed"
+assert_contains "ATTACH_BY_HAND=Not in body|" "$out" "label missing from the body listed, not uploaded"
+assert_contains "_Attach: Home after_" "$(cat "$STUB_LOG/body")" "its place is kept"
+
+echo "16) failed uploads"
+export GH_FAIL=all
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "PR created without images"
+assert_body_unchanged "places restored"
+assert_contains "ATTACH_BY_HAND=Home after|$IMG" "$out" "images listed"
+export GH_FAIL=some
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "PR exists, so not an error"
+assert_contains "not every image uploaded" "$out" "partial upload reported"
+assert_contains "pull/1" "$out" "PR URL shown"
+unset GH_FAIL GH_ATTACH
+
+echo "17) gh too old to upload"
+create github.com "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+assert_body_unchanged "body sent unchanged"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images listed"
+
+echo "18) Azure DevOps"
+create dev.azure.com "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+assert_body_unchanged "body sent unchanged"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images listed"
+export AZ_FAIL=1
+create dev.azure.com "${TWO[@]}"
+assert_exit 1 "$rc" "description could not be set"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "images still listed, since the PR exists"
+unset AZ_FAIL
+
+echo "19) bad --attach arguments stop before the push"
+create github.com --attach "Home before"
+assert_contains "needs a label and a file" "$out" "file missing from the arguments"
+create github.com --attach "a|b" "$IMG"
+assert_exit 1 "$rc" "label that would break the table"
+create github.com --attach "Home before" "$TEST_TMPDIR/none.png"
+assert_contains "file not found" "$out" "file that does not exist"
+create github.com --attach "Same" "$IMG" --attach "Same" "$IMG"
+assert_contains "two --attach images" "$out" "duplicate label"
+if [ -f "$B" ] && ! (cd "$REPO" && git ls-remote --exit-code --heads origin feat/c >/dev/null 2>&1); then
+    pass=$((pass + 1)); echo "  PASS nothing pushed, body file kept"
+else
+    fail=$((fail + 1)); echo "  FAIL nothing pushed, body file kept"
+fi
 
 echo
 echo "passed: $pass, failed: $fail"

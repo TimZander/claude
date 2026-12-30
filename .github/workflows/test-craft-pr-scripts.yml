@@ -43,9 +43,12 @@ jobs:
       - name: syntax checks
         run: |
           bash -n plugins/craft-pr/scripts/create-pr.sh
+          bash -n plugins/craft-pr/scripts/image-ref.sh
           bash -n plugins/craft-pr/scripts/sdd-pr.sh
           bash -n plugins/craft-pr/scripts/sdd-mode.sh
       - name: create-pr smoke test
         run: bash plugins/craft-pr/scripts/test_create-pr.sh
+      - name: image-ref tests
+        run: bash plugins/craft-pr/scripts/test_image-ref.sh
       - name: sdd-pr smoke test
         run: bash plugins/craft-pr/scripts/test_sdd-pr.sh
