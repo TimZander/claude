@@ -899,9 +899,10 @@ function main(args, io) {
         continue
       }
       const value = rest[i + 1]
-      // Each option once, and never a flag taken as another's value. A message may look like one.
+      // Each option once, and never a flag taken as another's value. A message may start
+      // with dashes, but isn't --bypass-reviewers: that means the message was left out.
       if (!['--commit', '--target', '--pr', '--policies', '--merge-policies', '--message'].includes(flag) || flag in opts
-        || value === undefined || (flag !== '--message' && value.startsWith('--'))) {
+        || value === undefined || value === '--bypass-reviewers' || (flag !== '--message' && value.startsWith('--'))) {
         return usage()
       }
       opts[flag] = value

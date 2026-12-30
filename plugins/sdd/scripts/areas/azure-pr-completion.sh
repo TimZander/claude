@@ -122,8 +122,14 @@ if ! on_windows; then
 fi
 # A message that starts with dashes is a message (#286).
 ado_scenario "$ahead"
-apr merge --default main --pr 7 --message '--bypass-reviewers' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a message that starts with dashes"; }
-body_check "$(cat "$AZ_FIX/body.json")" "b.completionOptions.mergeCommitMessage.startsWith('--bypass-reviewers') && !b.completionOptions.bypassPolicy" || fail "a message that starts with dashes: $(cat "$AZ_FIX/body.json")"
+apr merge --default main --pr 7 --message '--archive c-one' > "$TMP_ROOT/out" 2>&1 || { cat "$TMP_ROOT/out"; fail "a message that starts with dashes"; }
+body_check "$(cat "$AZ_FIX/body.json")" "b.completionOptions.mergeCommitMessage.startsWith('--archive c-one') && !b.completionOptions.bypassPolicy" || fail "a message that starts with dashes: $(cat "$AZ_FIX/body.json")"
+# A flag where the message should be is a mistake, not the message: --no-merge must not merge.
+for flag in --no-merge --bypass-reviewers; do
+    ado_scenario "$ahead"
+    expect_exit 2 apr merge --default main --pr 7 --message "$flag"
+    [ ! -e "$AZ_FIX/body.json" ] || fail "$flag as the message still sent a completion"
+done
 # A ref that can't be deleted is named, and the state still comes last.
 node_shim
 ado_scenario "$ahead" mergeStatus '"queued"'
