@@ -84,6 +84,14 @@ Ship a minimal smoke test (even ~20 lines) alongside any script that encodes non
 
 Add every new test file to `scripts/all-tests.txt`; `scripts/test_run-all-tests.sh` fails when one is missing. `bash scripts/run-all-tests.sh` runs them all. A CI step that runs under `shell: powershell` also goes in `$WindowsPowerShellTests` in `scripts/Invoke-TestsInWsl.ps1`; the same test checks that list against the workflows. On Windows, run `scripts/Invoke-TestsInWsl.ps1` instead: it runs the list in WSL (git 2.32 or later), because Git Bash's slow process starts make the suites take many times longer there.
 
+## Releasing the sdd Plugin
+
+Several sdd pull requests are often open at once, so none of them picks a version. CI (`test-sdd-release.yml`) fails one that changes `version` in `plugins/sdd/.claude-plugin/plugin.json` and isn't a release.
+
+- **A pull request that changes the plugin** leaves the version alone and adds a note, `plugins/sdd/unreleased/<name>.md`: one or more list items that say what changes for someone who upgrades, in the style of the README's "Upgrading to" sections.
+- **A release** is its own pull request. On a branch from an up-to-date `main`, run `node scripts/sdd-release.mjs prepare` (the next patch version, or give one). It sets the version, moves the notes into a new "Upgrading to" section of the README, and lists the commits since the last release. Edit that section, since the opening lines it writes assume that repositories must re-run `/sdd:init`.
+- **Update repositories from the release commit**, the first on `main` with that version. Later commits can hold unreleased changes under the same number.
+
 ## Python Plugin Dependencies
 
 Plugins with Python runtime dependencies should resolve them via a cascade: (1) check if the current system interpreter already satisfies the deps; (2) install via `uv pip install --python <PY> --system` if `uv` is available, retrying with `--break-system-packages` on failure; (3) fall back to a user-local disposable venv at `${TMPDIR:-/tmp}/<plugin-name>-venv-$(id -u)`, probing for the interpreter at `bin/python` (Unix) or `Scripts/python.exe` (Windows); (4) verify the imports before proceeding.

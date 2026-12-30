@@ -56,6 +56,9 @@ sdd-syntax               | node    | for f in plugins/sdd/cloud-setup.sh plugins
 sdd-unit                 | node22  | node --test "plugins/sdd/scripts/unit/*.test.mjs"
 sdd-smoke                | node    | bash plugins/sdd/scripts/test_sdd.sh
 
+# --- CI: test-sdd-release ---
+sdd-release              | node    | node scripts/test_sdd-release.mjs
+
 # --- CI: test-standup-scripts ---
 standup                  | python3 | python3 plugins/standup/scripts/test_collect.py
 

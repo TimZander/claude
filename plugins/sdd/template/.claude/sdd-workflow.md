@@ -4,7 +4,7 @@
 
 > `scripts/sdd/` and this file come from the sdd plugin, at the version in
 > `.claude/sdd-version`. They are tested there, not in this repository: `plugins/sdd/scripts/test_sdd.sh`
-> in [TimZander/claude](https://github.com/TimZander/claude), at the last commit on `main` whose
+> in [TimZander/claude](https://github.com/TimZander/claude), at the first commit on `main` whose
 > `plugins/sdd/.claude-plugin/plugin.json` has that version. Change them there, then re-run
 > `/sdd:init`.
 
