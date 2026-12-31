@@ -41,15 +41,17 @@
 // (default: the checkout this script is in). Every line that holds text from the specs starts
 // with `- ` and has workflow-command syntax broken, so it can't pass for a verdict.
 //
-// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error. A usage error is found
-// before anything is read, so it prints only the usage text: no verdict line.
+// Exit status: 0 success, 1 failure, 2 usage error, 3 internal error, 128+n when signal n stopped
+// it. A usage error is found before anything is read, so it prints only the usage text: no verdict
+// line. Nor does a stopped run: a caller must read a missing verdict as a failure. spec-diff first
+// stops the CLI and removes its scratch checkout.
 import { createHash } from 'node:crypto'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { constants, tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cleanEnv, gitFromPathOnly, NO_HOOKS, openspecEnv, WHOLE_CHECKOUT } from './sdd-archive.mjs'
+import { AT_TOP, CHECK_OUT, cleanEnv, gitFromPathOnly, keepOpenspecEnv, linksOnDisk, LIST_FILTERS, NO_HOOKS, NOT_AT_TOP, openspecEnv, WHOLE_CHECKOUT, withoutFilters } from './sdd-archive.mjs'
 import { archivedChangeName, commitFlaws, isSpecialMode, isValidChangeName, listOpenspec, listTop, mayBeInOpenspec, readConfig, SYMLINK_MODE, tracksNodeModules, treeEntries, TRUSTED_ROOT } from './sdd-config.mjs'
 
 const SPECS_DIR = 'openspec/specs'
@@ -60,8 +62,20 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 // For git, which lists every file of a commit.
 const MAX_GIT_OUTPUT_BYTES = 8 * MAX_OUTPUT_BYTES
 const CLI_TIMEOUT_MS = 300_000
+const GIT_TIMEOUT_MS = 600_000
 
 export class InternalError extends Error {}
+/** git ran, and said no. */
+class GitFailed extends Error {
+  /** @param {string[]} args @param {number} status @param {Buffer} stdout */
+  constructor(args, status, stdout) {
+    super(`Command failed: git ${args.join(' ')}`)
+    this.status = status
+    this.stdout = stdout
+  }
+}
+/** A signal stopped the command. */
+class Stopped extends Error {}
 
 // --- output ----------------------------------------------------------------------------------
 
@@ -95,6 +109,7 @@ function item(text) {
 /**
  * Loads the parsers of the CLI installed under cliRoot. They aren't public exports, so they are
  * imported by path and probed: a CLI version that moved or reshaped them fails loudly here.
+ * They run in this process, so it keeps only what OpenSpec may see of the environment from here on.
  * @param {string} cliRoot
  * @returns {Promise<Parser>}
  */
@@ -104,6 +119,8 @@ export async function loadParser(cliRoot) {
     throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Run /sdd:setup, which installs it when that is safe. Otherwise it is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\` there`)
   }
   let blocks, tasks
+  gitEnv ??= cleanEnv()
+  keepOpenspecEnv()
   try {
     blocks = await import(pathToFileURL(join(dist, 'core', 'parsers', 'requirement-blocks.js')).href)
     tasks = await import(pathToFileURL(join(dist, 'utils', 'task-progress.js')).href)
@@ -219,13 +236,27 @@ export function codeSpan(text) {
 
 // --- trees -------------------------------------------------------------------------------------
 
+/** What git gets of the environment, once loadParser has cut this process's own. @type {NodeJS.ProcessEnv | null} */
+let gitEnv = null
+
 /**
+ * Throws GitFailed when git says no, and InternalError when it couldn't run or took too long: that is
+ * never an answer.
  * @param {string} cwd
  * @param {string[]} args
  * @returns {Buffer}
  */
 function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, env: cleanEnv(), maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'] })
+  const ran = spawnSync('git', args, {
+    cwd, env: gitEnv ?? cleanEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (ran.error || ran.status === null) {
+    throw new InternalError(`cannot run git (${args.join(' ')}): ${ran.error?.message ?? `stopped by ${ran.signal}`}`)
+  }
+  if (ran.status !== 0) {
+    throw new GitFailed(args, ran.status, ran.stdout)
+  }
+  return ran.stdout
 }
 
 /** @param {string} cwd @param {string[]} args */
@@ -568,41 +599,110 @@ function describeOpenTasks(open) {
 
 // --- running the CLI ---------------------------------------------------------------------------
 
+/** The first signal that arrived while withSignals ran, or 0. */
+let signalled = 0
+/** @type {import('node:child_process').ChildProcess | null} the OpenSpec CLI, while it runs */
+let cliChild = null
+
 /**
- * Runs the OpenSpec CLI installed under cliRoot in cwd.
+ * Runs fn, which leaves files or programs behind if this process just ends, so that a signal stops it
+ * at its next stopIfSignalled instead. Elsewhere a signal ends this process at once.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withSignals(fn) {
+  const onSignal = (/** @type {NodeJS.Signals} */ signal) => {
+    signalled ||= constants.signals[signal]
+    cliChild?.kill(signal)
+  }
+  const signals = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])
+  signals.forEach(x => { process.on(x, onSignal) })
+  try {
+    const result = await fn()
+    // One that arrived during the last step or the clean-up counts too.
+    await stopIfSignalled()
+    return result
+  } finally {
+    signals.forEach(x => { process.off(x, onSignal) })
+  }
+}
+
+/** git is waited for without the event loop, so a signal is only seen when the loop gets a turn, here. */
+async function stopIfSignalled() {
+  await new Promise(done => { setImmediate(done) })
+  if (signalled !== 0) {
+    throw new Stopped()
+  }
+}
+
+/**
+ * Runs the OpenSpec CLI installed under cliRoot in cwd. Call it inside withSignals.
  * @param {string} cliRoot
  * @param {string} cwd
  * @param {string[]} args
+ * @returns {Promise<{ ok: boolean, output: string }>}
  */
-function openspec(cliRoot, cwd, args) {
+async function openspec(cliRoot, cwd, args) {
   const bin = join(cliRoot, 'node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js')
   if (!existsSync(bin)) {
     throw new InternalError(`OpenSpec is not installed in ${cliRoot}. Run /sdd:setup, which installs it when that is safe. Otherwise it is a person's decision (.claude/sdd-workflow.md), once they have read the branch's package.json, package-lock.json, scripts/sdd/ and any .npmrc: \`npm ci --ignore-scripts --include=dev\` there`)
   }
-  const run = spawnSync(process.execPath, [bin, ...args], {
-    cwd, env: { ...openspecEnv(), NO_COLOR: '1' }, encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
+  await stopIfSignalled()
+  /** @type {{ error: import('node:child_process').ExecFileException | null, output: string }} */
+  const { error, output } = await new Promise(done => {
+    cliChild = execFile(process.execPath, [bin, ...args], {
+      cwd, env: { ...openspecEnv(), NO_COLOR: '1' }, encoding: 'utf8', shell: false, timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
+    }, (error, stdout, stderr) => { done({ error, output: `${stdout}${stderr}` }) })
+    cliChild.stdin?.end()
   })
-  if (run.error || run.signal || run.status === null) {
-    throw new InternalError(`the OpenSpec CLI could not run: ${run.error ? run.error.message : `killed by ${run.signal}`}`)
+  cliChild = null
+  await stopIfSignalled()
+  // Its code is the exit status; without one the CLI didn't start, was killed or printed too much.
+  if (error !== null && typeof error.code !== 'number') {
+    throw new InternalError(`the OpenSpec CLI could not run: ${error.signal ? `killed by ${error.signal}` : error.message}`)
   }
-  return { ok: run.status === 0, output: `${run.stdout ?? ''}${run.stderr ?? ''}` }
+  return { ok: error === null, output }
 }
 
 /**
- * Runs fn with a detached worktree of ref, and always removes it.
+ * The settings of the filters git would run in dir. @param {string} dir @returns {string} bytes
+ */
+function filtersIn(dir) {
+  try {
+    return runGit(dir, LIST_FILTERS).toString('latin1')
+  } catch (error) {
+    // 1: there are none.
+    if (error instanceof GitFailed && error.status === 1) {
+      return ''
+    }
+    throw error
+  }
+}
+
+/**
+ * Runs fn with a detached worktree of ref, its files as they are committed, and always removes it.
+ * Call it inside withSignals.
  * @template T
  * @param {string} repo
  * @param {string} ref
- * @param {(dir: string) => T} fn
- * @returns {T}
+ * @param {(dir: string) => Promise<T>} fn
+ * @returns {Promise<T>}
  */
-function withWorktree(repo, ref, fn) {
+async function withWorktree(repo, ref, fn) {
   // Only read from disk, for a comment on the PR: git stages nothing here, as `verify` does.
   const parent = mkdtempSync(join(tmpdir(), 'sdd-specs-'))
   const dir = join(parent, 'tree')
   try {
-    git(repo, [...NO_HOOKS, ...WHOLE_CHECKOUT, 'worktree', 'add', '--detach', '--quiet', '--end-of-options', dir, ref])
-    return fn(dir)
+    const asCommitted = [...NO_HOOKS, ...WHOLE_CHECKOUT]
+    git(repo, [...asCommitted, 'worktree', 'add', '--no-checkout', '--detach', '--quiet', '--end-of-options', dir, ref])
+    await stopIfSignalled()
+    if (git(dir, AT_TOP).trim() !== 'true') {
+      throw new InternalError(NOT_AT_TOP)
+    }
+    git(dir, [...asCommitted, ...withoutFilters(filtersIn(dir)), ...CHECK_OUT])
+    await stopIfSignalled()
+    return await fn(dir)
   } finally {
     let removed = true
     try {
@@ -633,7 +733,10 @@ function withWorktree(repo, ref, fn) {
 function commit(repo, rev) {
   try {
     return git(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`]).trim()
-  } catch {
+  } catch (error) {
+    if (error instanceof InternalError) {
+      throw error
+    }
     throw new InternalError(`${rev} is not a commit`)
   }
 }
@@ -646,6 +749,13 @@ async function cmdPin(env, change) {
   const rule = env.config.changeNames
   if (!isValidChangeName(change, rule)) {
     console.error(`sdd-specs: not a valid change name: ${JSON.stringify(change)}`)
+    return 1
+  }
+  // The pins would be written through one, outside the repository; CI refuses them all.
+  const links = linksOnDisk(env.repo, 'openspec')
+  if (links.length > 0) {
+    console.error('sdd-specs: not pinned: openspec/ can\'t have links. Replace each with what it points to:')
+    links.forEach(x => { console.error(`  - symbolic link: ${clean(Buffer.from(x, 'latin1').toString('utf8'))}`) })
     return 1
   }
   const tree = new Tree({ dir: env.repo })
@@ -981,11 +1091,11 @@ function diffFolders(parent) {
     out = git(parent, ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'diff', '--no-index', '--no-color',
       '--no-renames', '--no-ext-diff', '--no-textconv', '--', 'before', 'after'])
   } catch (error) {
-    const failed = /** @type {{ status?: number, stdout?: Buffer }} */ (error)
-    if (failed.status !== 1) {
-      throw new InternalError('git diff failed')
+    // 1: they differ.
+    if (!(error instanceof GitFailed) || error.status !== 1) {
+      throw error instanceof InternalError ? error : new InternalError('git diff failed')
     }
-    out = failed.stdout?.toString('utf8') ?? ''
+    out = error.stdout.toString('utf8')
   }
   return out.split('\n').map(x => /^(diff --git|---|\+\+\+) /.test(x)
     ? x.replace(/\b([ab])\/(?:before|after)\//g, '$1/openspec/specs/')
@@ -1025,23 +1135,41 @@ async function cmdSpecDiff(env, baseRev, resultRev, out) {
   const open = fromPr.map(change => ({ change, ...openTasks(parser, p.result, change) })).filter(x => x.count > 0)
   const openItems = open.map(x => `tasks-open: ${x.change}: ${describeOpenTasks(x).replace(/ unfinished tasks?/, '')}`)
 
+  const ended = await withSignals(() => archivedDiff(env, p.resultSha, active))
+  if ('failed' in ended) {
+    const error = { change: ended.failed, output: ended.output }
+    return done('failure', diffComment({ fromPr, onBase, shared, open, diff: null, error }),
+      [...openItems, `\`openspec archive ${ended.failed}\` failed; the PR comment shows why`])
+  }
+  return done('success', diffComment({ fromPr, onBase, shared, open, diff: ended.diff, error: null }), openItems)
+}
+
+/**
+ * The main specs' diff once these changes are archived in a scratch checkout, or the first that
+ * doesn't archive. Call it inside withSignals.
+ * @param {Env} env
+ * @param {string} sha
+ * @param {string[]} active
+ * @returns {Promise<{ diff: string } | { failed: string, output: string }>}
+ */
+async function archivedDiff(env, sha, active) {
   const scratch = mkdtempSync(join(tmpdir(), 'sdd-diff-'))
   try {
-    return withWorktree(env.repo, p.resultSha, dir => {
+    return await withWorktree(env.repo, sha, async dir => {
       const specs = join(dir, 'openspec', 'specs')
       const copySpecs = (/** @type {string} */ side) => existsSync(specs)
         ? cpSync(specs, join(scratch, side), { recursive: true })
         : mkdirSync(join(scratch, side), { recursive: true })
       copySpecs('before')
       for (const name of active) {
-        const run = openspec(env.cliRoot, dir, ['archive', name, '--yes'])
+        const run = await openspec(env.cliRoot, dir, ['archive', name, '--yes'])
         if (!run.ok) {
-          return done('failure', diffComment({ fromPr, onBase, shared, open, diff: null, error: { change: name, output: run.output } }),
-            [...openItems, `\`openspec archive ${name}\` failed; the PR comment shows why`])
+          return { failed: name, output: run.output }
         }
       }
       copySpecs('after')
-      return done('success', diffComment({ fromPr, onBase, shared, open, diff: diffFolders(scratch), error: null }), openItems)
+      const diff = diffFolders(scratch)
+      return { diff }
     })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
@@ -1091,7 +1219,10 @@ export async function main(argv) {
     if (spec.findsRepo) {
       try {
         repo = git(repo, ['rev-parse', '--show-toplevel']).trim()
-      } catch {
+      } catch (error) {
+        if (error instanceof InternalError && existsSync(repo)) {
+          throw error
+        }
         throw new InternalError(`${repo} is not a git repository`)
       }
     }
@@ -1102,6 +1233,10 @@ export async function main(argv) {
     const env = { repo, cliRoot, config, parser: () => (loaded ??= loadParser(cliRoot)) }
     return await spec.run(env, positional, opts)
   } catch (error) {
+    // Whatever the error: the signal may also have ended a git call.
+    if (signalled !== 0) {
+      return 128 + signalled
+    }
     const message = error instanceof Error ? error.message.split('\n')[0] : String(error)
     console.error(`sdd-specs: ${message}`)
     if (spec.verdict) {

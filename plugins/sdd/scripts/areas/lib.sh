@@ -35,9 +35,10 @@ on_windows() {
 }
 
 # Writes a file that makes one step fail inside sdd-archive.mjs, check-specs.mjs or
-# sdd-azure-pr.mjs, and sets SHIM to the NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
+# sdd-azure-pr.mjs (or sdd-specs.mjs), and sets SHIM to the NODE_OPTIONS that loads it. A fake git on PATH wouldn't do: on Windows, Node only runs an .exe.
 #   SDD_FAKE_GIT=<words>    a git call whose arguments hold these words fails
 #   SDD_HANG_GIT=<words>    one never ends (within $HANG seconds)
+#   SDD_SHORT_LIMIT=<ms>    a git call with a time limit gets this one
 #   SDD_FAKE_SAY=<line>     `git write-tree` prints this line on its error output, then runs
 #   SDD_FAKE_RENAME=<name>  renaming a folder to this name fails
 #   SDD_FAKE_OPEN=1         opening verify's log file fails
@@ -45,11 +46,12 @@ node_shim() {
     cat > "$TMP_ROOT/shim.cjs" <<'SHIM'
 const childProcess = require('node:child_process')
 const fs = require('node:fs')
-const { SDD_FAKE_GIT: words, SDD_HANG_GIT: hang, SDD_FAKE_SAY: line, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open } = process.env
+const { SDD_FAKE_GIT: words, SDD_HANG_GIT: hang, SDD_FAKE_SAY: line, SDD_FAKE_RENAME: name, SDD_FAKE_OPEN: open, SDD_SHORT_LIMIT: limit } = process.env
 const { openSync, renameSync } = fs
 for (const how of ['spawnSync', 'spawn']) {
   const real = childProcess[how]
   childProcess[how] = (command, args, options) => {
+    if (command === 'git' && limit && options.timeout) { options = { ...options, timeout: Number(limit) } }
     if (command === 'git' && line && args.includes('write-tree')) {
       const script = 'console.error(process.argv[1]); process.exit(require("child_process").spawnSync("git", process.argv.slice(2), { stdio: "inherit" }).status)'
       return real(process.execPath, ['-e', script, '--', line, ...args], { ...options, env: { ...options.env, NODE_OPTIONS: '' } })
@@ -108,6 +110,8 @@ install_stub() {
     echo '{"type":"module"}' > "$pkg/dist/package.json"
     # Just enough of OpenSpec's parsers: requirement blocks, delta sections, task lines.
     cat > "$pkg/dist/core/parsers/requirement-blocks.js" <<'EOF'
+// As the CLI below: OpenSpec's code never sees these, in whatever process it runs.
+if (process.env.AZURE_DEVOPS_EXT_PAT || process.env.DB_PASS) { throw new Error('OpenSpec\'s parsers got a secret') }
 const HEADER = /^###\s+Requirement:\s*(.+?)\s*$/
 function blocksOf(lines) {
   const out = []
@@ -147,6 +151,7 @@ export function parseDeltaSpec(content) {
 }
 EOF
     cat > "$pkg/dist/core/profiles.js" <<'EOF'
+if (process.env.AZURE_DEVOPS_EXT_PAT || process.env.DB_PASS) { throw new Error('OpenSpec\'s profiles got a secret') }
 export const getProfileWorkflows = (profile, custom) => profile === 'custom' ? custom ?? [] : ['propose', 'explore', 'apply', 'update', 'sync', 'archive']
 EOF
     cat > "$pkg/dist/utils/task-progress.js" <<'EOF'

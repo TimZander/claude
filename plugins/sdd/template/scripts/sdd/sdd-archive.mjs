@@ -259,6 +259,16 @@ export function openspecEnv() {
 }
 
 /**
+ * Leaves this process only openspecEnv(), before it loads OpenSpec's code itself. What it runs later
+ * and needs more (git, a credential) takes a cleanEnv() from before.
+ */
+export function keepOpenspecEnv() {
+  const kept = openspecEnv()
+  Object.keys(process.env).filter(x => !(x in kept)).forEach(x => { delete process.env[x] })
+  Object.assign(process.env, kept)
+}
+
+/**
  * This process's environment for git and sdd's own scripts: no GitHub tokens, no LFS downloads, and commits read as
  * they are, not as a refs/replace/ entry shows them. Nor any name that points git at another
  * repository, work tree or index than the folder it runs in: a git hook sets some (pre-commit,
@@ -516,7 +526,7 @@ function changedOutside(root, base, result) {
  * @param {string} path from root, with slashes
  * @returns {string[]} their paths from root (bytes)
  */
-function linksOnDisk(root, path) {
+export function linksOnDisk(root, path) {
   const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
   if (stat?.isSymbolicLink()) {
     return [bytes(path)]

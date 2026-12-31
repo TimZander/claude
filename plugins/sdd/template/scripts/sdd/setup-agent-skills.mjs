@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openspecEnv } from './sdd-archive.mjs'
+import { keepOpenspecEnv, openspecEnv } from './sdd-archive.mjs'
 import { readConfig } from './sdd-config.mjs'
 
 /** @param {string | undefined} value */
@@ -56,6 +56,7 @@ async function leftOut(settings) {
     parts.push('commands')
   }
   try {
+    keepOpenspecEnv()
     // OpenSpec's own rule. A version without this file only loses the workflows' names here.
     const { getProfileWorkflows } = await import(pathToFileURL(join(openspecRoot, 'dist', 'core', 'profiles.js')).href)
     const generated = getProfileWorkflows(settings.profile, settings.workflows)

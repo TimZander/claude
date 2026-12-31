@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [npm-scripts, check-specs, pins, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, trusted-setup, trusted-attacks, old-node, azure-pr-merge, azure-pr-find, azure-pr-attacks, azure-pr-checkout, azure-pr-completion, azure-pr-failures, azure-pr-refusals]
+        area: [npm-scripts, check-specs, pins, specs-rules, usage, init, azure-init, settings, session-report, texts, installed, archive, verify, trusted-setup, trusted-attacks, old-node, azure-pr-merge, azure-pr-find, azure-pr-attacks, azure-pr-checkout, azure-pr-completion, azure-pr-failures, azure-pr-refusals]
     name: ${{ matrix.area }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15

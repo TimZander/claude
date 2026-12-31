@@ -412,6 +412,23 @@ pipeline definition outside this repository's control, and a way for `/sdd:archi
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
 
+## Upgrading to 0.5.19
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `scripts/sdd/` and `.claude/sdd-version`. What changes, in `sdd-specs.mjs` but for the
+second item, from checking it against the plugin's new [contract](CONTRACT.md):
+
+- **`npm run spec:pin` refuses a link anywhere under `openspec/`.** It wrote through a linked
+  `base-pins.json`, over the file it pointed to. The checks already refused such links in a PR.
+- **OpenSpec's code never sees the environment's secrets,** also where sdd loads it into its own
+  process: its parsers here, and its list of workflows in `setup-agent-skills.mjs`. 0.5.18 kept them
+  from the CLI only. git still has them, without GitHub's tokens.
+- **`spec-diff` reads the files as they are committed,** whatever git filters your clone has, and
+  stops with the reason when `core.worktree` points its checkout at another folder.
+- **A signal stops `spec-diff` cleanly:** it ends the CLI, removes its scratch checkout and exits
+  with 128 plus the signal's number, without a verdict line. It left all three behind.
+- **A git call that hangs is ended after 10 minutes,** and the reason says so.
+
 ## Upgrading to 0.5.18
 
 Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
@@ -1064,6 +1081,11 @@ Re-run `/sdd:init`. Then:
   Pins written by timzander.com's `spec:pin` are already in this format.
 
 
+## Changing the plugin
+
+[CONTRACT.md](CONTRACT.md) says what the scripts promise, what they don't, and the rules every one of
+them follows. Read it before changing or reviewing them.
+
 ## Tests
 
 ```
@@ -1087,6 +1109,6 @@ you changed rather than all of them; the `symlinks` area prints `skip:` there un
 makes real links. CI (`test-sdd-scripts.yml`) runs the unit tests on Linux, macOS and Windows,
 each area as its own job on Linux and macOS, and on Windows, also one job each, the areas where
 Windows differs: `npm-scripts`, `check-specs` (a linked worktree's index path is `C:/...`
-there), `pins`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
+there), `pins`, `specs-rules`, `usage`, `init`, `azure-init`, `settings`, `session-report`, `texts`,
 `installed`, `archive`, `verify`, `old-node`, and the `azure-pr-*` ones. `old-node`
 also runs there on a real Node 20, which the scripts refuse.

@@ -100,7 +100,8 @@ printf '%s\n' "$out" | grep -qxF "sdd: warning: OpenSpec's agent skills were not
 # Nor are skills that the user's own OpenSpec settings leave out: those are kept, with a warning
 # that says how to get the rest.
 echo '{"profile":"custom","delivery":"commands","workflows":["apply"]}' > "$XDG_CONFIG_HOME/openspec/config.json"
-out="$(ss)"
+# (OpenSpec's code, loaded for the names, would refuse to with the secret in sight.)
+out="$(DB_PASS=secret ss)"
 printf '%s\n' "$out" | grep -qF 'sdd: warning: your OpenSpec settings leave out skills and the workflows propose, explore, update, sync, archive: ' || { echo "$out"; fail "a narrowed profile not reported"; }
 printf '%s\n' "$out" | grep -qF '`bash scripts/sdd/openspec.sh config profile core`' || { echo "$out"; fail "no remedy for a narrowed profile"; }
 echo '{"profile":"custom","delivery":"skills"}' > "$XDG_CONFIG_HOME/openspec/config.json"
