@@ -16,6 +16,11 @@ set -euo pipefail
 # Its place in the description then still has that text, or, when an upload
 # failed halfway, a broken image.
 #
+# Where gh's GraphQL calls are refused but its REST calls work (a Claude Code
+# cloud session), the GitHub PR is found and opened with `gh api` instead of
+# `gh pr`. gh uploads images only through `gh pr create`, so there every
+# image is an ATTACH_BY_HAND line.
+#
 # Exit codes:
 #   0 — PR created successfully
 #   1 — Error (pre-flight failure, push failure, PR creation failure)
@@ -235,15 +240,37 @@ if [[ "$PLATFORM" == "github" ]]; then
         echo "Error: GitHub CLI (gh) is required to create PRs on GitHub. Install from https://cli.github.com" >&2
         exit 1
     }
-    gh auth status >/dev/null 2>&1 || {
+    # owner/repo is the last two parts of origin's path, whatever its form
+    # (https://github.com/o/r.git, git@github.com:o/r.git, ssh://...).
+    SLUG=$(printf '%s' "$REMOTE_URL" | sed -E -e 's#/+$##' -e 's#\.git$##' -e 's#^.*[/:]([^/:]+/[^/:]+)$#\1#')
+    [[ "$SLUG" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || SLUG=""
+    OWNER="${SLUG%%/*}"
+
+    # `gh pr` needs GraphQL. `gh auth status` alone is no test: in a cloud
+    # session it calls a token invalid that REST accepts.
+    GH_MODE=""
+    if gh api graphql -f query='{viewer{login}}' >/dev/null 2>&1; then
+        GH_MODE=porcelain
+    elif [[ -n "$SLUG" ]] && gh api "repos/$SLUG" --jq .full_name >/dev/null 2>&1; then
+        GH_MODE=rest
+        echo "GitHub's GraphQL API is refused here; using its REST API for $SLUG." >&2
+    else
         echo "Error: Not authenticated with GitHub CLI. Run 'gh auth login'." >&2
         exit 1
-    }
+    fi
 
-    EXISTING_PR=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[0].url' 2>/dev/null || true)
+    if [[ "$GH_MODE" == porcelain ]]; then
+        EXISTING_PR=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[0].url' 2>/dev/null || true)
+    else
+        EXISTING_PR=$(gh api -X GET "repos/$SLUG/pulls" -f head="$OWNER:$BRANCH" -f base="$BASE" -f state=open --jq '.[0].html_url // empty' 2>/dev/null || true)
+    fi
     if [[ -n "$EXISTING_PR" ]]; then
         echo "Error: A PR already exists for this branch: $EXISTING_PR" >&2
-        echo "Use 'gh pr edit' to update it." >&2
+        if [[ "$GH_MODE" == porcelain ]]; then
+            echo "Use 'gh pr edit' to update it." >&2
+        else
+            echo "Update it with 'gh api -X PATCH repos/$SLUG/pulls/<number>'." >&2
+        fi
         exit 1
     fi
 
@@ -372,7 +399,22 @@ drop_failed_uploads() {
 
 # ── Create PR ────────────────────────────────────────────────────────
 
-if [[ "$PLATFORM" == "github" ]]; then
+if [[ "$PLATFORM" == "github" && "$GH_MODE" == rest ]]; then
+    REST_ARGS=(gh api "repos/$SLUG/pulls" -f title="$TITLE" -f head="$BRANCH" -f base="$BASE" -F body=@"$BODY_FILE")
+    if [[ "$DRAFT" == true ]]; then
+        REST_ARGS+=(-F draft=true)
+    fi
+    if [[ ${#ATTACH_LABELS[@]} -gt 0 ]]; then
+        echo "Warning: images can't be uploaded over GitHub's REST API; attach them by hand." >&2
+    fi
+    PR_URL=$("${REST_ARGS[@]}" --jq .html_url) || {
+        echo "Error: PR creation failed; gh's message is above." >&2
+        exit 1
+    }
+    printf '%s\n' "$PR_URL"
+    print_by_hand
+
+elif [[ "$PLATFORM" == "github" ]]; then
     GH_ARGS=(gh pr create --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE")
     if [[ "$DRAFT" == true ]]; then
         GH_ARGS+=(--draft)

@@ -2,10 +2,10 @@
 # Cloud environment setup for spec-driven development with the sdd plugin.
 #
 # Paste this file into the cloud environment's settings (environment menu → Edit → Setup
-# script). It sets up an environment for sdd work: the sdd, handoff and ci plugins, gh, and a
-# short ~/.claude/CLAUDE.md that points every session at the repository's sdd workflow and
-# carries the session rules every repository shares (relaying, CI minutes). Nothing else: no
-# shared team standards and no other plugins.
+# script). It sets up an environment for sdd work: the sdd, handoff, ci, craft-pr and
+# deep-review plugins, gh, and a short ~/.claude/CLAUDE.md that points every session at the
+# repository's sdd workflow and carries the session rules every repository shares (reviews,
+# PRs, relaying, CI minutes). Nothing else: no shared team standards and no other plugins.
 #
 # Runs as root on Ubuntu 24.04 BEFORE Claude Code launches, and only when no cached
 # environment exists. Editing it forces a cache rebuild.
@@ -49,8 +49,10 @@ APT_PID=$!
 # A cloud session ignores plugins a repository enables in its own .claude/settings.json,
 # so the plugins are installed through the plugin system here: sdd for the flow, handoff
 # (/handoff, /pickup, /handoff:relay, and their shortcuts /hh, /hp, /hr) for resuming work in a
-# new session, and ci (/ci:init, /ci:update, /ci:minutes) for the shared CI in
-# TimZander/ci-recipes. Each install is independent: one that fails doesn't stop the others. `claude` may not be on PATH yet while
+# new session, ci (/ci:init, /ci:update, /ci:minutes) for the shared CI in
+# TimZander/ci-recipes, craft-pr (/craft-pr) for PR titles and descriptions, and deep-review
+# (/deep-review), whose sdd mode is the review for high-risk changes. Each install is
+# independent: one that fails doesn't stop the others. `claude` may not be on PATH yet while
 # the setup script runs, so look in the usual install locations as well.
 CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
 if [ -z "$CLAUDE_BIN" ]; then
@@ -68,7 +70,7 @@ if [ -n "$CLAUDE_BIN" ]; then
     # `plugin install` leaves a plugin that is already installed at its old version, which an
     # environment rebuilt over an older cache would keep, so each is also updated to the
     # marketplace's version.
-    for plugin in sdd handoff ci; do
+    for plugin in sdd handoff ci craft-pr deep-review; do
         if "$CLAUDE_BIN" plugin install "${plugin}@${MARKETPLACE_NAME}"; then
             "$CLAUDE_BIN" plugin update "${plugin}@${MARKETPLACE_NAME}" \
                 || echo "WARNING: the ${plugin} plugin did not update"
@@ -79,7 +81,7 @@ if [ -n "$CLAUDE_BIN" ]; then
     echo "--- plugins after install ---"
     "$CLAUDE_BIN" plugin list || true
 else
-    echo "WARNING: claude CLI not found — the sdd, handoff and ci plugins were not installed"
+    echo "WARNING: claude CLI not found — the sdd, handoff, ci, craft-pr and deep-review plugins were not installed"
 fi
 
 # ------------------------------------------------------------- instructions
@@ -106,8 +108,12 @@ skills). Not every repository uses it, so check which kind this one is before ch
   again this session); or never (`/sdd:opt-out`, which adds that line to its `CLAUDE.md` and
   commits it).
   Never run `/sdd:init` unasked: setting up a repository is the owner's decision.
-- **Use the sdd reviews.** `/sdd:spec-review` for the spec, `/sdd:conformance-review` for the
-  code, and what the workflow adds for high-risk changes.
+- **Use the sdd reviews.** `/sdd:spec-review` for the spec and `/sdd:conformance-review` for the
+  code. A high-risk change also gets `/deep-review` on its branch (its sdd mode puts security
+  first) and an attack test, in place of a separate security review: high-risk means it decides
+  what merges, handles secrets, or runs untrusted code.
+- **Write the PR with `/craft-pr`.** It writes the title and description and runs the sdd
+  checks. In a cloud session `/craft-pr --create` opens the PR over the REST API.
 - **Hand off on purpose.** Before a pause or the end of a session, run `/handoff` (`/hh`);
   resume with `/pickup` (`/hp`). This container is reclaimed after a period of inactivity, so
   `/handoff` commits and pushes the note to the work branch, and `/pickup` deletes it again once

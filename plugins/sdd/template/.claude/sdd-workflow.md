@@ -140,5 +140,6 @@ doesn't carry over.
   not a general code review: the spec was already reviewed for intent, so the code is checked
   against it.
 - **High-risk changes get more.** A change that decides what merges, handles secrets or runs
-  untrusted code also gets `/security-review` on its diff and an attack test before it merges:
-  try the inputs an attacker would use and check each is refused.
+  untrusted code also gets `/deep-review` on its branch (its sdd mode puts security first) and an
+  attack test before it merges: try the inputs an attacker would use and check each is refused.
+  Where the deep-review plugin isn't installed, run `/security-review` on its diff instead.

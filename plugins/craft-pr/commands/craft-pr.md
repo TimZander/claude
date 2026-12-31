@@ -320,7 +320,7 @@ Output the full markdown description in a code block:
 
 - **Code review:** run `/sdd:conformance-review <change>` (one per name in `SDD_CHANGES`; with none, leave out `<change>`) — in a spec-driven repository it *is* the code review, in place of `/deep-review`.
 - **Spec review:** `/sdd:spec-review <change>` should have run on each change before any code was written.
-- **High-risk changes:** if this change decides what merges, handles secrets, or runs untrusted input, it also needs a full security review of its diff and an attack test (the inputs an attacker would use, each shown to be refused) before it merges.
+- **High-risk changes:** if this change decides what merges, handles secrets, or runs untrusted input, it also needs `/deep-review` on its branch (its sdd mode puts security first; where deep-review isn't installed, a full security review of its diff) and an attack test (the inputs an attacker would use, each shown to be refused) before it merges.
 - **Archive after merge:** once this PR merges, archive the change in its own PR with `/sdd:archive-pr` — never in this one.
 
 If there are `SDD_OPEN_TASK` lines, also list them here as `<change>: <task>`: each needs ticking, or ` - not done: <reason>` after its text (a space before the dash), committed; `--create` will ask before going ahead.
@@ -384,7 +384,7 @@ bash "<script-path>" --title "<title>" --body-file "<body-file-path>" --base "<b
 
 Pass `--images-checked` only if you did Step 5c and nothing in it stopped you.
 
-Pass one `--attach` for each `_Attach: <label>_` in the description that has a file, with exactly the same label; in the path, write a `'` as `'\''`. The script uploads them when it can (GitHub, with gh 2.103.0 or later) and prints an `ATTACH_BY_HAND=<label>|<file>` line for each one that is not in the PR.
+Pass one `--attach` for each `_Attach: <label>_` in the description that has a file, with exactly the same label; in the path, write a `'` as `'\''`. The script uploads them when it can (GitHub, with gh 2.103.0 or later, where gh's GraphQL API works) and prints an `ATTACH_BY_HAND=<label>|<file>` line for each one that is not in the PR.
 
 Always pass `--base "<base>"` with the resolved value from Step 0 (even when it is `main`) — this keeps the command and script in lockstep if defaults ever diverge. If the user passed `--draft`, include the `--draft` flag.
 
