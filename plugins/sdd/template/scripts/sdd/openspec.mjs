@@ -5,14 +5,10 @@
 //
 //   node openspec.mjs <openspec.js> <openspec args...>
 import { pathToFileURL } from 'node:url'
-import { gitFromPathOnly, openspecEnv } from './sdd-archive.mjs'
+import { gitFromPathOnly, keepOpenspecEnv } from './sdd-archive.mjs'
 
 gitFromPathOnly()
 const [node, , bin, ...args] = process.argv
-const env = openspecEnv()
-for (const name of Object.keys(process.env)) {
-  delete process.env[name]
-}
-Object.assign(process.env, env)
+keepOpenspecEnv()
 process.argv = [node, bin, ...args]
 await import(pathToFileURL(bin).href)

@@ -66,35 +66,26 @@ Use the shared helper; don't write a second one. "Known gaps" are places that br
 
 | # | Rule | Helper | Known gaps |
 |---|---|---|---|
-| R1 | Never read or write through a link from the repository, except a linked `CLAUDE.md` whose target is inside it | `commitFlaws`, `indexFlaws` | G1, G2 |
+| R1 | Never read or write through a link from the repository, except a linked `CLAUDE.md` whose target is inside it | `commitFlaws`, `indexFlaws`, `linksOnDisk` | G2 |
 | R2 | Never run a program found in the repository or a `node_modules/.bin` | `gitFromPathOnly`, `findBash`, `findAz` | |
-| R3 | OpenSpec's code gets only the environment names it needs | `openspecEnv` | G3 |
+| R3 | OpenSpec's code gets only the environment names it needs | `openspecEnv`; `keepOpenspecEnv` to load it in-process | |
 | R4 | git works on the folder the script chose, whatever the environment says | `cleanEnv`, `AT_TOP` | G4 |
-| R5 | A temporary checkout holds the commit as it is: no filters, hooks or sparse patterns | `WHOLE_CHECKOUT`, `NO_HOOKS`, `withoutFilters` | G5 |
-| R6 | A stopped run removes its scratch files, ends what it started, and says what it may already have done | `scratchFolder` | G6 |
+| R5 | A temporary checkout holds the commit as it is: no filters, hooks or sparse patterns | `WHOLE_CHECKOUT`, `NO_HOOKS`, `withoutFilters` | |
+| R6 | A stopped run removes its scratch files, ends what it started, and says what it may already have done | `scratchFolder` | |
 | R7 | Every call that can hang has a time limit, and nothing waits for a prompt | none shared | G7 |
 | R8 | Text from a branch is quoted, with workflow commands broken | `neutralise`, `clean`, `shown` | |
 | R9 | An answer is read from standard output alone, and only in exactly the expected form | `idIn`, `gateProblems` | |
 
 ### Known gaps
 
-G1 to G6 were reproduced at 0.5.18, on Linux with the tests' stub OpenSpec. G7 and G8
-were read from the code.
+A closed gap's number isn't used again. G2 and G4 were reproduced at 0.5.18, on Linux with the tests'
+stub OpenSpec. G7 and G8 were read from the code.
 
-- **G1.** `sdd-specs.mjs pin` writes through a linked `base-pins.json`, over a file outside the
-  repository.
 - **G2.** `sdd-init.sh` writes through a linked `package.json`, `.gitignore` or `scripts/`.
-- **G3.** `sdd-specs.mjs` loads OpenSpec's parsers into its own process, so they see everything in
-  the environment, such as `AZURE_DEVOPS_EXT_PAT`. `sdd-archive.sh verify` reaches them too.
 - **G4.** `sdd-azure.mjs remote` obeys `GIT_DIR`, so it can name another repository's origin.
   `sdd-init.sh` calls it that way; `sdd-azure-pr.sh` clears the variable first.
-- **G5.** `sdd-specs.mjs spec-diff` runs this clone's smudge filters, so its diff can differ from the
-  commit.
-- **G6.** `sdd-specs.mjs spec-diff`, when terminated, leaves its scratch folders and a registered
-  worktree, and the `openspec` it started goes on.
-- **G7.** No time limit on: `check-specs.mjs`; git in `sdd-specs.mjs`; `openspec archive` in
-  `sdd-archive.sh run`; `npm ci` and the skill generation in `setup.sh`. In CI
-  the job's 15 minutes are the only limit.
+- **G7.** No time limit on: `check-specs.mjs`; `openspec archive` in `sdd-archive.sh run`; `npm ci`
+  and the skill generation in `setup.sh`. In CI the job's 15 minutes are the only limit.
 - **G8.** `sdd-archive.sh run` exits 1, not 3, when OpenSpec isn't installed.
 
 ## Changing the plugin
@@ -111,6 +102,5 @@ were read from the code.
 - Are the non-goals right? Most restate limits the README or a script's header already gives. New
   here: running a branch's scripts by hand, an attacker on the user's machine, and other OpenSpec
   versions.
-- G1 and G2 need someone to run sdd on a branch with a planted link. For G1 that
-  also runs the branch's scripts, which is a non-goal above. Fix them, or accept them?
+- G2 needs someone to run `/sdd:init` on a branch with a planted link. Fix it, or accept it?
 - Should R7 cover commands a person runs and can stop with Ctrl+C, or only CI and unattended runs?
