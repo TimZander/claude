@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# sdd smoke test, area cloud-setup: cloud-setup.sh: sdd, handoff and ci only, always exits 0.
+# sdd smoke test, area cloud-setup: cloud-setup.sh: sdd, handoff, ci, craft-pr and deep-review only,
+# always exits 0.
 # Run it through the runner: bash plugins/sdd/scripts/test_sdd.sh cloud-setup
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-# --- cloud-setup.sh: sdd, handoff and ci only, always exits 0, updates an existing marketplace ---------
+# --- cloud-setup.sh: its five plugins only, always exits 0, updates an existing marketplace ---------
+CS_PLUGINS="sdd handoff ci craft-pr deep-review"
 CS="$SCRIPT_DIR/../cloud-setup.sh"
 fake="$TMP_ROOT/fakebin"
 mkdir -p "$fake"
@@ -30,16 +32,15 @@ cs_run() {
 cs_run
 [ "$cs_status" -eq 0 ] || { echo "$cs_out"; fail "cloud-setup exited $cs_status"; }
 grep -qx 'plugin marketplace add TimZander/claude' "$FAKE_LOG" || { cat "$FAKE_LOG"; fail "cloud-setup did not add the marketplace"; }
-grep -qx 'plugin install sdd@tzander-skills' "$FAKE_LOG" || fail "cloud-setup did not install sdd"
-grep -qx 'plugin install handoff@tzander-skills' "$FAKE_LOG" || fail "cloud-setup did not install handoff"
-grep -qx 'plugin install ci@tzander-skills' "$FAKE_LOG" || fail "cloud-setup did not install ci"
-[ "$(grep -c '^plugin install ' "$FAKE_LOG")" = 3 ] || fail "cloud-setup installed more than sdd, handoff and ci"
-grep -q '=== sdd setup finished' "$TMP_ROOT/cshome/setup-script.log" || fail "cloud-setup wrote no log"
-for p in sdd handoff ci; do
+for p in $CS_PLUGINS; do
+    grep -qx "plugin install $p@tzander-skills" "$FAKE_LOG" || { cat "$FAKE_LOG"; fail "cloud-setup did not install $p"; }
     # `plugin install` leaves an installed plugin at its old version, so each is updated too.
     grep -qx "plugin update $p@tzander-skills" "$FAKE_LOG" || { cat "$FAKE_LOG"; fail "cloud-setup did not update $p"; }
 done
-pass "cloud-setup installs sdd, handoff and ci and nothing else, updates them, and logs it"
+[ "$(grep -c '^plugin install ' "$FAKE_LOG")" = 5 ] || fail "cloud-setup installed more than $CS_PLUGINS"
+[ "$(grep -c '^plugin update ' "$FAKE_LOG")" = 5 ] || fail "cloud-setup updated more than $CS_PLUGINS"
+grep -q '=== sdd setup finished' "$TMP_ROOT/cshome/setup-script.log" || fail "cloud-setup wrote no log"
+pass "cloud-setup installs sdd, handoff, ci, craft-pr and deep-review and nothing else, updates them, and logs it"
 md="$TMP_ROOT/cshome/.claude/CLAUDE.md"
 [ -f "$md" ] || fail "cloud-setup wrote no ~/.claude/CLAUDE.md"
 grep -q 'sdd-workflow.md' "$md" || fail "CLAUDE.md does not point at the sdd workflow"
@@ -53,7 +54,10 @@ grep -q 'passes 300,000 it runs `/handoff:relay`' "$md" || fail "CLAUDE.md does 
 grep -q '`/ci:minutes <pr>`' "$md" || fail "CLAUDE.md does not say to count CI minutes"
 grep -q 'TimZander/ci-recipes' "$md" || fail "CLAUDE.md does not point at ci-recipes"
 grep -q 'never run `/ci:init`' "$md" || fail "CLAUDE.md does not say to ask before /ci:init"
-pass "cloud-setup writes a CLAUDE.md that points at the workflow, honors an opt-out, asks once before /sdd:init, and carries the relay and CI-minutes rules"
+grep -q 'high-risk change.*`/deep-review`' "$md" || fail "CLAUDE.md does not name /deep-review for high-risk changes"
+grep -q '`/security-review`' "$md" && fail "CLAUDE.md still names /security-review"
+grep -q '`/craft-pr`' "$md" || fail "CLAUDE.md does not say /craft-pr writes the PR"
+pass "cloud-setup writes a CLAUDE.md that points at the workflow, honors an opt-out, asks once before /sdd:init, carries the relay and CI-minutes rules, and names /deep-review for high-risk changes and /craft-pr for PRs"
 
 FAKE_MARKETPLACE_EXISTS=1 cs_run
 grep -qx 'plugin marketplace update tzander-skills' "$FAKE_LOG" || { cat "$FAKE_LOG"; fail "cloud-setup did not update an existing marketplace"; }

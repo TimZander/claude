@@ -114,9 +114,11 @@ set `env` for the shell that launches every hook (`BASH_ENV`, `PATH`), or repoin
 Use one cloud environment for all sdd work: **Add cloud environment…**, then paste
 [`cloud-setup.sh`](cloud-setup.sh) into its setup script. A cloud session doesn't install the
 plugins a repository enables in its `.claude/settings.json`, so the script does it. It adds the
-`tzander-skills` marketplace (or updates it), installs `sdd`, `handoff`, `ci` and `gh`, and writes a
-short `~/.claude/CLAUDE.md` that points every session at the repository's sdd workflow and carries
-the session rules every repository shares: relay a long orchestrator past 300k tokens, count CI
+`tzander-skills` marketplace (or updates it), installs `sdd`, `handoff`, `ci`, `craft-pr`,
+`deep-review` and `gh`, and writes a short `~/.claude/CLAUDE.md` that points every session at the
+repository's sdd workflow and carries the session rules every repository shares: review a
+high-risk change with `/deep-review`, write the PR with `/craft-pr`, relay a long orchestrator
+past 300k tokens, count CI
 minutes beside model spend, and take shared CI from TimZander/ci-recipes. If a repository
 isn't set up yet, the session asks once, before its first change, rather than running
 `/sdd:init` itself: set it up, not now, or never. "Never" runs `/sdd:opt-out`, which adds one
@@ -127,7 +129,11 @@ existing environment picks up a new version of this text only when you paste the
 into its settings. It
 installs nothing else: no shared team standards and no other plugins. `handoff` adds `/handoff`
 and `/pickup`, for resuming work across a `/clear` or in a new session; `ci` adds `/ci:init`,
-`/ci:update` and `/ci:minutes`.
+`/ci:update` and `/ci:minutes`; `craft-pr` adds `/craft-pr`, which writes the PR title and
+description and, in a cloud session, opens it over the REST API; `deep-review` adds
+`/deep-review`, whose sdd mode is the review for high-risk changes. `start-work` isn't installed
+yet: it reads and assigns issues through `gh` commands a cloud session refuses, and its branch
+names clash with the `claude/…` branch a cloud session pushes to.
 
 Every step is non-fatal and it always exits 0, because a failing setup script fails the session;
 problems show as `WARNING` lines in `/root/setup-script.log`. The default "Trusted" network level
@@ -175,7 +181,8 @@ The script's header has the details.
 `conformance-review` is the code review for every change in this flow. It checks the code
 against a spec that was already reviewed for intent, so it doesn't need a general code review
 alongside it. A change that decides what merges, handles secrets or runs untrusted code also gets
-the built-in `/security-review` and an attack test before it merges.
+`/deep-review` on its branch, whose sdd mode puts security first, and an attack test before it
+merges; where the deep-review plugin isn't installed, the built-in `/security-review` stands in.
 
 ## What `/sdd:init` puts in a repo
 
@@ -411,6 +418,20 @@ could give a trustworthy verdict. It is untested here, and it costs a second rep
 pipeline definition outside this repository's control, and a way for `/sdd:archive-pr` to tell
 that pipeline's runs from any other. The local re-run already gives the archive gate without
 it, so sdd doesn't ship one.
+
+## Upgrading to 0.5.19
+
+Update the plugin (`/plugin update sdd`), then re-run `/sdd:init` on a branch and merge its PR.
+It updates `.claude/sdd-workflow.md` and `.claude/sdd-version`. What changes:
+
+- **A high-risk change is reviewed with `/deep-review`.** A change that decides what merges,
+  handles secrets or runs untrusted code gets `/deep-review` on its branch (its sdd mode puts
+  security first) and an attack test, in place of `/security-review`, which stays the fallback
+  where the deep-review plugin isn't installed. Every other change keeps
+  `/sdd:conformance-review` as its only code review.
+- **The cloud environment installs `craft-pr` and `deep-review`.** Paste the new
+  [`cloud-setup.sh`](cloud-setup.sh) into the environment's settings; an existing environment
+  keeps the old plugins and `~/.claude/CLAUDE.md` until you do.
 
 ## Upgrading to 0.5.18
 

@@ -243,12 +243,40 @@ rm -f "$B"
 # images in the current folder, and adds those it can't match at the end) or
 # new. GH_UPLOADS=<n> makes every upload after the nth fail; GH_DOWN=1 makes
 # every pr create fail; GH_VIEW=fail makes reading the PR back fail.
+# GH_GRAPHQL=refused acts as a Claude Code cloud session does: GraphQL, and so
+# every `gh pr` command, fails, and `gh api` REST calls work. A REST call's
+# arguments go to api-args (the create) or api-list (the search for an open
+# PR); GH_EXISTING=<url> is the open PR the search finds, GH_REST=down makes
+# every REST call fail, GH_REST=nocreate only the create.
 STUB="$TEST_TMPDIR/bin"
 mkdir "$STUB"
 cat > "$STUB/gh" <<'STUB_EOF'
 #!/usr/bin/env bash
+if [ "${GH_GRAPHQL:-}" = refused ]; then
+    case "$1 $2" in
+        "api graphql"|"pr "*) echo "gh: GitHub GraphQL is not available (HTTP 403)" >&2; exit 1 ;;
+    esac
+fi
+if [ "$1" = api ]; then
+    [ "$2" = graphql ] && exit 0
+    [ "${GH_REST:-}" != down ] || { echo "gh: HTTP 401" >&2; exit 1; }
+    case "$*" in
+        "api -X GET "*/pulls" "*)
+            printf '%s\n' "$@" > "$STUB_LOG/api-list"
+            [ -z "${GH_EXISTING:-}" ] || echo "$GH_EXISTING"
+            exit 0 ;;
+        "api repos/"*/pulls" "*)
+            printf '%s\n' "$@" > "$STUB_LOG/api-args"
+            [ "${GH_REST:-}" != nocreate ] || { echo "gh: Validation Failed (HTTP 422)" >&2; exit 1; }
+            for a in "$@"; do case "$a" in body=@*) cat "${a#body=@}" > "$STUB_LOG/body" ;; esac; done
+            echo "https://github.com/contoso/app/pull/2"
+            exit 0 ;;
+        "api repos/"*) exit 0 ;;
+    esac
+    exit 1
+fi
 case "$1 $2" in
-    "auth status"|"pr list") exit 0 ;;
+    "pr list") [ -z "${GH_EXISTING:-}" ] || echo "$GH_EXISTING"; exit 0 ;;
     "pr view") [ "${GH_VIEW:-}" != fail ] || exit 1; cat "$STUB_LOG/body"; exit 0 ;;
 esac
 case "$*" in
@@ -325,7 +353,7 @@ new_pr() {
     B=$(make_body)
     printf '| Home | _Attach: Home before_ | _Attach: Home after_ |\n\n_last line_\n' > "$B"
     cp "$B" "$STUB_LOG/want"
-    rm -f "$STUB_LOG/body" "$STUB_LOG/args"
+    rm -f "$STUB_LOG/body" "$STUB_LOG/args" "$STUB_LOG/api-args" "$STUB_LOG/api-list"
 }
 # run [create-pr.sh args]: sets out and rc. TMPDIR shows what is left behind.
 run() {
@@ -345,7 +373,7 @@ pushed() { (cd "$REPO" && git ls-remote --exit-code --heads origin feat/c >/dev/
 stopped() { ! pushed && [ -f "$B" ] && [ ! -e "$STUB_LOG/args" ]; }
 nothing_left() { [ -z "$(ls -A "$TEST_TMPDIR/tmp")" ] && [ ! -e "$B" ]; }
 TWO=(--attach "Home before" "$IMG" --attach "Home after" "$IMG")
-unset GH_VERSION GH_UPLOADS GH_DOWN GH_VIEW AZ_FAIL
+unset GH_VERSION GH_UPLOADS GH_DOWN GH_VIEW AZ_FAIL GH_GRAPHQL GH_REST GH_EXISTING
 
 echo "13) PR created without images"
 create github.com --draft
@@ -472,7 +500,47 @@ assert_contains "could not be listed" "$out" "and says so"
 check "nothing pushed, body file kept" stopped
 SCRIPT="$KEEP_SCRIPT"
 
-echo "21) the instructions and the script agree"
+echo "21) GraphQL refused: the PR is found and opened over REST"
+# Section 20 left the image copies branch-images.sh keeps for a person to look at.
+rm -rf "$TEST_TMPDIR/tmp"/*
+export GH_VERSION=new GH_GRAPHQL=refused
+create github.com --draft "${TWO[@]}"
+assert_exit 0 "$rc" "exit 0"
+check "body sent unchanged" body_unchanged
+assert_contains "pull/2" "$out" "PR URL shown"
+assert_contains "using its REST API for c$N/test-github.com-fake" "$out" "says it uses REST, for origin's owner/repo"
+API="$(cat "$STUB_LOG/api-args" 2>/dev/null)"
+assert_contains "repos/c$N/test-github.com-fake/pulls" "$API" "created in origin's repository"
+assert_contains "$(printf '%s\n' -f "title=My title" -f head=feat/c -f base=main)" "$API" "title, head and base passed on"
+assert_contains "$(printf '%s\n' -F draft=true)" "$API" "draft passed on"
+assert_contains "$(printf '%s\n' -f head=c$N:feat/c -f base=main -f state=open)" "$(cat "$STUB_LOG/api-list" 2>/dev/null)" "open PR looked for by owner:branch and base"
+assert_contains "ATTACH_BY_HAND=Home before|$IMG" "$out" "first image listed"
+assert_contains "ATTACH_BY_HAND=Home after|$IMG" "$out" "second image listed"
+check "body file deleted" nothing_left
+create github.com
+check "not a draft unless asked" out_lacks "draft"
+case "$(cat "$STUB_LOG/api-args" 2>/dev/null)" in
+    *draft*) fail=$((fail + 1)); echo "  FAIL draft sent without --draft" ;;
+    *) pass=$((pass + 1)); echo "  PASS no draft without --draft" ;;
+esac
+export GH_EXISTING=https://github.com/contoso/app/pull/9
+create github.com
+assert_exit 1 "$rc" "an open PR stops it"
+assert_contains "already exists for this branch: https://github.com/contoso/app/pull/9" "$out" "and names it"
+check "nothing pushed" eval '! pushed'
+unset GH_EXISTING
+export GH_REST=nocreate
+create github.com
+assert_exit 1 "$rc" "a refused create is an error"
+assert_contains "PR creation failed" "$out" "and says so"
+export GH_REST=down
+create github.com
+assert_exit 1 "$rc" "neither GraphQL nor REST: not authenticated"
+assert_contains "gh auth login" "$out" "and says how to log in"
+check "nothing pushed" eval '! pushed'
+unset GH_REST GH_GRAPHQL
+
+echo "22) the instructions and the script agree"
 MD="$(dirname "$SCRIPT")/../commands/craft-pr.md"
 check "text that marks an image's place" grep -qF '`_Attach: <label>_`' "$MD"
 check "attribution line" grep -qF '_PR created with the [craft-pr](https://github.com/TimZander/claude/tree/main/plugins/craft-pr) skill._' "$MD"

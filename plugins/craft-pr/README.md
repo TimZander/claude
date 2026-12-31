@@ -11,7 +11,7 @@ Writes a pull request title and description for the current branch, compared to 
 /craft-pr --create --draft     # open it as a draft
 ```
 
-With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed.
+With `--create`, `scripts/create-pr.sh` does the push and the PR. It refuses to push `main`/`master`, checks that the base exists on `origin`, and asks before going ahead with uncommitted changes, which are not pushed. Where `gh`'s GraphQL API is refused but its REST API works, as in a Claude Code cloud session, it finds and opens the PR with `gh api` instead of `gh pr`; images can't be uploaded that way, so it lists them all for you to attach.
 
 ## Screenshots and reference images
 
@@ -39,7 +39,7 @@ A repository is spec-driven when its **base branch** has `openspec/` and `.claud
 - **A change branch** (it carries an OpenSpec change) gets a **Spec change** section in its description. The section lists the requirements the change adds, modifies, removes and renames, and any ADRs it adds. Test Cases start with the change's scenarios. After the description come four reminders, which never block:
   - Run `/sdd:conformance-review`, which is the code review here.
   - `/sdd:spec-review` should have run before any code was written.
-  - A high-risk change needs a security review and an attack test.
+  - A high-risk change needs `/deep-review` (its sdd mode; a security review where deep-review isn't installed) and an attack test.
   - Archive the change after merge, with `/sdd:archive-pr`.
 - **An archive-only branch** is sent to `/sdd:archive-pr`, which checks that the archive is mechanical and merges it. craft-pr writes nothing for it.
 - **Broken rules block `--create`**, with no override (`create-pr.sh` exits 3). The rules:
