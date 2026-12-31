@@ -1064,6 +1064,11 @@ Re-run `/sdd:init`. Then:
   Pins written by timzander.com's `spec:pin` are already in this format.
 
 
+## Changing the plugin
+
+[CONTRACT.md](CONTRACT.md) says what the scripts promise, what they don't, and the rules every one of
+them follows. Read it before changing or reviewing them.
+
 ## Tests
 
 ```
